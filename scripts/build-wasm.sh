@@ -250,7 +250,9 @@ du -sh "$WASM_DIST"
 # to those four features measured 6,210,675 bytes, 9,331 over 6056 KiB; 16 KiB more covers them.
 # 2026-11-24 (dAHKxodus fork): ExpandRangeToFields and RepairFields (a delete reaching into a field takes
 # the whole field) measured 6,217,007 bytes, 721 under 6072 KiB; 16 KiB more covers them and the next small ops.
-WIRE_BUDGET_BYTES=$((6088 * 1024))
+# 2026-11-28 (dAHKxodus fork): the sectPr/compat/style/lvl order tables in WmlOrderElementsPerStandard measured
+# 6,235,599 bytes, 1,487 over 6088 KiB; 16 KiB more covers them and the next small ops.
+WIRE_BUDGET_BYTES=$((6104 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""
