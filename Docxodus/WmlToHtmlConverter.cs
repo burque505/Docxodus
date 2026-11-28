@@ -10910,7 +10910,8 @@ namespace Docxodus
         private static XAttribute? GetLeader(XElement tabAfterText)
         {
             var leader = (string?)tabAfterText.Attribute(W.leader);
-            if (leader == null)
+            // ST_TabTlc "none" (written by Word and by converters) is no leader, not a dotted one.
+            if (string.IsNullOrEmpty(leader) || leader == "none")
                 return null;
             return new XAttribute(PtOpenXml.Leader, leader);
         }

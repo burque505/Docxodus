@@ -130,6 +130,20 @@ public class RightTabLeaderLineTests
         ((string?)element.Attribute("style") ?? "").Split(';').Select(d => d.Split(':', 2))
             .Where(d => d.Length == 2 && d[0].Trim() == property).Select(d => d[1].Trim()).SingleOrDefault();
 
+    /// <summary>A centered title after a tab (a .doc's caption lines): <c>w:leader="none"</c> is no
+    /// leader, so the tab draws no rule; <c>dot</c> still draws a dotted one.</summary>
+    [Theory]
+    [InlineData("none", false)]
+    [InlineData("dot", true)]
+    public void CenterTab_LeaderNoneDrawsNoRule(string leader, bool dotted)
+    {
+        var docx = Package(
+            $"<w:p><w:pPr><w:tabs><w:tab w:val=\"center\" w:leader=\"{leader}\" w:pos=\"4320\"/></w:tabs></w:pPr>" +
+            "<w:r><w:tab/><w:t>ORDER OF INFORMAL</w:t></w:r></w:p>");
+        var html = Html(docx).ToString();
+        Assert.Equal(dotted, html.Contains("dotted"));
+    }
+
     [Theory]
     [InlineData("plain")]
     [InlineData("bookmark")]
