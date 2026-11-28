@@ -2297,9 +2297,25 @@ namespace Docxodus.HtmlToWml
                 }
             }
 
-            // Get image dimensions
-#if WASM_BUILD
+            // Get image dimensions: from the header (PNG, JPEG, GIF, BMP...), with no decode and no
+            // native library; a desktop host without SkiaSharp's native library threw here, failing the
+            // whole paste. SkiaSharp decodes only what the header parser can't read, when it is there.
             var dims = ImageHeaderParser.GetDimensions(ba);
+#if !WASM_BUILD
+            if (!dims.HasValue)
+            {
+                try
+                {
+                    using var bmp = SKBitmap.Decode(ba);
+                    if (bmp != null)
+                        dims = (bmp.Width, bmp.Height);
+                }
+                catch
+                {
+                    // no SkiaSharp, or not an image it can read: the default size below
+                }
+            }
+#endif
             if (dims.HasValue)
             {
                 imageWidth = dims.Value.Width;
@@ -2307,25 +2323,10 @@ namespace Docxodus.HtmlToWml
             }
             else
             {
-                // Fallback to default size if header parsing fails
+                // Fallback to default size if the size can't be read
                 imageWidth = 100;
                 imageHeight = 100;
             }
-#else
-            using (var bmp = SKBitmap.Decode(ba))
-            {
-                if (bmp != null)
-                {
-                    imageWidth = bmp.Width;
-                    imageHeight = bmp.Height;
-                }
-                else
-                {
-                    imageWidth = 100;
-                    imageHeight = 100;
-                }
-            }
-#endif
 
             MainDocumentPart mdp = wDoc.MainDocumentPart!;
             string rId = "R" + Guid.NewGuid().ToString().Replace("-", "");
