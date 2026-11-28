@@ -151,8 +151,25 @@ namespace Docxodus
         private static int EstimatePixels(decimal sz, string text) =>
             string.IsNullOrEmpty(text) ? 0 : (int)(text.Length * SizeInPixels(sz) * 0.6f);
 
+        /// <summary>
+        /// A host's own text measurement, used before SkiaSharp: (font name, bold, italic, half-point
+        /// size, text) → width in 96-DPI pixels, unrounded per glyph as Word sets text; 0 or less when
+        /// it cannot measure (the built-in measurement then applies). A desktop host without
+        /// SkiaSharp's 14 MB native library measures with the system's fonts this way, instead of the
+        /// flat estimate that moved tab stops.
+        /// </summary>
+        public static Func<string, bool, bool, decimal, string, int>? TextWidthProvider { get; set; }
+
         private static int _getTextWidth(string fontName, bool bold, bool italic, decimal sz, string text)
         {
+            if (TextWidthProvider is { } provider && !string.IsNullOrEmpty(text))
+            {
+                int measured;
+                try { measured = provider(fontName, bold, italic, sz, text); }
+                catch { measured = 0; }    // (the host's failure is never the engine's: measure as before)
+                if (measured > 0)
+                    return measured;
+            }
 #if WASM_BUILD
             // No SkiaSharp in the browser build: estimate from the character count.
             return EstimatePixels(sz, text);
