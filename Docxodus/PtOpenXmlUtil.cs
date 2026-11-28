@@ -1703,11 +1703,71 @@ listSeparator
             { W.bar, 60 },
         };
 
+        private static Dictionary<XName, int> RankTable(params string[] localNames) =>
+            localNames.Select((n, i) => (n, i)).ToDictionary(t => W.w + t.n, t => (t.i + 1) * 10);
+
+        /// <summary>CT_Compat (ECMA-376 §17.15.3.9): the legacy flags in schema order, then compatSetting.</summary>
+        private static readonly Dictionary<XName, int> Order_compat = RankTable(
+            "useSingleBorderforContiguousCells", "wpJustification", "noTabHangInd", "noLeading", "spaceForUL",
+            "noColumnBalance", "balanceSingleByteDoubleByteWidth", "noExtraLineSpacing", "doNotLeaveBackslashAlone",
+            "ulTrailSpace", "doNotExpandShiftReturn", "spacingInWholePoints", "lineWrapLikeWord6",
+            "printBodyTextBeforeHeader", "printColBlack", "wpSpaceWidth", "showBreaksInFrames", "subFontBySize",
+            "suppressBottomSpacing", "suppressTopSpacing", "suppressSpacingAtTopOfPage", "suppressTopSpacingWP",
+            "suppressSpBfAfterPgBrk", "swapBordersFacingPages", "convMailMergeEsc", "truncateFontHeightsLikeWP6",
+            "mwSmallCaps", "usePrinterMetrics", "doNotSuppressParagraphBorders", "wrapTrailSpaces",
+            "footnoteLayoutLikeWW8", "shapeLayoutLikeWW8", "alignTablesRowByRow", "forgetLastTabAlignment",
+            "adjustLineHeightInTable", "autoSpaceLikeWord95", "noSpaceRaiseLower", "doNotUseHTMLParagraphAutoSpacing",
+            "layoutRawTableWidth", "layoutTableRowsApart", "useWord97LineBreakRules", "doNotBreakWrappedTables",
+            "doNotSnapToGridInCell", "selectFldWithFirstOrLastChar", "applyBreakingRules", "doNotWrapTextWithPunct",
+            "doNotUseEastAsianBreakRules", "useWord2002TableStyleRules", "growAutofit", "useFELayout",
+            "useNormalStyleForList", "doNotUseIndentAsNumberingTabStop", "useAltKinsokuPunctSeparator",
+            "allowSpaceOfSameStyleInTable", "doNotSuppressIndentation", "doNotAutofitConstrainedTables",
+            "autofitToFirstFixedWidthCell", "underlineTabInNumList", "displayHangulFixedWidth",
+            "splitPgBreakAndParaMark", "doNotVertAlignCellWithSp", "doNotBreakConstrainedForcedTable",
+            "doNotVertAlignInTxbx", "useAnsiKerningPairs", "cachedColBandSize", "compatSetting");
+
+        /// <summary>CT_Style (ECMA-376 §17.7.4.17).</summary>
+        private static readonly Dictionary<XName, int> Order_style = RankTable(
+            "name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority", "semiHidden",
+            "unhideWhenUsed", "qFormat", "locked", "personal", "personalCompose", "personalReply", "rsid",
+            "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr");
+
+        /// <summary>CT_Lvl (ECMA-376 §17.9.6).</summary>
+        private static readonly Dictionary<XName, int> Order_lvl = RankTable(
+            "start", "numFmt", "lvlRestart", "pStyle", "isLgl", "suff", "lvlText", "lvlPicBulletId", "legacy",
+            "lvlJc", "pPr", "rPr");
+
+        /// <summary>
+        /// Reorders <paramref name="element"/>'s children by <paramref name="order"/>, stably. A child the table
+        /// does not know (extension content such as <c>w15:footnoteColumns</c>, or markup compatibility) keeps
+        /// its place after the known child before it, rather than moving to the end.
+        /// </summary>
+        private static XElement OrderKnownChildren(XElement element, Dictionary<XName, int> order)
+        {
+            var rank = 0;
+            var ranked = new List<(XElement e, int rank)>();
+            foreach (var child in element.Elements().Select(e => (XElement)WmlOrderElementsPerStandard(e)))
+            {
+                if (order.TryGetValue(child.Name, out var r)) rank = r;
+                ranked.Add((child, rank));
+            }
+            return new XElement(element.Name, element.Attributes(), ranked.OrderBy(t => t.rank).Select(t => t.e));
+        }
+
         public static object WmlOrderElementsPerStandard(XNode node)
         {
             XElement? element = node as XElement;
             if (element != null)
             {
+                if (element.Name == W.sectPr)
+                    return OrderKnownChildren(element, Order_sectPr);
+                if (element.Name == W.compat)
+                    return OrderKnownChildren(element, Order_compat);
+                if (element.Name == W.style)
+                    return OrderKnownChildren(element, Order_style);
+                if (element.Name == W.lvl)
+                    return OrderKnownChildren(element, Order_lvl);
+
                 if (element.Name == W.pPr)
                     return new XElement(element.Name,
                         element.Attributes(),
