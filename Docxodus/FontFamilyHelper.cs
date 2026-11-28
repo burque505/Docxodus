@@ -21,6 +21,22 @@ namespace Docxodus
         private static readonly Lazy<HashSet<string>> _knownFamilies = new Lazy<HashSet<string>>(() =>
         {
             var families = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // A host's own font list (MetricsGetter.FontFamiliesProvider) comes first: without it, a
+            // host lacking SkiaSharp knows no families, and every font took the width estimate even
+            // when the host measures text itself (MetricsGetter.TextWidthProvider).
+            try
+            {
+                if (MetricsGetter.FontFamiliesProvider?.Invoke() is { } hostFamilies)
+                    foreach (var fam in hostFamilies)
+                        if (!string.IsNullOrEmpty(fam))
+                            families.Add(fam);
+            }
+            catch
+            {
+                // the host's failure leaves the built-in enumeration
+            }
+            if (families.Count > 0)
+                return families;
 #if !WASM_BUILD
             try
             {

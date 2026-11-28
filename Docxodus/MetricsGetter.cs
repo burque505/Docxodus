@@ -160,6 +160,13 @@ namespace Docxodus
         /// </summary>
         public static Func<string, bool, bool, decimal, string, int>? TextWidthProvider { get; set; }
 
+        /// <summary>
+        /// A host's own list of the font families installed, which decides which fonts are measured
+        /// (with <see cref="TextWidthProvider"/> or SkiaSharp) rather than estimated. Read once, the
+        /// first time any font is looked up: set it before the first document is opened.
+        /// </summary>
+        public static Func<IEnumerable<string>>? FontFamiliesProvider { get; set; }
+
         private static int _getTextWidth(string fontName, bool bold, bool italic, decimal sz, string text)
         {
             if (TextWidthProvider is { } provider && !string.IsNullOrEmpty(text))
