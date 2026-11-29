@@ -1361,6 +1361,7 @@ namespace Docxodus
                 AddImpliedFootnoteSeparators(wordDoc);
             MarkStructuralTableEndParagraphs(wordDoc);
             ResolveTableIndentInputs(wordDoc);
+            UnwrapLegacyHeaderFooterObjects(wordDoc);
             ResolveRubySizes(wordDoc);
             // Balloon wording compares direct properties, which assembly replaces (issue #1300).
             if (htmlConverterSettings is { RenderTrackedChanges: true, RevisionPresentation: RevisionPresentation.Word })
@@ -7903,6 +7904,28 @@ namespace Docxodus
             if (IsOnOffPropertyEnabled(wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root?
                 .Element(W.compat)?.Element(W.wpJustification)))
                 yield return new XAttribute("data-docx-wordperfect-justification", "true");
+        }
+
+        /// <summary>
+        /// Before compatibility mode 15 (and when no mode is stated), Word does not wrap header and footer
+        /// text around the floating objects there: a logo with square, tight or top-and-bottom wrapping lies
+        /// over or under the text, which is laid out as if the object were not there (measured: Word 2013's
+        /// layout, mode 15, wraps the same header). Such objects are given no wrapping, keeping their
+        /// z-order, so they are placed as positioned objects rather than as floats in the text.
+        /// </summary>
+        private static void UnwrapLegacyHeaderFooterObjects(WordprocessingDocument wordDoc)
+        {
+            if (ReadCompatibilityMode(wordDoc) >= 15) return;
+            var main = wordDoc.MainDocumentPart!;
+            foreach (var part in main.HeaderParts.Cast<OpenXmlPart>().Concat(main.FooterParts))
+            {
+                var root = part.GetXDocument().Root;
+                if (root == null) continue;
+                foreach (var wrap in root.Descendants().Where(e => e.Name == WP.wrapSquare || e.Name == WP.wrapTight
+                             || e.Name == WP.wrapThrough || e.Name == WP.wrapTopAndBottom).ToList())
+                    wrap.ReplaceWith(new XElement(WP.wrapNone));
+                root.Descendants(W10.wrap).Remove();
+            }
         }
 
         private static int ReadCompatibilityMode(WordprocessingDocument wordDoc)

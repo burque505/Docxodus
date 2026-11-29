@@ -15,7 +15,8 @@ public class VmlImageAnchorTests
         "margin-left:0;margin-top:0;mso-position-horizontal:center;mso-position-horizontal-relative:margin;" +
         "mso-position-vertical:center;mso-position-vertical-relative:margin";
 
-    private static XElement Render(string style, bool paginated = true, bool precedingShape = false, string? wrap = null)
+    private static XElement Render(string style, bool paginated = true, bool precedingShape = false, string? wrap = null,
+        int? compatibilityMode = null)
     {
         using var stream = new MemoryStream();
         using (var document = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
@@ -48,7 +49,10 @@ public class VmlImageAnchorTests
                   </w:sectPr>
                 </w:body></w:document>
                 """));
-            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\"/>"));
+            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse(compatibilityMode is { } mode
+                ? $"<w:settings xmlns:w=\"{W.w}\"><w:compat><w:compatSetting w:name=\"compatibilityMode\" " +
+                  $"w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat></w:settings>"
+                : $"<w:settings xmlns:w=\"{W.w}\"/>"));
         }
         return XElement.Parse(HtmlConversionOps.ConvertToHtml(stream.ToArray(),
             new HtmlConversionOptions { FabricateCssClasses = false, RenderHeadersAndFooters = true,
@@ -107,8 +111,24 @@ public class VmlImageAnchorTests
     [InlineData("square", true)]
     public void ExplicitLegacyWrappingDoesNotBecomeNonwrappingPlacement(string wrap, bool behind)
     {
-        var html = Render(behind ? BackgroundStyle : BackgroundStyle.Replace("z-index:-37", "z-index:37"), wrap: wrap);
+        var html = Render(behind ? BackgroundStyle : BackgroundStyle.Replace("z-index:-37", "z-index:37"), wrap: wrap,
+            compatibilityMode: 15);
         Assert.Equal(wrap == "none", html.ToString().Contains("data-docx-drawing-anchor"));
+        Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
+    }
+
+    // Before mode 15 Word lays header and footer text out as if their floating objects did not wrap
+    // (measured: a mode 11 letterhead logo with tight, square or top-and-bottom wrapping moves no text).
+    [Theory]
+    [InlineData("square", null)]
+    [InlineData("tight", 11)]
+    [InlineData("topAndBottom", 14)]
+    public void LegacyHeaderObjectsDoNotWrapTheHeaderText(string wrap, int? mode)
+    {
+        var html = Render(BackgroundStyle, wrap: wrap, compatibilityMode: mode);
+        var frame = Assert.Single(html.Descendants(), e => (string?)e.Attribute("data-docx-drawing-anchor") == "true");
+        Assert.Equal("wrapNone", (string?)frame.Attribute("data-docx-anchor-wrap"));
+        Assert.Equal("true", (string?)frame.Attribute("data-docx-anchor-behind"));
         Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
     }
 
