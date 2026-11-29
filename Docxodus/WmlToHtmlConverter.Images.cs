@@ -12,6 +12,16 @@ public static partial class WmlToHtmlConverter
     private static readonly HashSet<string> ImageContentTypes = new(StringComparer.OrdinalIgnoreCase) {
         "image/png", "image/gif", "image/tiff", "image/jpeg" };
 
+    /// <summary>From this many pixels, an opaque bitmap-only metafile is taken for a scan and shown as JPEG.</summary>
+    private const long ScanPixels = 1_000_000;
+
+    private static bool IsOpaque(byte[] rgba)
+    {
+        for (int i = 3; i < rgba.Length; i += 4)
+            if (rgba[i] != 255) return false;
+        return true;
+    }
+
     private static XElement? RenderImagePart(ImagePart part, XElement element, Func<ImageInfo, XElement?> handler,
         WmlToHtmlConverterSettings? settings, XAttribute? style = null, string? alt = null)
     {
@@ -50,11 +60,21 @@ public static partial class WmlToHtmlConverter
             imageBytes = buffer.ToArray();
             if (contentType == "image/tiff") { imageBytes = new TiffImage(imageBytes).ToPng(); contentType = "image/png"; }
             else if (imageType == UnsupportedContentType.WmfImage) { imageBytes = WmfImage.ToSvg(imageBytes); contentType = "image/svg+xml"; }
-            else if (imageType == UnsupportedContentType.EmfImage && EmfImage.SoleBitmapPng(imageBytes) is { } png)
+            else if (imageType == UnsupportedContentType.EmfImage && EmfImage.SoleBitmap(imageBytes) is { } sole)
             {
-                // (a metafile that only holds one bitmap, such as a scanned page: that bitmap)
-                imageBytes = png;
-                contentType = "image/png";
+                // (a metafile that only holds one bitmap, such as a scanned page: that sole. A large opaque one is a
+                // scan: as JPEG it is a few megabytes where PNG made the page tens of megabytes of HTML. The package
+                // keeps the metafile; this is only the picture shown.)
+                if ((long)sole.Width * sole.Height >= ScanPixels && IsOpaque(sole.Rgba))
+                {
+                    imageBytes = JpegEncoder.Encode(sole.Width, sole.Height, sole.Rgba, 90);
+                    contentType = "image/jpeg";
+                }
+                else
+                {
+                    imageBytes = TiffImage.Png(sole.Width, sole.Height, sole.Rgba);
+                    contentType = "image/png";
+                }
             }
             else if (imageType == UnsupportedContentType.EmfImage)
             {

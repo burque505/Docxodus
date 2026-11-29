@@ -12,7 +12,12 @@ internal sealed record EmfImage(XElement Drawing)
     /// <summary>A metafile that only copies one bitmap to the page (a scan, or a picture Word kept as EMF): that bitmap
     /// as PNG, shown as any picture is. As SVG the bitmap is a PNG inside the SVG, which a full-page scan makes larger
     /// than the SVG output allows (the picture was left blank). Null for any other metafile.</summary>
-    internal static byte[]? SoleBitmapPng(byte[] bytes)
+    internal static byte[]? SoleBitmapPng(byte[] bytes) =>
+        SoleBitmap(bytes) is { } image ? TiffImage.Png(image.Width, image.Height, image.Rgba) : null;
+
+    /// <summary>The one bitmap of a metafile that only copies that bitmap to the page, decoded; null for any other
+    /// metafile. See <see cref="SoleBitmapPng"/>.</summary>
+    internal static DibImage.Bitmap? SoleBitmap(byte[] bytes)
     {
         try
         {
@@ -35,7 +40,7 @@ internal sealed record EmfImage(XElement Drawing)
                         long pixels = Math.Abs((long)I32(bytes, at + 40) * I32(bytes, at + 44));
                         if (pixels == 0 || pixels > 16L * 1024 * 1024) return null;
                         var image = DibImage.Decode(info, bits, I32(bytes, at + 32), I32(bytes, at + 36), I32(bytes, at + 40), I32(bytes, at + 44), srcYFromBottom: true);
-                        return image == null ? null : TiffImage.Png(image.Width, image.Height, image.Rgba);
+                        return image;
                     case 81: // STRETCHDIBITS
                         if (bitmapAt != null) return null;
                         bitmapAt = offset;
