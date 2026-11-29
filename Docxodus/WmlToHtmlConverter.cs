@@ -13115,9 +13115,41 @@ namespace Docxodus
             if (renderedBlocks.Count == 0 && continuation == null)
                 return null;
 
-            wrapper.Add(renderedBlocks);
+            // Vertical text (DrawingML bodyPr vert, VML layout-flow) runs in a block filling the box, so the box's own
+            // position and transform stay as they are: down the box (vert, eaVert), or up it (vert270: the same turned
+            // half a turn). The box still clips: text whose lines don't fit across a narrow box is cut as in Word.
+            var direction = TextBoxDirection(bodyPr, vmlShape);
+            if (direction != null && !linked)
+            {
+                var flow = new XElement(Xhtml.span, new XAttribute("data-docx-textbox-direction", direction), renderedBlocks);
+                var flowStyle = new Dictionary<string, string>
+                {
+                    { "display", "block" },
+                    { "width", "100%" },
+                    { "height", "100%" },
+                    { "writing-mode", direction == "mongolianVert" ? "vertical-lr" : "vertical-rl" },
+                };
+                if (direction is "eaVert" or "wordArtVert") flowStyle["text-orientation"] = "upright";
+                if (direction == "vert270") flowStyle["transform"] = "rotate(180deg)";
+                flow.AddAnnotation(flowStyle);
+                wrapper.Add(flow);
+            }
+            else wrapper.Add(renderedBlocks);
             wrapper.AddAnnotation(style);
             return wrapper;
+        }
+
+        /// <summary>A text box's text direction when it is not horizontal: DrawingML's bodyPr vert value, or the
+        /// same for a VML text box (layout-flow: vertical, with mso-layout-flow-alt: bottom-to-top for text running up).</summary>
+        private static string? TextBoxDirection(XElement? bodyPr, XElement? vmlShape)
+        {
+            if ((string?)bodyPr?.Attribute("vert") is { } vert)
+                return vert is "vert" or "vert270" or "eaVert" or "wordArtVert" or "mongolianVert" or "wordArtVertRtl" ? vert : null;
+            var css = ((string?)vmlShape?.Element(VML.textbox)?.Attribute("style") ?? "").Replace(" ", "").ToLowerInvariant();
+            if (css.Contains("mso-layout-flow-alt:bottom-to-top")) return "vert270";
+            if (css.Contains("layout-flow:vertical-ideographic")) return "eaVert";
+            if (css.Contains("layout-flow:vertical")) return "vert";
+            return null;
         }
 
         // Word 2008's external textbox part uses this namespace rather than the W14 namespace
