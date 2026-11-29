@@ -1580,6 +1580,26 @@ public class HtmlConversionOpsTests
         Assert.Contains("position: absolute", html);
     }
 
+    // A DrawingML text box's insets default to 0.1in at the sides and 0.05in above and below
+    // (CT_TextBodyProperties); only the attributes stated override them.
+    [Theory]
+    [InlineData("", "padding-left: 7.2pt", "padding-top: 3.6pt", "padding-right: 7.2pt", "padding-bottom: 3.6pt")]
+    [InlineData(" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"", "padding-left: 0pt", "padding-top: 0pt", "padding-right: 0pt", "padding-bottom: 0pt")]
+    [InlineData(" lIns=\"25400\" rIns=\"914400\"", "padding-left: 2pt", "padding-top: 3.6pt", "padding-right: 72pt", "padding-bottom: 3.6pt")]
+    public void HCO091b_DrawingMlTextBoxDefaultInsets(string insets, string left, string top, string right, string bottom)
+    {
+        string html = HtmlConversionOps.ConvertToHtml(TextBoxDocxBytes(
+            "<w:drawing><wp:inline><wp:extent cx=\"1905000\" cy=\"762000\"/><wp:docPr id=\"1\" name=\"Box\"/>" +
+            "<a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent>" +
+            "<w:p><w:r><w:t>HCO091b inset</w:t></w:r></w:p>" +
+            $"</w:txbxContent></wps:txbx><wps:bodyPr{insets}/></wps:wsp></a:graphicData></a:graphic>" +
+            "</wp:inline></w:drawing>"),
+            new HtmlConversionOptions { FabricateCssClasses = false });
+        Assert.Contains("HCO091b inset", html);
+        foreach (var declaration in new[] { left, top, right, bottom })
+            Assert.Contains(declaration, html);
+    }
+
     // A floating picture anchored with wp:wrapSquare must exclude body text from its rect
     // (issue #412): Word wraps the paragraph's lines beside the picture, while an inline
     // <img> pushes every following line below it. The picture in DB007 is offset-placed

@@ -10829,8 +10829,8 @@ namespace Docxodus
             {
                 var body = drawing!.Descendants(WPS.bodyPr).FirstOrDefault();
                 // Negative padding and border widths are rejected by CSS, so they consume no width.
-                width = ((decimal)extent - Math.Max(0L, (long?)body?.Attribute("lIns") ?? 0)
-                    - Math.Max(0L, (long?)body?.Attribute("rIns") ?? 0)) / 635m;
+                width = ((decimal)extent - Math.Max(0L, DrawingInset(body, "lIns"))
+                    - Math.Max(0L, DrawingInset(body, "rIns"))) / 635m;
                 var line = drawing.Descendants(WPS.spPr).Elements(A.ln).FirstOrDefault();
                 if (IsHexColor((string?)line?.Element(A.solidFill)?.Element(A.srgbClr)?.Attribute("val")))
                     width -= 2m * Math.Max(0L, (long?)line!.Attribute("w") ?? 12700) / 635m;
@@ -13423,10 +13423,11 @@ namespace Docxodus
                 // extent here creates a visibly oversized rectangle in the visual oracle.
                 if (autoFit)
                     style.Remove("height");
-                AddEmuPadding(style, "padding-left", (long?)bodyProperties.Attribute("lIns"));
-                AddEmuPadding(style, "padding-top", (long?)bodyProperties.Attribute("tIns"));
-                AddEmuPadding(style, "padding-right", (long?)bodyProperties.Attribute("rIns"));
-                AddEmuPadding(style, "padding-bottom", (long?)bodyProperties.Attribute("bIns"));
+                // Omitted insets take the schema defaults (0.1in left/right, 0.05in top/bottom), as in Word.
+                AddEmuPadding(style, "padding-left", DrawingInset(bodyProperties, "lIns"));
+                AddEmuPadding(style, "padding-top", DrawingInset(bodyProperties, "tIns"));
+                AddEmuPadding(style, "padding-right", DrawingInset(bodyProperties, "rIns"));
+                AddEmuPadding(style, "padding-bottom", DrawingInset(bodyProperties, "bIns"));
             }
         }
 
@@ -13708,6 +13709,11 @@ namespace Docxodus
                 style.AddIfMissing("height", string.Format(NumberFormatInfo.InvariantInfo,
                     "{0:0.##}pt", heightEmu.Value / 12700.0));
         }
+
+        /// <summary>A DrawingML text box inset in EMU; an omitted one is the schema default
+        /// (lIns/rIns 91440 = 0.1in, tIns/bIns 45720 = 0.05in).</summary>
+        private static long DrawingInset(XElement? bodyPr, string name) =>
+            (long?)bodyPr?.Attribute(name) ?? (name is "lIns" or "rIns" ? 91440L : 45720L);
 
         private static void AddEmuPadding(Dictionary<string, string> style, string cssName, long? emu)
         {
