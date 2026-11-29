@@ -50,6 +50,12 @@ public static partial class WmlToHtmlConverter
             imageBytes = buffer.ToArray();
             if (contentType == "image/tiff") { imageBytes = new TiffImage(imageBytes).ToPng(); contentType = "image/png"; }
             else if (imageType == UnsupportedContentType.WmfImage) { imageBytes = WmfImage.ToSvg(imageBytes); contentType = "image/svg+xml"; }
+            else if (imageType == UnsupportedContentType.EmfImage && EmfImage.SoleBitmapPng(imageBytes) is { } png)
+            {
+                // (a metafile that only holds one bitmap, such as a scanned page: that bitmap)
+                imageBytes = png;
+                contentType = "image/png";
+            }
             else if (imageType == UnsupportedContentType.EmfImage)
             {
                 emf = EmfImage.Read(imageBytes);

@@ -9,6 +9,56 @@ namespace Docxodus.Internal;
 /// reject the whole image. EMF+ records are skipped when the file also carries its GDI drawing.</summary>
 internal sealed record EmfImage(XElement Drawing)
 {
+    /// <summary>A metafile that only copies one bitmap to the page (a scan, or a picture Word kept as EMF): that bitmap
+    /// as PNG, shown as any picture is. As SVG the bitmap is a PNG inside the SVG, which a full-page scan makes larger
+    /// than the SVG output allows (the picture was left blank). Null for any other metafile.</summary>
+    internal static byte[]? SoleBitmapPng(byte[] bytes)
+    {
+        try
+        {
+            if (bytes.Length < 88 || U32(bytes, 0) != 1 || U32(bytes, 40) != 0x464d4520) return null;
+            int? bitmapAt = null;
+            for (int offset = 0; offset + 8 <= bytes.Length;)
+            {
+                uint kind = U32(bytes, offset), length = U32(bytes, offset + 4);
+                if (length < 8 || length % 4 != 0 || length > bytes.Length - offset) return null;
+                switch (kind)
+                {
+                    case 1: break; // HEADER
+                    case 14: // EOF
+                        if (bitmapAt is not int at) return null;
+                        int recordLength = (int)U32(bytes, at + 4);
+                        if (recordLength < 80 || U32(bytes, at + 68) != 0x00CC0020 || U32(bytes, at + 64) != 0) return null; // SRCCOPY, RGB colours
+                        if (I32(bytes, at + 72) <= 0 || I32(bytes, at + 76) <= 0) return null;
+                        var info = Part(bytes, at, recordLength, U32(bytes, at + 48), U32(bytes, at + 52));
+                        var bits = Part(bytes, at, recordLength, U32(bytes, at + 56), U32(bytes, at + 60));
+                        long pixels = Math.Abs((long)I32(bytes, at + 40) * I32(bytes, at + 44));
+                        if (pixels == 0 || pixels > 16L * 1024 * 1024) return null;
+                        var image = DibImage.Decode(info, bits, I32(bytes, at + 32), I32(bytes, at + 36), I32(bytes, at + 40), I32(bytes, at + 44), srcYFromBottom: true);
+                        return image == null ? null : TiffImage.Png(image.Width, image.Height, image.Rgba);
+                    case 81: // STRETCHDIBITS
+                        if (bitmapAt != null) return null;
+                        bitmapAt = offset;
+                        break;
+                    case 70: // GDICOMMENT: an EMF+ drawing would be what is shown
+                        if (length >= 16 && U32(bytes, offset + 12) == 0x2B464D45) return null;
+                        break;
+                    // window/viewport, background mode, ROP2, map mode, stretch mode, save/restore, ICM, layout
+                    case 9 or 10 or 11 or 12 or 17 or 20 or 21 or 33 or 34 or 98 or 115:
+                        break;
+                    default:
+                        return null;
+                }
+                offset += (int)length;
+            }
+            return null;
+        }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException or ArgumentException or OverflowException)
+        {
+            return null;
+        }
+    }
+
     internal static EmfImage Read(byte[] bytes)
     {
         if (bytes.Length < 88 || U32(bytes, 0) != 1 || U32(bytes, 40) != 0x464d4520 || U32(bytes, 44) != 0x10000)
