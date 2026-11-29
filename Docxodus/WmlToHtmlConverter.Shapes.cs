@@ -1080,13 +1080,15 @@ namespace Docxodus
         private static string? ResolveDrawingColor(XElement? colorParent, ThemeColorScheme? theme)
         {
             var color = colorParent?.Elements().FirstOrDefault(e => e.Name == A.srgbClr || e.Name == A.schemeClr ||
-                e.Name == A.sysClr || e.Name == A.scrgbClr || e.Name == A.hslClr);
+                e.Name == A.sysClr || e.Name == A.scrgbClr || e.Name == A.hslClr || e.Name == A.prstClr);
             if (color == null)
                 return null;
 
             string? rgb = null;
             if (color.Name == A.srgbClr)
                 rgb = (string?)color.Attribute(NoNamespace.val);
+            else if (color.Name == A.prstClr)
+                PresetDrawingColors.TryGetValue((string?)color.Attribute(NoNamespace.val) ?? "", out rgb);
             else if (color.Name == A.scrgbClr)
             {
                 // Linear RGB in thousandths of a percent.
@@ -1110,6 +1112,21 @@ namespace Docxodus
 
             return IsHexColor(rgb) ? "#" + ApplyDrawingColorModifiers(rgb, color).ToUpperInvariant() : null;
         }
+
+        /// <summary>The common DrawingML preset colors (ST_PresetColorVal; the CSS named colors, with
+        /// dk/lt/med for dark/light/medium). Word writes prstClr for black outlines it creates.</summary>
+        private static readonly Dictionary<string, string> PresetDrawingColors = new(StringComparer.Ordinal)
+        {
+            ["black"] = "000000", ["white"] = "FFFFFF", ["red"] = "FF0000", ["green"] = "008000",
+            ["blue"] = "0000FF", ["yellow"] = "FFFF00", ["cyan"] = "00FFFF", ["aqua"] = "00FFFF",
+            ["magenta"] = "FF00FF", ["fuchsia"] = "FF00FF", ["gray"] = "808080", ["grey"] = "808080",
+            ["dkGray"] = "A9A9A9", ["dkGrey"] = "A9A9A9", ["ltGray"] = "D3D3D3", ["ltGrey"] = "D3D3D3",
+            ["silver"] = "C0C0C0", ["dimGray"] = "696969", ["orange"] = "FFA500", ["purple"] = "800080",
+            ["brown"] = "A52A2A", ["navy"] = "000080", ["maroon"] = "800000", ["olive"] = "808000",
+            ["teal"] = "008080", ["lime"] = "00FF00", ["pink"] = "FFC0CB", ["gold"] = "FFD700",
+            ["dkBlue"] = "00008B", ["dkRed"] = "8B0000", ["dkGreen"] = "006400", ["ltBlue"] = "ADD8E6",
+            ["ltGreen"] = "90EE90", ["ltYellow"] = "FFFFE0",
+        };
 
         private static string ApplyDrawingColorModifiers(string color, XElement colorElement)
         {

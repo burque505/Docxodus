@@ -1600,6 +1600,20 @@ public class HtmlConversionOpsTests
             Assert.Contains(declaration, html);
     }
 
+    // Word writes the outline of a text box it creates as a preset color (a:prstClr val="black").
+    [Fact]
+    public void HCO091c_DrawingMlTextBoxPresetColorOutline()
+    {
+        string html = HtmlConversionOps.ConvertToHtml(TextBoxDocxBytes(
+            "<w:drawing><wp:inline><wp:extent cx=\"1905000\" cy=\"762000\"/><wp:docPr id=\"1\" name=\"Box\"/>" +
+            "<a:graphic><a:graphicData><wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>" +
+            "<a:noFill/><a:ln w=\"6350\"><a:solidFill><a:prstClr val=\"black\"/></a:solidFill></a:ln></wps:spPr>" +
+            "<wps:txbx><w:txbxContent><w:p><w:r><w:t>HCO091c outline</w:t></w:r></w:p></w:txbxContent></wps:txbx>" +
+            "<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>"),
+            new HtmlConversionOptions { FabricateCssClasses = false });
+        Assert.Contains("border: 0.5pt solid #000000", html);
+    }
+
     // A floating picture anchored with wp:wrapSquare must exclude body text from its rect
     // (issue #412): Word wraps the paragraph's lines beside the picture, while an inline
     // <img> pushes every following line below it. The picture in DB007 is offset-placed

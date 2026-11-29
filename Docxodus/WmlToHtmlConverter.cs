@@ -10832,7 +10832,7 @@ namespace Docxodus
                 width = ((decimal)extent - Math.Max(0L, DrawingInset(body, "lIns"))
                     - Math.Max(0L, DrawingInset(body, "rIns"))) / 635m;
                 var line = drawing.Descendants(WPS.spPr).Elements(A.ln).FirstOrDefault();
-                if (IsHexColor((string?)line?.Element(A.solidFill)?.Element(A.srgbClr)?.Attribute("val")))
+                if (ResolveDrawingColor(line?.Element(A.solidFill), GetThemeColorScheme(drawing)) != null)
                     width -= 2m * Math.Max(0L, (long?)line!.Attribute("w") ?? 12700) / 635m;
             }
             else if (content.Ancestors().FirstOrDefault(IsVmlShape) is { } shape
@@ -13400,19 +13400,17 @@ namespace Docxodus
             {
                 if (shapeProperties.Element(A.custGeom) != null)
                     ReportShapeLayoutLoss(wrapper, settings, "Custom textbox geometry and text region are approximated");
-                var fill = (string?)shapeProperties.Element(A.solidFill)?.Element(A.srgbClr)?.Attribute("val");
-                if (IsHexColor(fill))
-                    style.AddIfMissing("background-color", "#" + fill);
+                // sRGB, theme, system and preset colors all resolve (Word writes prstClr black outlines).
+                var theme = GetThemeColorScheme(drawing);
+                if (ResolveDrawingColor(shapeProperties.Element(A.solidFill), theme) is { } fill)
+                    style.AddIfMissing("background-color", fill);
 
                 var line = shapeProperties.Element(A.ln);
-                var lineColor = (string?)line?.Element(A.solidFill)?.Element(A.srgbClr)?.Attribute("val");
-                if (IsHexColor(lineColor))
+                if (line != null && ResolveDrawingColor(line.Element(A.solidFill), theme) is { } lineColor)
                 {
-                    // lineColor is only non-null (per IsHexColor's [NotNullWhen(true)]) when
-                    // line itself was non-null, since lineColor is derived via line?.Element(...).
-                    var widthEmu = (long?)line!.Attribute("w") ?? 12700L;
+                    var widthEmu = (long?)line.Attribute("w") ?? 12700L;
                     style.AddIfMissing("border", string.Format(NumberFormatInfo.InvariantInfo,
-                        "{0:0.##}pt solid #{1}", widthEmu / 12700.0, lineColor));
+                        "{0:0.##}pt solid {1}", widthEmu / 12700.0, lineColor));
                 }
             }
 

@@ -540,7 +540,8 @@ public class HtmlDrawingShapeTests
     }
 
     [Theory]
-    [InlineData("<a:solidFill><a:prstClr val=\"red\"/></a:solidFill>", true)]
+    [InlineData("<a:solidFill><a:prstClr val=\"dkSlateBlue\"/></a:solidFill>", true)]
+    [InlineData("<a:solidFill><a:prstClr val=\"red\"/></a:solidFill>", false)]
     [InlineData("<a:blipFill><a:stretch><a:fillRect/></a:stretch></a:blipFill>", true)]
     [InlineData(Teal, false)]
     public void UndrawableShapePaint_IsReportedAsPartial(string fill, bool partial)
