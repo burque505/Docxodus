@@ -14001,11 +14001,20 @@ namespace Docxodus
         private static bool TryVmlAnchorAxis(Dictionary<string, string> declarations, string axis, out XElement? position)
         {
             position = null;
-            var reference = declarations.GetValueOrDefault($"mso-position-{axis}-relative")?.ToLowerInvariant();
-            // These explicit bases have the same meaning in VML and DrawingML. Do not infer a
-            // page position for missing or unsupported legacy coordinate systems.
-            if (reference is not ("page" or "margin")) return false;
             var horizontal = axis == "horizontal";
+            var reference = declarations.GetValueOrDefault($"mso-position-{axis}-relative")?.ToLowerInvariant();
+            // VML's default base, "text", is the column horizontally and the anchor paragraph
+            // vertically, as Word lays it out; "char" and "line" are DrawingML's character and line.
+            // Page and margin mean the same in both. Other legacy bases (the margin areas) stay unsupported.
+            reference = reference switch
+            {
+                null or "text" => horizontal ? "column" : "paragraph",
+                "char" => horizontal ? "character" : null,
+                "line" => horizontal ? null : "line",
+                "page" or "margin" => reference,
+                _ => null,
+            };
+            if (reference == null) return false;
             var align = declarations.GetValueOrDefault($"mso-position-{axis}")?.ToLowerInvariant();
             var offset = declarations.GetValueOrDefault(horizontal ? "margin-left" : "margin-top") ?? "0";
             if (!TryVmlPointEmu(offset, out var offsetEmu)) return false;

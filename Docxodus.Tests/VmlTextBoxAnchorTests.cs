@@ -91,14 +91,30 @@ public class VmlTextBoxAnchorTests
 
     [Theory]
     [InlineData("width:143.5pt;height:78.25pt")]
-    [InlineData("position:absolute;width:143.5pt;height:78.25pt")]
-    [InlineData("position:absolute;width:143.5pt;height:78.25pt;mso-position-horizontal-relative:text;mso-position-vertical-relative:page")]
+    [InlineData("position:absolute;width:143.5pt;height:78.25pt;mso-position-horizontal-relative:left-margin-area;mso-position-vertical-relative:page")]
     [InlineData("position:absolute;width:143.5pt;height:78.25pt;margin-left:36px;mso-position-horizontal-relative:page;mso-position-vertical-relative:page")]
     public void InlineOrUnsupportedLegacyCoordinatesKeepTheirExistingFlow(string style)
     {
         var html = Render(style);
         Assert.DoesNotContain("data-docx-drawing-anchor", html.ToString());
         Assert.Contains("Plover copper panel", html.Value);
+    }
+
+    // Word measures a shape that names no base, or VML's "text", from the column and the anchor
+    // paragraph (Word's own Shape.RelativeHorizontalPosition/RelativeVerticalPosition report them).
+    [Theory]
+    [InlineData("position:absolute;width:143.5pt;height:78.25pt;margin-left:313.1pt;margin-top:20.7pt;z-index:5")]
+    [InlineData("position:absolute;width:143.5pt;height:78.25pt;margin-left:313.1pt;margin-top:20.7pt;z-index:5;" +
+        "mso-position-horizontal-relative:text;mso-position-vertical-relative:text")]
+    public void TheDefaultTextBaseIsTheColumnAndTheParagraph(string style)
+    {
+        var box = Assert.Single(Render(style).Descendants(), e => e.Attribute("data-docx-drawing-anchor") != null);
+        Assert.Equal("Plover copper panel", box.Value);
+        Assert.Equal("false", (string?)box.Attribute("data-docx-anchor-behind"));
+        Assert.Equal("column", (string?)box.Attribute("data-docx-anchor-h-relative"));
+        Assert.Equal("paragraph", (string?)box.Attribute("data-docx-anchor-v-relative"));
+        Assert.Equal("313.1", (string?)box.Attribute("data-docx-anchor-h-offset"));
+        Assert.Equal("20.7", (string?)box.Attribute("data-docx-anchor-v-offset"));
     }
 
     [Fact]
