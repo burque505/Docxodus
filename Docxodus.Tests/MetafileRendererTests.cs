@@ -20,6 +20,25 @@ public class MetafileRendererTests
     // ---- Geometry ------------------------------------------------------------------------------
 
     [Fact]
+    public void AMetafileThatOnlyCopiesOneBitmapIsThatBitmapAsPng()
+    {
+        // (a scan Word keeps as EMF: one STRETCHDIBITS, SRCCOPY)
+        var png = EmfImage.SoleBitmapPng(Emf(StretchDib(0, 0, 10, 10)));
+        Assert.NotNull(png);
+        using var bitmap = SKBitmap.Decode(png);
+        Assert.Equal(2, bitmap.Width);
+        Assert.Equal(2, bitmap.Height);
+        Assert.Equal(new SKColor(0, 0, 255), bitmap.GetPixel(0, 0));    // top row: blue, white
+        Assert.Equal(new SKColor(255, 0, 0), bitmap.GetPixel(0, 1));    // bottom row: red, green
+
+        // drawing besides the bitmap, two bitmaps, or another raster operation: the SVG path
+        Assert.Null(EmfImage.SoleBitmapPng(Emf(StretchDib(0, 0, 10, 10), R(43, 0, 0, 10, 10))));
+        Assert.Null(EmfImage.SoleBitmapPng(Emf(StretchDib(0, 0, 10, 10), StretchDib(10, 0, 10, 10))));
+        Assert.Null(EmfImage.SoleBitmapPng(Emf(StretchDib(0, 0, 10, 10, rop: 0x00EE0086))));
+        Assert.Null(EmfImage.SoleBitmapPng(Emf(R(43, 0, 0, 10, 10))));
+    }
+
+    [Fact]
     public void ConsecutiveLinesWithOnePenBecomeOneStrokedPath()
     {
         var path = Single(Emf(R(27, 10, 10), R(54, 50, 10), R(54, 50, 40), R(27, 0, 0), R(54, 5, 5)), "path");
