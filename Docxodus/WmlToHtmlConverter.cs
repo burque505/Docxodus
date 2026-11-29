@@ -13615,6 +13615,19 @@ namespace Docxodus
                 style.AddIfMissing("border", string.Format(NumberFormatInfo.InvariantInfo, "{0:0.##}pt solid {1}",
                     weightEmu.Value / 12700d, stroke));
 
+            // The text's inset from the box: left, top, right, bottom. VML's default, for the whole
+            // attribute or any value it leaves out, is 0.1in at the sides and 0.05in above and below.
+            var insets = (((string?)shape.Element(VML.textbox)?.Attribute("inset")) ?? "").Split(',');
+            var defaults = new[] { 91440L, 45720L, 91440L, 45720L };
+            var sides = new[] { "padding-left", "padding-top", "padding-right", "padding-bottom" };
+            for (var i = 0; i < 4; i++)
+            {
+                var value = i < insets.Length ? insets[i].Trim() : "";
+                var emu = value.Length == 0 ? defaults[i] : VmlLengthEmu(value, 1) is { } parsed && parsed >= 0
+                    ? (long)Math.Round(parsed) : defaults[i];
+                AddEmuPadding(style, sides[i], emu);
+            }
+
             if (HasVmlTextBoxAutoFit(shape))
                 style.Remove("height");
         }

@@ -1707,6 +1707,23 @@ public class HtmlConversionOpsTests
         else Assert.Contains(border, html);
     }
 
+    // A VML text box's text is inset 0.1in at the sides and 0.05in above and below unless v:textbox
+    // inset states otherwise (left, top, right, bottom; a value left out keeps its default).
+    [Theory]
+    [InlineData(null, "padding-left: 7.2pt", "padding-top: 3.6pt", "padding-right: 7.2pt", "padding-bottom: 3.6pt")]
+    [InlineData("0,0,0,0", "padding-left: 0pt", "padding-top: 0pt", "padding-right: 0pt", "padding-bottom: 0pt")]
+    [InlineData("2pt,,1in", "padding-left: 2pt", "padding-top: 3.6pt", "padding-right: 72pt", "padding-bottom: 3.6pt")]
+    public void HCO071c_VmlTextBoxInsets(string? inset, string left, string top, string right, string bottom)
+    {
+        string html = HtmlConversionOps.ConvertToHtml(TextBoxDocxBytes(
+            "<w:pict><v:shape style=\"width:100pt;height:40pt\"><v:textbox" +
+            (inset == null ? "" : $" inset=\"{inset}\"") + "><w:txbxContent><w:p><w:r>" +
+            "<w:t>HCO071c inset</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>"),
+            new HtmlConversionOptions { FabricateCssClasses = false });
+        foreach (var declaration in new[] { left, top, right, bottom })
+            Assert.Contains(declaration, html);
+    }
+
     [Fact]
     public void HCO071_VmlThemeColors_NormalizeAndRejectStyleInjection()
     {
