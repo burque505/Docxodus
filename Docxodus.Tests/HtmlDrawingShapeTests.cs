@@ -105,6 +105,31 @@ public class HtmlDrawingShapeTests
     }
 
     [Theory]
+    [InlineData("vert270", "vert270")]
+    [InlineData("vert", "vert")]
+    [InlineData("eaVert", "eaVert")]
+    [InlineData("horz", null)]
+    public void TextboxDirection_RunsTheTextInABlockFillingTheBox(string vert, string? expected)
+    {
+        var shape = Shape().Replace("<wps:bodyPr/>", "<wps:txbx><w:txbxContent><w:p><w:r><w:t>Upward caption</w:t></w:r></w:p>" +
+            $"</w:txbxContent></wps:txbx><wps:bodyPr vert=\"{vert}\"><a:noAutofit/></wps:bodyPr>");
+        var input = Docx(InlineDrawing(ShapeUri, shape));
+        AssertSchemaValid(input);
+        var html = XElement.Parse(HtmlConversionOps.ConvertToHtml(input, new HtmlConversionOptions()));
+        var flow = html.Descendants().Where(e => e.Attribute("data-docx-textbox-direction") != null).ToList();
+        if (expected == null)
+        {
+            Assert.Empty(flow);
+            return;
+        }
+        var block = Assert.Single(flow);
+        Assert.Equal(expected, (string?)block.Attribute("data-docx-textbox-direction"));
+        Assert.Contains("Upward caption", block.Value);
+        // (the block is inside the text box, which keeps its own size and clipping)
+        Assert.NotNull(block.Ancestors().FirstOrDefault(e => (string?)e.Attribute("data-docx-textbox") == "true"));
+    }
+
+    [Theory]
     [InlineData("<a:lnTo><a:pt x=\"10\" y=\"10\"/></a:lnTo>")]
     [InlineData("<a:close/>")]
     [InlineData("<a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo><a:cubicBezTo><a:pt x=\"10\" y=\"10\"/></a:cubicBezTo>")]
