@@ -291,6 +291,27 @@ test.describe('Paginated preview substitutes real page numbers', () => {
     );
   });
 
+  // A legacy framed page number (w:framePr, as old Word footers centre it) is lifted out of the
+  // footer into the page box; it still counts up with the page it is on.
+  test('a PAGE field in a framed footer paragraph counts up after the frame is placed', async ({ page }) => {
+    const res = await paginate(page, {
+      sectionAttrs: '',
+      footerHtml: '<div data-docx-frame-container="true"><div data-docx-text-frame="true" ' +
+        'data-docx-frame-h-anchor="margin" data-docx-frame-v-anchor="text" data-docx-frame-xalign="center" ' +
+        'data-docx-frame-y="1" data-docx-frame-wrap="around"><p><span data-field="PAGE">1</span></p></div></div>' +
+        '<p>Footer note</p>',
+      blocks: 9,
+    });
+
+    expect(res.totalPages).toBeGreaterThan(1);
+    expect(res.rendered.map((m) => m[0])).toEqual(
+      Array.from({ length: res.totalPages }, (_, i) => String(i + 1)),
+    );
+    const lifted = await page.evaluate(() => Array.from(document.querySelectorAll('.page-box [data-docx-text-frame]'))
+      .every((frame) => !frame.closest('.page-footer')));
+    expect(lifted).toBe(true);
+  });
+
   test("the section's format and restart value drive the number, and NUMPAGES gets the total", async ({
     page,
   }) => {

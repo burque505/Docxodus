@@ -620,6 +620,8 @@ export const DRAWING_HOST_ATTRIBUTE = "data-docx-anchor-host";
  * {@link measureRenderedSource} looks up promoted drawings only for elements that have them.
  */
 export const HOSTS_PROMOTED_DRAWING_ATTRIBUTE = "data-docx-hosts-promoted-drawing";
+/** Set on content page view lifted out of a header or footer into the page box (a framed page number). */
+const RUNNING_STORY_CONTENT_ATTRIBUTE = "data-docx-running-story-content";
 /** Where page view found each drawing it lifted out of its paragraph into the page box:
  *  the node that held it and its index there. */
 export const liftedDrawingHomes = new WeakMap<HTMLElement, { parent: Node; index: number }>();
@@ -2376,7 +2378,8 @@ export class PaginationEngine {
     const boxes = this.containerElement.querySelectorAll<HTMLElement>(`.${this.cssPrefix}box`);
     for (const box of Array.from(boxes)) {
       const markers = box.querySelectorAll<HTMLElement>(
-        `.${this.cssPrefix}header [data-field], .${this.cssPrefix}footer [data-field], [data-legacy-page-number="true"]`,
+        `.${this.cssPrefix}header [data-field], .${this.cssPrefix}footer [data-field], ` +
+        `[${RUNNING_STORY_CONTENT_ATTRIBUTE}] [data-field], [data-legacy-page-number="true"]`,
       );
       if (markers.length === 0) continue;
 
@@ -7838,6 +7841,10 @@ export class PaginationEngine {
     }
     if (ownerIds.size > 0) content.setAttribute(DRAWING_HOST_ATTRIBUTE, [...ownerIds].join(" "));
     if (content.closest('td,th,[data-docx-frame-in-table-cell="true"]')) content.dataset.docxFrameInTableCell = "true";
+    // Content lifted out of a header or footer (a framed page number, a footer text box) still belongs
+    // to that running story: its PAGE and NUMPAGES fields follow the page it is on.
+    if (content.closest(`.${this.cssPrefix}header, .${this.cssPrefix}footer, [${RUNNING_STORY_CONTENT_ATTRIBUTE}]`))
+      content.setAttribute(RUNNING_STORY_CONTENT_ATTRIBUTE, "true");
     pageBox.appendChild(content);
     // A host that retains text keeps its own box; an emptied host renders through the content
     // promoted out of it, together with any remaining paragraph-mark line (issues #849, #880).
