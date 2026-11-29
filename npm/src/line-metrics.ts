@@ -14,18 +14,28 @@
 const PROBE_FONT_SIZE_PX = 10000;
 const probeSizes = new WeakMap<Document, number>();
 
-/** Firefox clamps large rendered fonts without changing their computed size (#1424). */
+/** A size every engine renders as asked, the fallback when the large probe is clamped. */
+const SAFE_PROBE_FONT_SIZE_PX = 1000;
+
+/**
+ * Browsers clamp large rendered fonts without changing their computed size: Firefox outright
+ * (#1424), Chromium 158 from about 8000px, where the line stops growing with the size, so a
+ * 10000px probe measured every natural line at 0.8 of its height. The large probe is used only
+ * when its line is ten times the safe probe's.
+ */
 function fontProbeSize(document: Document): number {
   let size = probeSizes.get(document);
   if (size !== undefined) return size;
   const probe = document.createElement("span");
   probe.style.cssText = "position:absolute;left:-100000px;top:0;visibility:hidden;display:inline-block;"
-    + `font:${PROBE_FONT_SIZE_PX / 2}px/normal serif;margin:0;padding:0;border:0;`;
+    + `font:${SAFE_PROBE_FONT_SIZE_PX}px/normal serif;margin:0;padding:0;border:0;`;
   probe.textContent = "Hg";
   (document.body ?? document.documentElement).appendChild(probe);
   const height = probe.getBoundingClientRect().height;
   probe.style.fontSize = `${PROBE_FONT_SIZE_PX}px`;
-  size = height > 0 && probe.getBoundingClientRect().height === height ? 1000 : PROBE_FONT_SIZE_PX;
+  const scaled = probe.getBoundingClientRect().height / height;
+  size = height > 0 && Math.abs(scaled - PROBE_FONT_SIZE_PX / SAFE_PROBE_FONT_SIZE_PX) < .01
+    ? PROBE_FONT_SIZE_PX : SAFE_PROBE_FONT_SIZE_PX;
   probe.remove();
   if (height > 0) probeSizes.set(document, size);
   return size;
