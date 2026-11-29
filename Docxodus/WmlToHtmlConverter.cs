@@ -13047,7 +13047,7 @@ namespace Docxodus
             {
                 if (groupFrame == null && settings?.RenderPagination == PaginationMode.Paginated && CreateVmlDrawingAnchor(vmlShape) is XElement anchor)
                     AddDrawingFrameStyle(style, wrapper, anchor, settings, autoFit);
-                AddVmlTextBoxStyle(style, vmlShape);
+                AddVmlTextBoxStyle(style, vmlShape, stories, groupFrame != null);
                 if (groupFrame is { } frame)
                 {
                     style["width"] = VmlPointLength(frame.Width);
@@ -13584,16 +13584,36 @@ namespace Docxodus
                 (emu.Value / 12700m).ToString("0.####", NumberFormatInfo.InvariantInfo)));
         }
 
-        private static void AddVmlTextBoxStyle(Dictionary<string, string> style, XElement shape)
+        private static void AddVmlTextBoxStyle(Dictionary<string, string> style, XElement shape,
+            LinkedTextBoxStoryIds stories, bool inGroup)
         {
             AddVmlDimensions(style, shape);
 
             var fill = NormalizeVmlCssColor((string?)shape.Attribute("fillcolor"));
             if (fill != null)
                 style.AddIfMissing("background-color", fill);
-            var stroke = NormalizeVmlCssColor((string?)shape.Attribute("strokecolor"));
-            if (stroke != null)
-                style.AddIfMissing("border", "1pt solid " + stroke);
+            var typeId = ((string?)shape.Attribute("type"))?.TrimStart('#');
+            var type = typeId != null && stories.VmlShapeTypes.TryGetValue(typeId, out var found) ? found : null;
+            // The shape's own value, else its shapetype's; <v:stroke> states the same as an element.
+            string? Stroke(string attribute, string element) =>
+                (string?)shape.Attribute(attribute) ?? (string?)shape.Element(VML.stroke)?.Attribute(element)
+                ?? (string?)type?.Attribute(attribute) ?? (string?)type?.Element(VML.stroke)?.Attribute(element);
+            var color = Stroke("strokecolor", "color");
+            // VML outlines a shape unless told not to: black, 0.75pt (Word draws a text box that states
+            // nothing so). In a group only a stated colour is drawn here; the group paints the rest.
+            if (inGroup && (string?)shape.Attribute("strokecolor") == null) color = null;
+            else
+            {
+                var on = Stroke("stroked", "on")?.ToLowerInvariant();
+                if (on is null or "t" or "true" or "1" or "on") color ??= "#000000";
+                else color = null;
+            }
+            var stroke = NormalizeVmlCssColor(color);
+            var weight = Stroke("strokeweight", "weight");
+            var weightEmu = weight == null ? 9525d : VmlLengthEmu(weight, 1);
+            if (stroke != null && weightEmu is > 0)
+                style.AddIfMissing("border", string.Format(NumberFormatInfo.InvariantInfo, "{0:0.##}pt solid {1}",
+                    weightEmu.Value / 12700d, stroke));
 
             if (HasVmlTextBoxAutoFit(shape))
                 style.Remove("height");

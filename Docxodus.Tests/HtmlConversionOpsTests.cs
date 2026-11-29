@@ -1687,6 +1687,26 @@ public class HtmlConversionOpsTests
 
     // VML theme colour values can append Word palette metadata. Keep the colour itself, but do
     // not feed the suffix (or arbitrary CSS declarations) through to the generated style string.
+    // VML outlines a text box that states no stroke: black, 0.75pt, as Word draws it. stroked="f" on the
+    // shape or its shapetype, or <v:stroke on="f"/>, turns it off; strokeweight sets the width.
+    [Theory]
+    [InlineData("", "", "border: 0.75pt solid #000000")]
+    [InlineData("strokeweight=\"2pt\"", "", "border: 2pt solid #000000")]
+    [InlineData("stroked=\"f\"", "", null)]
+    [InlineData("", "<v:stroke on=\"f\"/>", null)]
+    [InlineData("type=\"#plain\"", "", null)]
+    public void HCO071b_VmlTextBoxStrokeDefaults(string attributes, string child, string? border)
+    {
+        string html = HtmlConversionOps.ConvertToHtml(TextBoxDocxBytes(
+            "<w:pict><v:shapetype id=\"plain\" coordsize=\"21600,21600\" stroked=\"f\"/>" +
+            $"<v:shape style=\"width:100pt;height:40pt\" {attributes}>{child}<v:textbox><w:txbxContent><w:p><w:r>" +
+            "<w:t>HCO071b stroke</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>"),
+            new HtmlConversionOptions { FabricateCssClasses = false });
+        Assert.Contains("HCO071b stroke", html);
+        if (border == null) Assert.DoesNotContain("border: ", html.Substring(html.IndexOf("<body", StringComparison.Ordinal)));
+        else Assert.Contains(border, html);
+    }
+
     [Fact]
     public void HCO071_VmlThemeColors_NormalizeAndRejectStyleInjection()
     {
@@ -1706,7 +1726,7 @@ public class HtmlConversionOpsTests
             new HtmlConversionOptions { FabricateCssClasses = false });
 
         Assert.Contains("background-color: #156082", themedHtml);
-        Assert.Contains("border: 1pt solid white", themedHtml);
+        Assert.Contains("border: 0.75pt solid white", themedHtml);
         Assert.DoesNotContain("3204", themedHtml);
         Assert.DoesNotContain("color: blue", unsafeHtml);
     }
