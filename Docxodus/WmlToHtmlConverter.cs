@@ -8491,6 +8491,16 @@ namespace Docxodus
             // vertical text alignment as of December 2013 does not work in any major browsers.
             CreateStyleFromTextAlignment(style, pPr.Element(W.textAlignment));
 
+            // A drop cap is a frame paragraph that the next paragraph's first lines flow beside: a left
+            // float (its exact line height spans w:lines lines), hSpace from the text.
+            if (elementName != Xhtml.span && pPr.Element(W.framePr) is { } dropFrame &&
+                (string?)dropFrame.Attribute(W.dropCap) is "drop" or "margin")
+            {
+                style["float"] = isBidi ? "right" : "left";
+                var hSpace = (WordprocessingMLUtil.AttributeToDecimalTwips(dropFrame.Attribute(W.hSpace)) ?? 0m) / 20m;
+                style[isBidi ? "margin-left" : "margin-right"] = PointsCss(hSpace);
+            }
+
             style.AddIfMissing("margin-top", "0");
             style.AddIfMissing("margin-left", "0");
             style.AddIfMissing("margin-right", "0");
@@ -13935,6 +13945,17 @@ namespace Docxodus
             var extent = drawingContainer.Element(WP.extent);
             var width = (long?)extent?.Attribute(NoNamespace.cx);
             var height = (long?)extent?.Attribute(NoNamespace.cy);
+
+            // A centred picture keeps its place in the middle of the column (or page): its left
+            // margin is the space before it, so it no longer sits at the left edge.
+            if (alignment == "center" && side == "left" && width is > 0)
+            {
+                var dims = PageDimensions.FromSectionProperties(drawingContainer.Annotation<SectionAnnotation>()?.SectionElement);
+                var before = relativeFrom == "page"
+                    ? (dims.PageWidthPt - width.Value / 12700.0) / 2.0 - dims.MarginLeftPt
+                    : (dims.ContentWidthPt - width.Value / 12700.0) / 2.0;
+                style["margin-left"] = Math.Max(0.0, before).ToString("0.####", NumberFormatInfo.InvariantInfo) + "pt";
+            }
             var polygon = wrap.Element(WP.wrapPolygon);
             if (polygon != null && width is > 0 && height is > 0)
             {
@@ -14001,7 +14022,9 @@ namespace Docxodus
                 case "outside":
                     return "right";
                 case "center":
-                    return null;
+                    // CSS cannot split a line around one float, so a centred picture floats left and
+                    // ApplyAnchorTextWrap moves it to the centre: text flows on its right only.
+                    return "left";
             }
 
             var offsetEmu = (long?)positionH?.Element(WP.posOffset) ?? 0L;
