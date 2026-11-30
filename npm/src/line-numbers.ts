@@ -104,6 +104,13 @@ export function drawLineNumbers(root: ParentNode): void {
       // A drop cap is numbered by the lines of text beside it.
       if (paragraph.dataset.suppressLineNumbers === "true" || isSectionMarkOnly(paragraph) ||
         paragraph.dataset.docxDropCap !== undefined) continue;
+      // A page break alone on its line (its paragraph's first piece, empty) is a line in Word's
+      // count, though Word prints no number beside it.
+      if (paragraph.dataset.docxPageBreakAfter !== undefined && !hasText(paragraph)
+        && !paragraph.querySelector("img, svg, canvas, object")) {
+        counter++;
+        continue;
+      }
       counter = drawParagraph(layer, page, paragraph, settings, counter);
     }
     if (layer.childNodes.length) page.appendChild(layer);
@@ -111,7 +118,11 @@ export function drawLineNumbers(root: ParentNode): void {
 }
 
 function isSectionMarkOnly(paragraph: HTMLElement): boolean {
-  return paragraph.dataset.sectionMark === "true" && !(paragraph.textContent ?? "").replace(/[\s\u00a0\u200b]/g, "");
+  return paragraph.dataset.sectionMark === "true" && !hasText(paragraph);
+}
+
+function hasText(paragraph: HTMLElement): boolean {
+  return !!(paragraph.textContent ?? "").replace(/[\s\u00a0\u200b]/g, "");
 }
 
 function newLayer(page: HTMLElement): HTMLElement {

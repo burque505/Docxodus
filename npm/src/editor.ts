@@ -1833,6 +1833,22 @@ const FORMATTING_MARKS_CSS = `
 .docx-show-marks .page-box [data-section-break-after="nextColumn"][contenteditable="true"]::after {
   content: "¶ :::::: " var(--docx-section-break-nextColumn, "Section break (Next column)") " ::::::";
 }
+/* A page break, in page view (where the converter splits its paragraph at the break): Word's label
+   at the end of the line before it, followed by the paragraph mark when the mark stays on that line
+   (Word 2013+); an older document's mark (splitPgBreakAndParaMark) starts the next page instead,
+   on the paragraph's last line (data-docx-paragraph-mark), which is not editable on its own. */
+.docx-show-marks .page-box [data-docx-page-break-after]::after,
+.docx-show-marks .page-box [data-docx-paragraph-mark]::after {
+  content: "¶"; position: absolute; color: #4a7fc1; font-weight: normal; font-style: normal;
+  text-decoration: none; pointer-events: none; user-select: none; padding-left: 1px; text-indent: 0;
+}
+.docx-show-marks .page-box [data-docx-page-break-after]::after {
+  content: "······ " var(--docx-page-break, "Page Break") " ······";
+  white-space: nowrap; font: 11px/1.4 system-ui, sans-serif; padding-left: 6px;
+}
+.docx-show-marks .page-box [data-docx-page-break-after="mark"]::after {
+  content: "······ " var(--docx-page-break, "Page Break") " ······ ¶";
+}
 /* (a drop cap's mark, at its 60pt size, covered the text beside it; Word draws none) */
 .docx-show-marks [data-docx-drop-cap][contenteditable="true"]::after { content: none; }
 .docx-show-marks [data-docx-tab] { position: relative; }

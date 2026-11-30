@@ -113,6 +113,40 @@ public class HtmlPageBreakTests
         }
     }
 
+    // Word (measured, 2026-11-30): a page break's paragraph mark stays on the break's line in a
+    // Word 2013+ document even with splitPgBreakAndParaMark; in mode 11 with it the mark starts the
+    // next page. Show ¶ labels the line before the break and draws the mark where Word does.
+    [Theory]
+    [InlineData("", "mark", false)]
+    [InlineData("<w:splitPgBreakAndParaMark/>", "label", true)]
+    [InlineData("<w:splitPgBreakAndParaMark/><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"11\"/>", "label", true)]
+    [InlineData("<w:splitPgBreakAndParaMark/><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/>", "mark", false)]
+    public void PageBreakLineCarriesShowMarksLabelAndTheParagraphMark(string flag, string label, bool markOnNextPage)
+    {
+        foreach (var before in new[] { "", "Before" })
+        {
+            var html = Render($"<w:p><w:r><w:t>{before}</w:t>{Break}</w:r></w:p>", flag: flag);
+            var marker = html.Descendants().Single(e => e.Attribute("data-page-break") != null);
+            var line = marker.ElementsBeforeSelf().Last();
+            Assert.Equal(before, line.Value);
+            Assert.Equal(label, (string?)line.Attribute("data-docx-page-break-after"));
+            var next = marker.ElementsAfterSelf().First();
+            Assert.Equal(markOnNextPage, (string?)next.Attribute("data-docx-paragraph-mark") == "true");
+            Assert.Equal(markOnNextPage ? "" : "Last", next.Value);
+        }
+    }
+
+    [Fact]
+    public void TextAfterAPageBreakCarriesTheParagraphMark()
+    {
+        var html = Render($"<w:p><w:r><w:t>Before</w:t>{Break}<w:t>After</w:t></w:r></w:p>");
+        var before = html.Descendants(Xhtml.p).Single(p => p.Value == "Before");
+        var after = html.Descendants(Xhtml.p).Single(p => p.Value == "After");
+        Assert.Equal("label", (string?)before.Attribute("data-docx-page-break-after"));
+        Assert.Equal("true", (string?)after.Attribute("data-docx-paragraph-mark"));
+        Assert.Null(html.Descendants(Xhtml.p).Single(p => p.Value == "First").Attribute("data-docx-page-break-after"));
+    }
+
     [Fact]
     public void MixedPageAndColumnBreaksKeepTheirOrderAndCanonicalSource()
     {

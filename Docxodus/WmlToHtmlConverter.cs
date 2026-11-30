@@ -6250,7 +6250,10 @@ namespace Docxodus
                 if ((string?)paragraph.Attribute("data-keep-lines") == "true")
                     paragraph.Annotation<Dictionary<string, string>>()!["break-inside"] = "avoid";
                 var splitMark = IsOnOffPropertyEnabled(wordDoc.MainDocumentPart?.DocumentSettingsPart?
-                    .GetXDocument().Root?.Element(W.compat)?.Element(W.splitPgBreakAndParaMark));
+                    .GetXDocument().Root?.Element(W.compat)?.Element(W.splitPgBreakAndParaMark))
+                    // (Word 2013+ layout ignores the setting: measured, a mode-15 file with it keeps
+                    // the mark on the break's line, a mode-11 one moves it to the next page)
+                    && ReadCompatibilityMode(wordDoc) < 15;
                 var fragments = SplitBreakParagraph(paragraph, "page", splitMark)
                     .SelectMany(fragment => SplitBreakParagraph(fragment, "column")).ToList();
                 // Editor block/range extraction needs one root for the complete source unit.
@@ -6491,6 +6494,22 @@ namespace Docxodus
                     markers[i].Name = Xhtml.div;
                     result.Add(markers[i]);
                 }
+            }
+            if (kind == "page")
+            {
+                // Show ¶ draws Word's "Page Break" label at the end of the line before each break
+                // (pagination consumes the marker divs themselves). The paragraph mark goes with
+                // the last line that survived: when the empty tail after the last break was dropped
+                // the mark stands after the label on the break's line ("mark", Word 2013+); with
+                // splitPgBreakAndParaMark in an older compatibility mode the tail is kept and the
+                // mark starts the next page ("data-docx-paragraph-mark" on that tail).
+                var last = result.LastOrDefault(e => !IsMarker(e));
+                for (var k = 1; k < result.Count; k++)
+                    if (IsMarker(result[k]) && !IsMarker(result[k - 1]))
+                        result[k - 1].SetAttributeValue("data-docx-page-break-after",
+                            result[k - 1] == last ? "mark" : "label");
+                if (last != null && last != result[0] && last.Attribute("data-docx-page-break-after") == null)
+                    last.SetAttributeValue("data-docx-paragraph-mark", "true");
             }
             return result;
         }
