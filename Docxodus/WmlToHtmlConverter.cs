@@ -7784,6 +7784,9 @@ namespace Docxodus
                 style.Remove(AutomaticLineSpacingMultiplierCssProperty);
                 style["line-height"] = "0.05pt";
                 style["min-height"] = "0.05pt";
+                // (an empty block whose only height is min-height lets the margin before it collapse
+                // through: Chrome then also spaced the next paragraph by it, a blank line in all)
+                style["display"] = "flow-root";
                 style["margin-top"] = "0";
                 style["margin-bottom"] = "0";
             }
