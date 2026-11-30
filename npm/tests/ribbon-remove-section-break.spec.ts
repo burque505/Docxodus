@@ -112,6 +112,39 @@ test('with Show ¶ the page view marks each section break', async ({ page }) => 
   const marks = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-section-break]'))
     .map((b) => b.dataset.sectionBreak));
   await expect.poll(marks).toEqual(['continuous', 'continuous']);
-  const label = await page.evaluate(() => getComputedStyle(document.querySelector('#sb-host [data-section-break]')!, '::after').content);
-  expect(label).toContain('Section break (Continuous)');
+  // Each break here sits in an empty paragraph of its own, which Word gives no line: the label follows the
+  // ¶ of the paragraph before it, and the empty paragraph draws nothing.
+  const labels = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-anchor][contenteditable="true"]'))
+    .map((b) => [(b.textContent ?? '').trim(), getComputedStyle(b, '::after').content] as const)
+    .filter(([, content]) => content.includes('Section break')));
+  await expect.poll(labels).toEqual([
+    ['Second', '"¶ :::::: Section break (Continuous) ::::::"'],
+    ['More text', '"¶ :::::: Section break (Continuous) ::::::"'],
+  ]);
+  expect(await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-section-break]'))
+    .map((b) => getComputedStyle(b, '::after').content))).toEqual(['none', 'none']);
+});
+
+test('a break paragraph with text keeps its own label, and the paragraph before it its plain ¶', async ({ page }) => {
+  await mount(page, true);
+  await page.evaluate(() => (window as any).__ribbon.editor.setShowFormattingMarks(true));
+  // Typing into the first break's empty paragraph gives it a line: Word then draws the break after that text.
+  // (it is a twip tall: put the caret in it rather than click it)
+  await page.evaluate(() => {
+    const empty = document.querySelector<HTMLElement>('#sb-host [data-section-break]')!;
+    empty.focus();
+    const range = document.createRange();
+    range.setStart(empty, 0);
+    range.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+  });
+  await page.keyboard.type('Now text');
+  const content = (text: string) => page.evaluate((t) => {
+    const b = Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-anchor][contenteditable="true"]'))
+      .find((e) => (e.textContent ?? '').trim() === t)!;
+    return getComputedStyle(b, '::after').content;
+  }, text);
+  await expect.poll(() => content('Now text')).toBe('":::::: Section break (Continuous) ::::::"');
+  await expect.poll(() => content('Second')).toBe('"¶"');
 });
