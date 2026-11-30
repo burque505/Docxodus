@@ -1816,9 +1816,30 @@ const FORMATTING_MARKS_CSS = `
 .docx-show-marks .page-box [data-section-break="nextColumn"][contenteditable="true"]::after {
   content: ":::::: " var(--docx-section-break-nextColumn, "Section break (Next column)") " ::::::";
 }
+.docx-show-marks .page-box [data-section-break-moved][contenteditable="true"]::after { content: none; }
+.docx-show-marks .page-box [data-section-break-after][contenteditable="true"]::after {
+  content: "¶ :::::: " var(--docx-section-break-nextPage, "Section break (Next page)") " ::::::";
+  white-space: nowrap; font: 11px/1.4 system-ui, sans-serif;
+}
+.docx-show-marks .page-box [data-section-break-after="continuous"][contenteditable="true"]::after {
+  content: "¶ :::::: " var(--docx-section-break-continuous, "Section break (Continuous)") " ::::::";
+}
+.docx-show-marks .page-box [data-section-break-after="evenPage"][contenteditable="true"]::after {
+  content: "¶ :::::: " var(--docx-section-break-evenPage, "Section break (Even page)") " ::::::";
+}
+.docx-show-marks .page-box [data-section-break-after="oddPage"][contenteditable="true"]::after {
+  content: "¶ :::::: " var(--docx-section-break-oddPage, "Section break (Odd page)") " ::::::";
+}
+.docx-show-marks .page-box [data-section-break-after="nextColumn"][contenteditable="true"]::after {
+  content: "¶ :::::: " var(--docx-section-break-nextColumn, "Section break (Next column)") " ::::::";
+}
+/* (a drop cap's mark, at its 60pt size, covered the text beside it; Word draws none) */
+.docx-show-marks [data-docx-drop-cap][contenteditable="true"]::after { content: none; }
 .docx-show-marks [data-docx-tab] { position: relative; }
+/* (the tab box is heightless on the baseline: from its top the arrow hung below the line) */
 .docx-show-marks [data-docx-tab]::after {
-  content: "→"; position: absolute; left: 0; right: 0; text-align: center; text-indent: 0; color: #4a7fc1;
+  content: "→"; position: absolute; left: 0; right: 0; bottom: -0.2em; line-height: 1; text-align: center;
+  text-indent: 0; color: #4a7fc1;
   font-weight: normal; font-style: normal; text-decoration: none; pointer-events: none; user-select: none;
 }
 `;
@@ -4050,6 +4071,10 @@ export class DocxEditor {
   private markSectionBreaks(): void {
     if (!this.options.paginated || this.closed) return;
     const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th"));
+    // An empty paragraph that only carries the break has no line of its own (Word draws its mark
+    // after the paragraph before it): that paragraph shows the label (`data-section-break-after`).
+    const after = new Map<HTMLElement, string>();
+    const moved = new Set<HTMLElement>();
     for (let i = 0; i < body.length; i++) {
       const block = body[i];
       const next = body[i + 1];
@@ -4069,7 +4094,24 @@ export class DocxEditor {
         this.sectionStarts.set(nextKey!, start);
       }
       if (block.getAttribute("data-section-break") !== start) block.setAttribute("data-section-break", start);
+      const previous = body[i - 1];
+      if (previous && block.dataset.sectionMark === "true" && !this.hasVisibleText(block) &&
+        this.sectionKeyOf(previous) === this.sectionKeyOf(block)) {
+        after.set(previous, start);
+        moved.add(block);
+      }
     }
+    for (const block of body) {
+      if (!moved.has(block)) block.removeAttribute("data-section-break-moved");
+      else if (!block.hasAttribute("data-section-break-moved")) block.setAttribute("data-section-break-moved", "");
+      const start = after.get(block);
+      if (start === undefined) block.removeAttribute("data-section-break-after");
+      else if (block.getAttribute("data-section-break-after") !== start) block.setAttribute("data-section-break-after", start);
+    }
+  }
+
+  private hasVisibleText(block: HTMLElement): boolean {
+    return !!(block.textContent ?? "").replace(/[\s ​]/g, "");
   }
 
   private unwatchLineNumbers(): void {

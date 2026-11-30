@@ -101,7 +101,9 @@ export function drawLineNumbers(root: ParentNode): void {
       }
       // A suppressed paragraph is not counted; nor is the empty one that only carries a section
       // break (Word gives its mark no line of its own).
-      if (paragraph.dataset.suppressLineNumbers === "true" || isSectionMarkOnly(paragraph)) continue;
+      // A drop cap is numbered by the lines of text beside it.
+      if (paragraph.dataset.suppressLineNumbers === "true" || isSectionMarkOnly(paragraph) ||
+        paragraph.dataset.docxDropCap !== undefined) continue;
       counter = drawParagraph(layer, page, paragraph, settings, counter);
     }
     if (layer.childNodes.length) page.appendChild(layer);

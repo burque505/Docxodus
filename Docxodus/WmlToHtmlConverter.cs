@@ -1403,6 +1403,7 @@ namespace Docxodus
             Internal.AutomaticParagraphSpacing.Apply(wordDoc);
 
             MergeRevisionParagraphGroups(wordDoc, htmlConverterSettings);
+            HideFieldInstructionContent(wordDoc);
             NormalizeFieldResults(wordDoc, htmlConverterSettings);
             InsertAppropriateNonbreakingSpaces(wordDoc, htmlConverterSettings.RenderPagination == PaginationMode.Paginated);
             ReverseTableBordersForRtlTables(wordDoc);
@@ -4150,7 +4151,7 @@ namespace Docxodus
             var runs = hyperlink.Elements().ToList();
             var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, runs);
             if (alignedTabContent != null) return alignedTabContent;
-            var firstTabRun = runs.FirstOrDefault(run => run.Elements(W.tab).Any());
+            var firstTabRun = runs.FirstOrDefault(run => run.Elements(W.tab).Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null));
             if (firstTabRun == null)
                 return ConvertInline(wordDoc, settings, runs);
 
@@ -7796,6 +7797,11 @@ namespace Docxodus
                 ? new[] { new XAttribute("data-paragraph-style", sourceStyle.Value),
                     new XAttribute("data-styleref-text", (string?)paragraph.Attribute(StyleReferenceTextAttribute) ?? "") }
                 : null;
+            // A drop cap (or a margin-hung initial) floats beside the next paragraph; the editor hides
+            // its mark and gives it no line numbers.
+            if (paragraph.Element(W.pPr)?.Element(W.framePr)?.Attribute(W.dropCap) is { Value: "drop" or "margin" } dropCap)
+                styleSourceAttrs = (styleSourceAttrs ?? Array.Empty<XAttribute>())
+                    .Append(new XAttribute("data-docx-drop-cap", dropCap.Value)).ToArray();
 
             // Analyze initial runs to see whether we have a tab, in which case we will render
             // a span with a defined width and ignore the tab rather than rendering the text
@@ -7803,7 +7809,7 @@ namespace Docxodus
             var paragraphContent = paragraph.Elements().Where(element => element.Name != W.pPr).ToList();
             var firstTabRun = paragraphContent
                 .Where(element => element.Name == W.r)
-                .FirstOrDefault(run => run.Elements(W.tab).Any());
+                .FirstOrDefault(run => run.Elements(W.tab).Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null));
             // EVERY paragraph child before the tab, not just width-annotated runs. Filtering on
             // PtOpenXml:TabWidth dropped content outright — such a run is absent from this list AND
             // from elementsSucceedingTab (which starts after the tab), so it rendered nowhere. Back
@@ -8159,7 +8165,8 @@ namespace Docxodus
         {
             var paragraph = content.FirstOrDefault()?.Ancestors(W.p).FirstOrDefault();
             if (paragraph != null && IsBidi(paragraph)) return null;
-            var tabRuns = content.Where(e => e.Name == W.r && e.Element(W.tab) != null).ToList();
+            var tabRuns = content.Where(e => e.Name == W.r && e.Elements(W.tab)
+                .Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null)).ToList();
             // Keep the established path for ranges and tab formatting whose visibility or
             // borders/vertical placement cannot be treated as an ordinary flex spacer.
             if (paragraph != null &&
@@ -8340,7 +8347,7 @@ namespace Docxodus
         private static List<object?> TransformElementsPrecedingTab(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
             List<XElement> elementsPrecedingTab, XElement? firstTabRun)
         {
-            var tabElement = firstTabRun?.Elements(W.tab).FirstOrDefault();
+            var tabElement = firstTabRun?.Elements(W.tab).FirstOrDefault(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null);
             var tabWidth = tabElement != null
                 ? (decimal?) tabElement.Attribute(PtOpenXml.TabWidth) ?? 0m
                 : 0m;
@@ -12398,6 +12405,37 @@ namespace Docxodus
 
         private static bool IsFieldLocked(XElement element) =>
             WordprocessingMLUtil.OnOffValue((string?)element.Attribute(W.fldLock)) == true;
+
+        /// <summary>A field's instruction is code, not text: Word draws none of it with field codes off.
+        /// Its w:instrText never renders, but other run content there did, such as the w:tab Word
+        /// writes inside INDEX \e "&lt;tab&gt;" (a full-width dot leader in the index heading). Mark that
+        /// content hidden in every story; field-result normalization marks it only in documents
+        /// with a field it resolves.</summary>
+        private static void HideFieldInstructionContent(WordprocessingDocument wordDoc)
+        {
+            foreach (var part in wordDoc.ContentParts())
+            {
+                if (part.GetXDocument().Root is not { } root) continue;
+                var inCode = new Stack<bool>();
+                foreach (var element in root.Descendants())
+                {
+                    if (element.Name == W.fldChar)
+                    {
+                        switch ((string?)element.Attribute(W.fldCharType))
+                        {
+                            case "begin": inCode.Push(true); break;
+                            case "separate": if (inCode.Count > 0) { inCode.Pop(); inCode.Push(false); } break;
+                            case "end": if (inCode.Count > 0) inCode.Pop(); break;
+                        }
+                        continue;
+                    }
+                    if (inCode.Count > 0 && inCode.Peek() && element.Parent?.Name == W.r &&
+                        element.Name != W.rPr && element.Name != W.instrText && element.Name != W.delInstrText &&
+                        element.Name != W.ffData)   // (form data some writers put beside the fldChar, not in it)
+                        element.SetAttributeValue(HiddenFieldInstructionAttribute, true);
+                }
+            }
+        }
 
         private static bool InFieldInstruction(XElement element)
         {
