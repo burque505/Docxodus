@@ -117,6 +117,35 @@ public class VmlImageAnchorTests
         Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
     }
 
+    // A square-wrapped VML picture (as DocSharp writes a .doc's) floats like its DrawingML twin: centred
+    // on the margin it floats left with the space before it as its left margin, text on its right
+    // (measured in Word: 00 DOC item 6, a 120pt picture centred in a 468pt column -> 174pt before it).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SquareWrappedPictureFloatsLikeItsDrawingMlTwin(bool paginated)
+    {
+        var html = Render("position:absolute;margin-left:0;margin-top:0;width:120pt;height:80pt;z-index:1;" +
+            "mso-position-horizontal:center;mso-position-horizontal-relative:margin",
+            paginated: paginated, wrap: "square", compatibilityMode: 15);
+        var img = Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
+        var style = (string?)img.Parent!.Attribute("style") ?? "";
+        Assert.Contains("float: left", style);
+        Assert.Matches(@"margin-left: 1\d\d(\.\d+)?pt", style);
+        Assert.Contains("margin-right: 9pt", style);
+        Assert.DoesNotContain("data-docx-drawing-anchor", html.ToString());
+    }
+
+    [Fact]
+    public void TextOnTheLeftOnlyFloatsThePictureRight()
+    {
+        var html = Render("position:absolute;margin-left:0;margin-top:0;width:120pt;height:80pt;z-index:1;" +
+            "mso-position-horizontal-relative:margin",
+            wrap: "square\" side=\"left", compatibilityMode: 15);
+        var img = Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
+        Assert.Contains("float: right", (string?)img.Parent!.Attribute("style") ?? "");
+    }
+
     // Before mode 15 Word lays header and footer text out as if their floating objects did not wrap
     // (measured: a mode 11 letterhead logo with tight, square or top-and-bottom wrapping moves no text).
     [Theory]

@@ -14088,7 +14088,11 @@ namespace Docxodus
         private static XElement? ApplyVmlImageAnchor(XElement? image, XElement shape,
             WmlToHtmlConverterSettings? settings)
         {
-            if (image == null || settings?.RenderPagination != PaginationMode.Paginated) return image;
+            if (image == null) return image;
+            // A square, tight or through wrapped picture floats as its DrawingML twin does, in both views.
+            if (CreateVmlDrawingAnchor(shape, allowWrap: true) is { } wrapped && wrapped.Element(WP.wrapSquare) != null)
+                return ApplyAnchorTextWrap(image, wrapped, settings);
+            if (settings?.RenderPagination != PaginationMode.Paginated) return image;
             var anchor = CreateVmlDrawingAnchor(shape);
             return anchor == null ? image : ApplyAnchorTextWrap(image, anchor, settings);
         }
@@ -14104,7 +14108,10 @@ namespace Docxodus
             return declarations;
         }
 
-        private static XElement? CreateVmlDrawingAnchor(XElement shape)
+        /// <param name="allowWrap">A picture's caller: a w10:wrap square, tight or through gives a
+        /// wp:wrapSquare anchor (wrapText from its side, clearance from mso-wrap-distance-*, VML's
+        /// default 9pt left and right) carrying the shape's section, instead of no anchor.</param>
+        private static XElement? CreateVmlDrawingAnchor(XElement shape, bool allowWrap = false)
         {
             var declarations = ParseVmlStyle((string?)shape.Attribute("style"));
             if (!string.Equals(declarations.GetValueOrDefault("position"), "absolute", StringComparison.OrdinalIgnoreCase)
@@ -14116,8 +14123,34 @@ namespace Docxodus
                     CultureInfo.InvariantCulture, out var order)) return null;
             // Explicit wrapping needs a clearance model regardless of the picture's z-order.
             // Retain that established fallback; only nonwrapping objects use this anchor path.
-            if (shape.Elements(XName.Get("wrap", "urn:schemas-microsoft-com:office:word"))
-                .Any(wrap => (string?)wrap.Attribute("type") is not (null or "none"))) return null;
+            var w10Wrap = shape.Elements(XName.Get("wrap", "urn:schemas-microsoft-com:office:word"))
+                .FirstOrDefault(wrap => (string?)wrap.Attribute("type") is not (null or "none"));
+            if (w10Wrap != null)
+            {
+                if (!allowWrap || (string?)w10Wrap.Attribute("type") is not ("square" or "tight" or "through"))
+                    return null;
+                long Distance(string side, long fallback) =>
+                    TryVmlPointEmu(declarations.GetValueOrDefault("mso-wrap-distance-" + side), out var emu) ? emu : fallback;
+                var wrapped = new XElement(WP.anchor,
+                    new XAttribute(NoNamespace.distT, Distance("top", 0)),
+                    new XAttribute(NoNamespace.distB, Distance("bottom", 0)),
+                    new XAttribute(NoNamespace.distL, Distance("left", 114300)),
+                    new XAttribute(NoNamespace.distR, Distance("right", 114300)),
+                    new XAttribute("behindDoc", false),
+                    new XAttribute("relativeHeight", (uint)((long)order - int.MinValue)),
+                    new XElement(WP.extent, new XAttribute(NoNamespace.cx, width), new XAttribute(NoNamespace.cy, height)),
+                    horizontal, vertical,
+                    new XElement(WP.wrapSquare, new XAttribute(NoNamespace.wrapText, (string?)w10Wrap.Attribute("side") switch
+                    {
+                        "left" => "left",
+                        "right" => "right",
+                        "largest" => "largest",
+                        _ => "bothSides",
+                    })));
+                if (shape.AncestorsAndSelf().Select(e => e.Annotation<SectionAnnotation>()).FirstOrDefault(a => a != null) is { } section)
+                    wrapped.AddAnnotation(section);
+                return wrapped;
+            }
             return new XElement(WP.anchor,
                 new XAttribute("behindDoc", order < 0),
                 new XAttribute("relativeHeight", (uint)((long)order - int.MinValue)),
