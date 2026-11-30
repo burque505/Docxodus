@@ -6509,7 +6509,8 @@ namespace Docxodus
                         result[k - 1].SetAttributeValue("data-docx-page-break-after",
                             result[k - 1] == last ? "mark" : "label");
                 if (last != null && last != result[0] && last.Attribute("data-docx-page-break-after") == null)
-                    last.SetAttributeValue("data-docx-paragraph-mark", "true");
+                    // ("empty": only the line's <br>, so Show ¶ draws the mark before it, not on the line after)
+                    last.SetAttributeValue("data-docx-paragraph-mark", HasLineContent(last) && last.Value.Length > 0 ? "true" : "empty");
             }
             return result;
         }

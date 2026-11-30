@@ -131,7 +131,7 @@ public class HtmlPageBreakTests
             Assert.Equal(before, line.Value);
             Assert.Equal(label, (string?)line.Attribute("data-docx-page-break-after"));
             var next = marker.ElementsAfterSelf().First();
-            Assert.Equal(markOnNextPage, (string?)next.Attribute("data-docx-paragraph-mark") == "true");
+            Assert.Equal(markOnNextPage, (string?)next.Attribute("data-docx-paragraph-mark") == "empty");
             Assert.Equal(markOnNextPage ? "" : "Last", next.Value);
         }
     }

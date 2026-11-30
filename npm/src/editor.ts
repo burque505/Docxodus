@@ -1838,7 +1838,8 @@ const FORMATTING_MARKS_CSS = `
    (Word 2013+); an older document's mark (splitPgBreakAndParaMark) starts the next page instead,
    on the paragraph's last line (data-docx-paragraph-mark), which is not editable on its own. */
 .docx-show-marks .page-box [data-docx-page-break-after]::after,
-.docx-show-marks .page-box [data-docx-paragraph-mark]::after {
+.docx-show-marks .page-box [data-docx-paragraph-mark="true"]::after,
+.docx-show-marks .page-box [data-docx-paragraph-mark="empty"]::before {
   content: "¶"; position: absolute; color: #4a7fc1; font-weight: normal; font-style: normal;
   text-decoration: none; pointer-events: none; user-select: none; padding-left: 1px; text-indent: 0;
 }
