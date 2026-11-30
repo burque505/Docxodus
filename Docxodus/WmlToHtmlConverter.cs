@@ -11181,6 +11181,9 @@ namespace Docxodus
         /// </summary>
         private static bool IsSectionMarkOnly(XElement paragraph) =>
             Internal.BlockMetadataOps.SectionBreakIn(paragraph) != null
+            // A field mark is a character to Word: the paragraph that ends an INDEX or TOC result
+            // before a section break keeps its own line (Word measures 00 DOC's index end so).
+            && !paragraph.Descendants(W.fldChar).Any()
             && paragraph.ElementsBeforeSelf().LastOrDefault(e => !IsBlockBoundaryMarker(e)) is { } previous
             && previous.Name == W.p && Internal.BlockMetadataOps.SectionBreakIn(previous) == null;
 
