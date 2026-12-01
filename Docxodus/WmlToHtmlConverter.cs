@@ -10478,7 +10478,10 @@ namespace Docxodus
             {
                 var currentElement = contentToMeasure[currentElementIdx];
 
-                if (currentElement.Name == W.br)
+                // A line break (w:br, w:cr) starts a new line at the left indent. (It used to fall
+                // through to the generic advance below as well, so the element after every break
+                // was skipped: a tab right after one got no width and drew back on the line before.)
+                if (currentElement.Name == W.br || currentElement.Name == W.cr)
                 {
                     twipCounter = leftInTwips;
                     stretchStart = null;
@@ -10487,6 +10490,7 @@ namespace Docxodus
                     currentElementIdx++;
                     if (currentElementIdx >= contentToMeasure.Length)
                         break; // we're done
+                    continue;
                 }
 
                 if (currentElement.Name == W.tab)
