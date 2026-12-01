@@ -74,8 +74,11 @@ test('paginated single-spaced lines advance by the font\'s unrounded natural hei
     return { lines: lines.length, pitchPt: (tops[tops.length - 1] - tops[0]) / (tops.length - 1) * 0.75 };
   });
 
-  // Firefox selects this font's OS/2 typo metrics (1556 + 492 + 410); Chromium selects hhea.
-  const naturalPt = (browserName === 'firefox' ? 2458 : 2384) / 2048 * FONT_SIZE_PT;
+  // Chromium selects this font's hhea metrics. Older Firefox selected its OS/2 typo metrics
+  // (1556 + 492 + 410); Firefox 144 selects hhea too, so Firefox may give either.
+  const hheaPt = 2384 / 2048 * FONT_SIZE_PT;
+  const typoPt = 2458 / 2048 * FONT_SIZE_PT;
+  const naturalPt = browserName === 'firefox' && Math.abs(firstPage.pitchPt - typoPt) < 0.05 ? typoPt : hheaPt;
   expect(firstPage.pitchPt).toBeCloseTo(naturalPt, 1);
   // Leave room away from a boundary where the two browsers' rounding could admit another line.
   expect(firstPage.lines).toBe(Math.floor(305 / naturalPt));
