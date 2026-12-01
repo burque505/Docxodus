@@ -7886,9 +7886,20 @@ namespace Docxodus
                 return paraElement1;
             }
 
+            // Only the tab's own line goes in the tab's box: the lines before it, up to the last line
+            // break before the tab, are ordinary content. (Boxed with the tab, a caption's earlier
+            // lines made one block, and the tab and its text followed that block's first line:
+            // "JEFFREY HERNDON and↵SHARON HERNDON,↵→Plaintiffs," drew "Plaintiffs," on line one.)
+            var tabLineStart = elementsPrecedingTab.FindLastIndex(e => e.Name == W.r &&
+                e.Elements().Any(c => c.Name == W.br || c.Name == W.cr)) + 1;
+            var elementsBeforeTabLine = elementsPrecedingTab.Take(tabLineStart).ToList();
+            elementsPrecedingTab = elementsPrecedingTab.Skip(tabLineStart).ToList();
+
             var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, paragraphContent);
             var txElementsPrecedingTab = alignedTabContent == null
-                ? TransformElementsPrecedingTab(wordDoc, settings, elementsPrecedingTab, firstTabRun)
+                ? new List<object?> {
+                    elementsBeforeTabLine.Count > 0 ? ConvertContentThatCanContainFields(wordDoc, settings, elementsBeforeTabLine) : null,
+                    TransformElementsPrecedingTab(wordDoc, settings, elementsPrecedingTab, firstTabRun) }
                 : new List<object?>();
             var elementsSucceedingTab = firstTabRun != null
                 ? paragraph.Elements().SkipWhile(e => e != firstTabRun).Skip(1)

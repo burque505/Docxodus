@@ -50,4 +50,24 @@ public class TabAfterLineBreakTests
         // From the start of its line to the first automatic stop: half an inch.
         Assert.Equal(0.5m, decimal.Parse((string)tab.Attribute("data-docx-tab-width")!, CultureInfo.InvariantCulture));
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void TheLinesBeforeTheTabLine_StayOutOfTheTabsBox(bool carriageReturn, bool separateRuns)
+    {
+        // Boxed with the tab, the earlier lines made one inline block whose first line the tab and
+        // its text followed. Only the tab's own line may share a box with it.
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("caption.docx", Fixture(carriageReturn, separateRuns)),
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false });
+        var tab = Assert.Single(html.Descendants(), e => e.Attribute("data-docx-tab") != null);
+        var paragraph = tab.Ancestors().First(e => e.Name.LocalName == "p");
+        foreach (var box in tab.Ancestors().TakeWhile(e => e != paragraph))
+            Assert.DoesNotContain("HERNDON", box.Value);
+        var text = paragraph.Value.Replace("‎", "");
+        Assert.True(text.IndexOf("JEFFREY", System.StringComparison.Ordinal) < text.IndexOf("SHARON", System.StringComparison.Ordinal)
+            && text.IndexOf("SHARON", System.StringComparison.Ordinal) < text.IndexOf("Plaintiffs", System.StringComparison.Ordinal), text);
+        Assert.Equal(2, paragraph.Descendants().Count(e => e.Name.LocalName == "br"));
+    }
 }
