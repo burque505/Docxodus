@@ -209,7 +209,24 @@ function lineBoxes(paragraph: HTMLElement, columns: number[]):
   Array<{ top: number; height: number; columnLeft: number }> {
   const range = paragraph.ownerDocument.createRange();
   range.selectNodeContents(paragraph);
-  const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+  // A run with line-height 0 (the converter gives an ordinary space run one, so it cannot make its
+  // line taller) takes no room in its line, but its glyph box still reaches above it: counted, a
+  // space before a tab ("FIVE J'S,↵ →Defendants.") stretched its line upward and the number sat high.
+  const view = paragraph.ownerDocument.defaultView;
+  const zeroHeight = new Set<string>();
+  const key = (r: DOMRect) => `${r.left},${r.top},${r.width},${r.height}`;
+  for (const element of Array.from(paragraph.querySelectorAll<HTMLElement>("span"))) {
+    const style = view?.getComputedStyle(element);
+    // Whitespace only: mixed-height paragraphs zero every run's line-height and hold their lines
+    // with struts (line-metrics.ts), and their text must still count.
+    if (style?.display !== "inline" || parseFloat(style.lineHeight) !== 0 || (element.textContent ?? "").trim()) continue;
+    const inner = paragraph.ownerDocument.createRange();
+    inner.selectNodeContents(element);
+    for (const r of Array.from(inner.getClientRects())) zeroHeight.add(key(r));
+    for (const r of Array.from(element.getClientRects())) zeroHeight.add(key(r));
+  }
+  const rects = Array.from(range.getClientRects())
+    .filter((r) => r.width > 0 && r.height > 0 && !zeroHeight.has(key(r)));
   if (!rects.length) {
     const box = paragraph.getBoundingClientRect();
     if (!(box.height > 0)) return [];
