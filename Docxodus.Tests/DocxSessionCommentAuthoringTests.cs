@@ -404,7 +404,8 @@ public class DocxSessionCommentAuthoringTests
         Assert.Equal(first.Created.First(a => a.Kind == "cmt").Id, entries[0].DefAnchorId);
         Assert.Equal("Alice", entries[0].Author);
         Assert.Equal("AL", entries[0].Initials);
-        Assert.Equal("2026-08-01T00:00:00Z", entries[0].Date);
+        // (w:date as the clock time Word means: without the Z it writes but does not honour)
+        Assert.Equal("2026-08-01T00:00:00", entries[0].Date);
         Assert.Equal("First body. More text.", entries[0].Text);
 
         Assert.Equal("Bob", entries[1].Author);
@@ -430,7 +431,7 @@ public class DocxSessionCommentAuthoringTests
 
             var listJson = Docxodus.Internal.DocxSessionOps.ListComments(handle);
             Assert.Contains("\"author\":\"Alice\"", listJson);
-            Assert.Contains("\"date\":\"2026-08-01T00:00:00Z\"", listJson);
+            Assert.Contains("\"date\":\"2026-08-01T00:00:00\"", listJson);    // (w:date's clock time, without Word's Z)
             Assert.Contains("\"text\":\"Wire test.\"", listJson);
             Assert.DoesNotContain("\"resolved\"", listJson); // flat: additive fields omitted
 
@@ -719,7 +720,7 @@ public class DocxSessionCommentAuthoringTests
         Assert.False(entries[1].Resolved);
         Assert.Equal("Bob", entries[1].Author);
         Assert.Equal("B", entries[1].Initials);
-        Assert.Equal("2026-08-02T12:00:00Z", entries[1].Date);
+        Assert.Equal("2026-08-02T12:00:00", entries[1].Date);
 
         var saved = session.Save();
         XNamespace w14 = "http://schemas.microsoft.com/office/word/2010/wordml";

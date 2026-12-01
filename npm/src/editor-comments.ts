@@ -67,6 +67,9 @@ function idsOf(el: Element): string[] {
   return (el.getAttribute("data-comment-id") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+/** A comment's date as the engine lists it: a true UTC instant (Word's dateUtc, with its Z) shown in
+ *  local time, or the author's clock time (w:date, which the engine lists without the Z Word adds
+ *  but does not honour), which an ISO date-time without a zone already means. */
 function formatDate(iso: string | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);

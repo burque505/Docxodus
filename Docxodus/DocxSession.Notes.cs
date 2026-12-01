@@ -49,13 +49,16 @@ public sealed partial class DocxSession
             if (defId is not null) defsById[defId] = def;
         }
 
+        int numbered = 0;
         foreach (var r in bodyRoot.Descendants(refName))
         {
             var id = (string?)r.Attribute(W.id);
             if (id is null || !defsById.TryGetValue(id, out var def)) continue;
             var unid = (string?)def.Attribute(PtOpenXml.Unid);
             if (unid is null) continue;
-            result.Add(new NoteListEntry(id, $"{kindScope}:{kindScope}:{unid}", result.Count + 1));
+            // (a note with its own mark has no number, and the numbered notes count on without it)
+            var ordinal = WmlToHtmlConverter.HasCustomNoteMark(r) ? 0 : ++numbered;
+            result.Add(new NoteListEntry(id, $"{kindScope}:{kindScope}:{unid}", ordinal));
         }
         return result;
     }

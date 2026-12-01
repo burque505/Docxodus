@@ -118,6 +118,18 @@ public class CommentDateRenderingTests
         Assert.Equal(Modern, Assert.Single(session.ListComments()).Date);
     }
 
+    // Without a UTC record the listing gives w:date as the clock time Word means: the author's local
+    // time, without the Z Word writes there but does not honour (a zone-less date-time reads as local
+    // time, which is what Word shows; with the Z, a client showed it hours off).
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("unmatched")]
+    public void CommentListing_WithoutUtcMetadata_GivesTheClockTimeAsWritten(string kind)
+    {
+        using var session = new DocxSession(kind == "absent" ? Fixture(utc: null) : Fixture(matched: false, validate: false));
+        Assert.Equal("2026-09-09T23:45:00", Assert.Single(session.ListComments()).Date);
+    }
+
     [Theory]
     [InlineData("2026-09-10T06:45:00+02:00", Modern)]
     [InlineData("2026-09-10T04:45:00", Modern)]

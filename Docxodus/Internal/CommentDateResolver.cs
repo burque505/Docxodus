@@ -42,6 +42,22 @@ internal sealed class CommentDateResolver
         return (string?)comment.Attribute(W.date);
     }
 
+    /// <summary>
+    /// The comment's date for a reader that shows it as Word does: the true UTC instant (dateUtc,
+    /// with its Z) when the package records one; otherwise w:date as the clock time it is. Word
+    /// writes the author's local time in w:date with a Z (or an offset) it does not honour, so that
+    /// suffix is dropped: an ISO date-time without a zone reads as local time, which Word shows.
+    /// </summary>
+    internal string? ResolveClock(XElement comment)
+    {
+        var resolved = Resolve(comment);
+        var written = (string?)comment.Attribute(W.date);
+        return resolved is not null && resolved == written ? AsWritten(written) : resolved;
+    }
+
+    internal static string AsWritten(string written) =>
+        System.Text.RegularExpressions.Regex.Replace(written, @"(Z|[+-]\d{2}:\d{2})$", "");
+
     internal static bool TryParseUtc(string? value, out DateTimeOffset utc)
     {
         utc = default;

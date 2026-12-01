@@ -1634,9 +1634,12 @@ function nameInitials(name: string): string {
   return name.trim().split(/\s+/).filter(Boolean).map((word) => Array.from(word)[0]!.toUpperCase()).join("");
 }
 
-/** Now, in the form Word writes `w:date`: UTC to the second ("2026-11-13T20:10:45Z"). */
+/** Now, as Word writes `w:date`: the clock time here, to the second, with the Z suffix Word adds
+ *  but does not honour ("2026-11-13T13:10:45Z" at 1:10:45 PM, whatever the time zone). */
 function commentTimestamp(): string {
-  return new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  const now = new Date();
+  const two = (n: number): string => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}T${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}Z`;
 }
 
 /** The viewport box of a caret at `p` (an empty element's own box when it draws no caret). */
@@ -12693,8 +12696,9 @@ export class DocxEditor {
       a.setAttribute("href", `#${prefix}-${n.id}`);
       a.id = `${prefix}-ref-${n.id}`;
       if (kind === "footnote") a.setAttribute("data-footnote-id", n.id);
+      // (ordinal 0: a note with its own mark, which draws no number)
       const sup = a.querySelector("sup");
-      if (sup) sup.textContent = String(n.ordinal);
+      if (sup && n.ordinal > 0) sup.textContent = String(n.ordinal);
     });
     // Match list items by their stamped note anchor, NOT position: the section can
     // hold rendered-but-never-cited notes (Word's continuationNotice) that ListNotes
@@ -12706,7 +12710,7 @@ export class DocxEditor {
       const n = unid ? byUnid.get(unid) : undefined;
       if (!n) return;
       li.id = `${prefix}-${n.id}`;
-      li.setAttribute("value", String(n.ordinal));
+      if (n.ordinal > 0) li.setAttribute("value", String(n.ordinal));
       li.querySelectorAll<HTMLElement>(`a.${prefix}-backref`).forEach((b) =>
         b.setAttribute("href", `#${prefix}-ref-${n.id}`),
       );

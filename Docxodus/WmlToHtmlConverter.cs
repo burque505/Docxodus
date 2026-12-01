@@ -979,6 +979,14 @@ namespace Docxodus
         public List<string> EndnoteIdsInOrder { get; } = new List<string>();
 
         /// <summary>
+        /// Footnotes and endnotes cited with their own mark (<c>w:customMarkFollows</c>: the mark is
+        /// the text after the reference, "*"). Word gives them no number, draws none at the
+        /// reference or in the note, and the numbered notes after them count on without them.
+        /// </summary>
+        public HashSet<string> FootnoteCustomMarks { get; } = new HashSet<string>();
+        public HashSet<string> EndnoteCustomMarks { get; } = new HashSet<string>();
+
+        /// <summary>
         /// Effective ST_NumberFormat token for footnote markers. Word's default is decimal.
         /// </summary>
         public string FootnoteNumberFormat { get; set; } = "decimal";
@@ -4489,6 +4497,9 @@ namespace Docxodus
             var displayNumber = tracker?.FootnoteIdToDisplayNumber.TryGetValue(footnoteId, out var num) == true
                 ? FormatNoteNumber(num, tracker.FootnoteNumberFormat)
                 : footnoteId; // Fallback to XML ID if not found
+            // (a note with its own mark: the mark is the run's text after the reference, so the anchor
+            // draws nothing, but still names the note for the paginator)
+            object marker = HasCustomNoteMark(element) ? string.Empty : (object)ScriptElement(Xhtml.sup, displayNumber);
 
             // Put <sup> inside anchor like LibreOffice does for clean inline rendering. Page view
             // never emits a #fn-N target (its registry is keyed by data-footnote-id and the
@@ -4502,7 +4513,7 @@ namespace Docxodus
                 new XAttribute("id", $"fn-ref-{footnoteId}"),
                 new XAttribute("class", "footnote-ref"),
                 new XAttribute("data-footnote-id", footnoteId), // For pagination engine to track footnotes per page
-                ScriptElement(Xhtml.sup, displayNumber));
+                marker);
 
             return anchor;
         }
@@ -4527,12 +4538,13 @@ namespace Docxodus
                 ? FormatNoteNumber(num, tracker.EndnoteNumberFormat)
                 : endnoteId; // Fallback to XML ID if not found
 
-            // Put <sup> inside anchor like LibreOffice does for clean inline rendering
+            // Put <sup> inside anchor like LibreOffice does for clean inline rendering (none for a note
+            // with its own mark: the run's text after the reference is the mark)
             var anchor = new XElement(Xhtml.a,
                 new XAttribute("href", $"#en-{endnoteId}"),
                 new XAttribute("id", $"en-ref-{endnoteId}"),
                 new XAttribute("class", "endnote-ref"),
-                ScriptElement(Xhtml.sup, displayNumber));
+                HasCustomNoteMark(element) ? string.Empty : (object)ScriptElement(Xhtml.sup, displayNumber));
 
             return anchor;
         }
@@ -4644,6 +4656,9 @@ namespace Docxodus
                     : int.TryParse(noteId, out var fallback) ? fallback : 1;
             }
 
+            // (a note with its own mark shows that mark, the text its first paragraph starts with, and no number)
+            var customMark = (noteType == "fn" ? tracker?.FootnoteCustomMarks : tracker?.EndnoteCustomMarks)?.Contains(noteId) == true;
+
             // Convert the content of the footnote/endnote
             var content = CreateBorderDivs(wordDoc, settings, noteElement.Elements());
 
@@ -4672,8 +4687,9 @@ namespace Docxodus
             if (noteType == "en" && settings.RenderPagination == PaginationMode.Paginated)
             {
                 var format = tracker?.EndnoteNumberFormat ?? "lowerRoman";
-                AddNoteNumberToFirstParagraph(content, RenderPaginatedNoteNumber(wordDoc, settings,
-                    noteElement, FormatNoteNumber(displayNumber, format), endnote: true));
+                if (!customMark)
+                    AddNoteNumberToFirstParagraph(content, RenderPaginatedNoteNumber(wordDoc, settings,
+                        noteElement, FormatNoteNumber(displayNumber, format), endnote: true));
                 foreach (var paragraph in content.SelectMany(e => e.DescendantsAndSelf())
                     .Where(e => ParagraphElementNames.Contains(e.Name)))
                 {
@@ -4687,7 +4703,7 @@ namespace Docxodus
 
             var li = new XElement(Xhtml.li,
                 new XAttribute("id", $"{noteType}-{noteId}"),
-                new XAttribute("value", displayNumber),
+                customMark ? null : new XAttribute("value", displayNumber),
                 SourceAnchorIdentityAttribute(settings, noteElement),
                 content);
 
@@ -4696,7 +4712,7 @@ namespace Docxodus
             var noteStyle = new Dictionary<string, string>();
             var noteParagraph = noteElement.Elements(W.p).FirstOrDefault();
             if (noteParagraph != null) DefineStrutFont(noteStyle, noteParagraph);
-            if (printNote) noteStyle["list-style-type"] = "none";
+            if (printNote || customMark) noteStyle["list-style-type"] = "none";
             li.AddAnnotation(noteStyle);
 
             // If no paragraph found, append backref directly to li (fallback)
@@ -4879,11 +4895,13 @@ namespace Docxodus
                 // the web-view <ol> section keeps both.
                 // In Word the number is a run of the note's first paragraph, so that paragraph's own
                 // indentation governs the number's line and every line after it (issue #1130).
-                var number = RenderPaginatedNoteNumber(wordDoc, settings, fn, displayNumber);
-                var numberedParagraph = AddNoteNumberToFirstParagraph(content, number);
+                // (a note with its own mark: no number; its first paragraph starts with the mark)
+                var customMark = tracker?.FootnoteCustomMarks.Contains(footnoteId) == true;
+                var number = customMark ? null : RenderPaginatedNoteNumber(wordDoc, settings, fn, displayNumber);
+                var numberedParagraph = number != null && AddNoteNumberToFirstParagraph(content, number);
                 var footnoteItem = new XElement(Xhtml.div,
                     new XAttribute("data-footnote-id", footnoteId),
-                    new XAttribute("data-display-number", displayNumber),
+                    new XAttribute("data-display-number", customMark ? "" : displayNumber),
                     new XAttribute("class", "footnote-item"),
                     SourceAnchorIdentityAttribute(settings, fn),
                     numberedParagraph ? null : number,
@@ -9760,6 +9778,13 @@ namespace Docxodus
         }
 
         /// <summary>
+        /// Whether a <c>w:footnoteReference</c>/<c>w:endnoteReference</c> is followed by the note's
+        /// own mark instead of its number (<c>w:customMarkFollows</c>, an ST_OnOff).
+        /// </summary>
+        internal static bool HasCustomNoteMark(XElement reference) =>
+            (string?)reference.Attribute(W.customMarkFollows) is "1" or "true" or "on";
+
+        /// <summary>
         /// Builds the footnote and endnote numbering tracker by scanning
         /// the document for references in document order.
         /// </summary>
@@ -9775,20 +9800,21 @@ namespace Docxodus
                 if (element.Name == W.footnoteReference)
                 {
                     var id = (string?)element.Attribute(W.id);
-                    if (id != null && !tracker.FootnoteIdToDisplayNumber.ContainsKey(id))
+                    if (id != null && !tracker.FootnoteIdToDisplayNumber.ContainsKey(id) && !tracker.FootnoteCustomMarks.Contains(id))
                     {
-                        footnoteNumber++;
-                        tracker.FootnoteIdToDisplayNumber[id] = footnoteNumber;
+                        // (a note with its own mark takes no number: the next numbered note counts on)
+                        if (HasCustomNoteMark(element)) tracker.FootnoteCustomMarks.Add(id);
+                        else tracker.FootnoteIdToDisplayNumber[id] = ++footnoteNumber;
                         tracker.FootnoteIdsInOrder.Add(id);
                     }
                 }
                 else if (element.Name == W.endnoteReference)
                 {
                     var id = (string?)element.Attribute(W.id);
-                    if (id != null && !tracker.EndnoteIdToDisplayNumber.ContainsKey(id))
+                    if (id != null && !tracker.EndnoteIdToDisplayNumber.ContainsKey(id) && !tracker.EndnoteCustomMarks.Contains(id))
                     {
-                        endnoteNumber++;
-                        tracker.EndnoteIdToDisplayNumber[id] = endnoteNumber;
+                        if (HasCustomNoteMark(element)) tracker.EndnoteCustomMarks.Add(id);
+                        else tracker.EndnoteIdToDisplayNumber[id] = ++endnoteNumber;
                         tracker.EndnoteIdsInOrder.Add(id);
                     }
                 }

@@ -100,7 +100,7 @@ public sealed partial class DocxSession
                 $"cmt:cmt:{unid}",
                 (string?)c.Attribute(W.author) ?? "unknown",
                 (string?)c.Attribute(W.initials),
-                dates.Resolve(c),
+                dates.ResolveClock(c),
                 Internal.CommentOps.FlattenBodyText(c))
             {
                 Id = int.TryParse((string?)c.Attribute(W.id), System.Globalization.NumberStyles.Integer,

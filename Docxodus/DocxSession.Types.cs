@@ -1757,9 +1757,10 @@ public sealed record RenderPlan(
 
 /// <summary>
 /// One footnote/endnote in citation order. <see cref="Id"/> is the note's
-/// <c>w:id</c> as written in the XML; <see cref="Ordinal"/> is its 1-based
-/// citation position — which IS its displayed number (ids ascend in reference
-/// order, the invariant every Word file holds). A client that renumbers rendered
+/// <c>w:id</c> as written in the XML; <see cref="Ordinal"/> is its displayed number:
+/// its 1-based position among the numbered citations (ids ascend in reference
+/// order, the invariant every Word file holds), or 0 for a note cited with its own
+/// mark (<c>w:customMarkFollows</c>), which Word does not number. A client that renumbers rendered
 /// note chrome (markers, hrefs, list values) after an insert walks its markers in
 /// document order and applies the k-th entry to the k-th marker.
 /// </summary>
@@ -1769,8 +1770,10 @@ public sealed record NoteListEntry(string Id, string DefAnchorId, int Ordinal);
 /// One native Word comment, in comments-part order — see <see cref="DocxSession.ListComments"/>.
 /// <see cref="DefAnchorId"/> addresses the definition (kind <c>cmt</c>) for
 /// <see cref="DocxSession.UpdateComment"/>/<see cref="DocxSession.RemoveComment"/>;
-/// <see cref="Date"/> is the matching valid extensible comment UTC timestamp, or the raw
-/// <c>w:date</c> attribute string as a fallback (null when both are absent);
+/// <see cref="Date"/> is the matching valid extensible comment UTC timestamp (with its Z), or as a
+/// fallback the <c>w:date</c> attribute string without the Z or offset Word writes there but does
+/// not honour — Word stores the author's clock time, which a zone-less ISO date-time reads as
+/// (null when both are absent);
 /// <see cref="Text"/> is the flattened body (paragraphs joined by a space, the
 /// <c>w:annotationRef</c> mark excluded). <see cref="ParentAnchorId"/> resolves
 /// <c>w15:paraIdParent</c> back to the parent definition anchor; <see cref="Resolved"/>
