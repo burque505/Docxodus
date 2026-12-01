@@ -26,6 +26,7 @@
  */
 
 import { DocxEditor } from "./editor.js";
+import { keepScrollOffsets } from "./pagination.js";
 import type {
   DocxEditorExports,
   DocxEditorOptions,
@@ -1234,12 +1235,12 @@ class RibbonSurface implements RibbonEditor {
   }
 
   open(bytes: Uint8Array, name?: string): DocxEditor {
-    const { candidateSurface, paginated, started } = this.beginOpen();
+    const { candidateSurface, paginated, started, endOpen } = this.beginOpen(true);
     try {
       const candidate = DocxEditor.open(candidateSurface, bytes, this.exports!, this.editorOptions(paginated));
       return this.finishOpen(candidate, paginated, started, name);
     } finally {
-      candidateSurface.remove();
+      endOpen();
     }
   }
 
@@ -1253,18 +1254,18 @@ class RibbonSurface implements RibbonEditor {
     name?: string,
     { onProgress, windowSize }: { onProgress?: (mounted: number, total: number) => void; windowSize?: number } = {},
   ): Promise<DocxEditor> {
-    const { candidateSurface, paginated, started } = this.beginOpen();
+    const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
     try {
       const candidate = await DocxEditor.openAsync(candidateSurface, bytes, this.exports!, {
         ...this.editorOptions(paginated), windowSize, onProgress,
       });
       return this.finishOpen(candidate, paginated, started, name);
     } finally {
-      candidateSurface.remove();
+      endOpen();
     }
   }
 
-  private beginOpen(): { candidateSurface: HTMLElement; paginated: boolean; started: number } {
+  private beginOpen(muteLiveSheets = false): { candidateSurface: HTMLElement; paginated: boolean; started: number; endOpen: () => void } {
     if (!this.exports) throw new Error("Docxodus ribbon: WASM exports are not set yet");
     this.history?.beforeOpen();
     const paginated = this.require<HTMLInputElement>("paginated").checked;
@@ -1285,7 +1286,27 @@ class RibbonSurface implements RibbonEditor {
       });
       this.surface.parentElement.appendChild(candidateSurface);
     }
-    return { candidateSurface, paginated, started: performance.now() };
+    // (upstream #1868) The live document's own stylesheets would apply to the candidate too (fabricated
+    // class names repeat across documents), so they are switched off until it is laid out; with them off
+    // the live pages are briefly shorter, so the scroll offsets around them are kept and put back.
+    // Only open's single synchronous layout does this: openAsync mounts over many frames, and the live
+    // document would show unstyled for all of them.
+    const inDocument = muteLiveSheets && candidateSurface.isConnected;
+    const liveSheets = inDocument
+      ? Array.from(this.surface.querySelectorAll<HTMLStyleElement | HTMLLinkElement>("style, link[rel~='stylesheet']"),
+          (sheet) => ({ sheet, media: sheet.getAttribute("media") }))
+      : [];
+    const restoreScroll = inDocument ? keepScrollOffsets(this.surface) : null;
+    for (const { sheet } of liveSheets) sheet.setAttribute("media", "not all");
+    const endOpen = (): void => {
+      candidateSurface.remove();
+      for (const { sheet, media } of liveSheets) {
+        if (media === null) sheet.removeAttribute("media");
+        else sheet.setAttribute("media", media);
+      }
+      restoreScroll?.();
+    };
+    return { candidateSurface, paginated, started: performance.now(), endOpen };
   }
 
   /** The options every document's editor gets (open, openAsync). */

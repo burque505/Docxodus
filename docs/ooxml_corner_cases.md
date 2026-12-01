@@ -2857,8 +2857,10 @@ the same page rules out a global color or export artifact.
 The renderer already annotates every OOXML element with its enclosing complex-field stack before
 HTML transformation. `FieldRetriever` now recognizes `TOC` and exposes whether a run belongs to its
 cached result. Run styling then removes `color` and only the `underline` decoration for a
-`w:hyperlink` in that context. Removing the properties instead of forcing black preserves an
-intentional color supplied by the underlying TOC paragraph/run formatting.
+`w:hyperlink` in that context. It removes the properties rather than writing black, so the text takes
+the color around it. Formatting assembly has merged the paragraph's style into each run by then, so a
+color from a TOC paragraph style goes too, not only the Hyperlink style's (Word was not measured for
+that case); a color the run sets itself stays, since #1878 (below).
 
 #### Relevant code
 
@@ -2880,6 +2882,109 @@ to run at all. Without `word/settings.xml`, the converter still emits the style'
 run but generates an **empty rule** for it, so `w:rStyle` silently loses every declared property and
 the reduced case appears to pass without exercising suppression. This is the same requirement
 CLAUDE.md notes for programmatic .NET test documents.
+
+#### The field forms of a link (issue #1870)
+
+A contents entry, like any link, can be written three ways: a `w:hyperlink` (what the reproducer above
+uses), a complex `HYPERLINK \l "_Toc…"` field nested in the `TOC` field's result, or a simple
+`w:fldSimple` one. A link outside a table of contents can be written as a simple field too:
+
+```xml
+<w:p>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText> HYPERLINK \l "_Toc1" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>Entry</w:t></w:r>
+  <w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:tab/></w:r>
+  <!-- PAGEREF _Toc1 \h field -->
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+<w:p><w:fldSimple w:instr=" HYPERLINK &quot;https://example.test/&quot; "><w:r><w:t>Simple</w:t></w:r></w:fldSimple></w:p>
+```
+
+Measured on authored fixtures (the Hyperlink character style declares `0563C1` and an underline;
+each table of contents is a complex `TOC \o "1-3" \h \z \u` field over two paragraphs, with a
+leader tab and a nested `PAGEREF`):
+
+| Case | Word reference PDF | LibreOffice 25.8 | Docxodus before | Docxodus after |
+|---|---|---|---|---|
+| Simple HYPERLINK field to an address, plain run | link; black | link; black | no `<a>` | link; black |
+| Simple HYPERLINK field, run in the Hyperlink style | link; `#0563C1`, underlined | same | no `<a>` | same as Word |
+| TOC entry as `w:hyperlink` | black, no underline | link; black | link; black (#427) | unchanged |
+| TOC entry as a complex HYPERLINK field | black, no underline | link; black | no `<a>`; blue, underlined | link; black |
+| TOC entry as a simple HYPERLINK field | black, no underline | link; black | no `<a>`; blue, underlined | link; black |
+| The same complex or simple field outside the TOC | `#0563C1`, underlined | link; same | blue, underlined | link; same |
+
+Word's PDF has a link annotation for each simple field to an address; it writes none for a `\l`
+location in any form, `w:hyperlink` included, so for those LibreOffice is the evidence that the
+entry is a link. Word therefore applies the #427 rule to a contents entry in any of the three forms,
+and draws a simple field's link as it draws the other two.
+
+Docxodus had three gaps. A `w:fldSimple` fell through to its runs, with no `<a>`. A HYPERLINK field
+nested in another field's result became a link only with `StampReferenceFields`; by default the
+`TOC` field's group converted its content run by run, and under tracked changes so did a `w:ins` or
+`w:del` holding an entry's whole field. And the TOC rule asked for a `w:hyperlink` ancestor. Now
+`FieldRetriever.IsFieldResult` counts a `w:fldSimple` ancestor as a field result, so the converter's
+single "inside a link" test (`IsInsideLink`) covers all three forms and the TOC rule uses it; a field
+nested in another's *result* converts as it does at the top level, in a revision mark too (a field
+nested in an *instruction* only feeds it: see "A field nested in another field's code (#1875)"); and both field forms build their
+`<a>` in one place (`HyperlinkFieldLink`). Not covered then: a complex field inside a `w:fldSimple`,
+whose content converted element by element (it converts as a field since #1878, below), and parts
+the converter does not annotate with field information (notes, headers and footers are annotated in
+every mode since #1876). Tests: `Docxodus.Tests/WmlToHtmlConverterFieldLinkStyleTests.cs`,
+`Docxodus.Tests/FieldRetrieverTests.cs`.
+
+A known limit of the rule as #1870 left it, in every form: Word drops only the Hyperlink style's
+colour and underline, not the run's own. In a Word reference PDF of authored entries, a run in the
+Hyperlink style with a direct `<w:color w:val="FF0000"/>` prints red as a `w:hyperlink` entry and as a
+field entry (with no underline), and a run with a direct `<w:u w:val="double"/>` keeps its double
+underline; LibreOffice agrees. Docxodus removed the run's colour and underline whatever their source,
+because the converter merges styles into each run's properties before it renders, so the rule could
+not tell the style's colour from a direct one. Before #1870 a field-form entry kept a direct colour
+(with the style's underline); #1870 made it lose it, as a `w:hyperlink` entry already did. Since #1878
+(below) an entry keeps a colour or underline its run sets itself, in every form.
+
+#### The run's own colour and underline (issue #1878)
+
+Authored entries, each run in a `TOC \o "1-3" \h \z \u` field's result (the Hyperlink style declares
+`0563C1` and a single underline; `Accent` is a second character style with `00B050` and a wavy
+underline). The Word reference PDFs cover entries written as a `w:hyperlink` and as a HYPERLINK field;
+LibreOffice was checked on all three forms, the simple field too, with the same result in each:
+
+```xml
+<w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:color w:val="FF0000"/></w:rPr><w:t>Red</w:t></w:r>
+<w:r><w:rPr><w:u w:val="double"/></w:rPr><w:t>Double</w:t></w:r>
+<w:r><w:rPr><w:u w:val="double"/></w:rPr><w:tab/></w:r>
+```
+
+| Run in a contents entry | Word reference PDF | LibreOffice 25.8 | Docxodus before | Docxodus after |
+|---|---|---|---|---|
+| Hyperlink style and a direct `FF0000` | red, not underlined | red, not underlined | plain | red, not underlined |
+| A direct double underline, no style | double underline | double underline | plain | double underline |
+| Hyperlink style, nothing direct | plain | plain | plain | plain |
+| `Accent` style, nothing direct | not measured | plain | plain | plain (unchanged) |
+| A tab in a run with a direct double underline | not measured | double line under the leader | no line | double line across the tab |
+
+So the rule drops what the entry's styles give its runs and keeps what a run sets itself. Formatting
+assembly merges styles into each run's `w:rPr` before the converter renders, so the converter now
+records, before assembly, which runs set `w:color` or `w:u` themselves
+(`StampDirectColorAndUnderline`, as balloon wording records direct properties for #1300), and the TOC
+rule (`ApplyFieldResultPresentation`) leaves those alone. Only a part that holds a TOC field is
+recorded, the field found as the converter's own field reader (`FieldRetriever`) reads its code (in
+any case, across the runs it is split over, in `w:delInstrText` for a deleted field, or as a
+`w:fldSimple`), so a document without one pays only for that check: on `NVCA-Model-COI.docx`, which
+has none, recording every run added 0.84 MB (0.25%) to an HTML conversion's allocations, and the check
+adds 16 KB. A colour or underline from any style, the Hyperlink style or another, is still dropped. A
+tab follows its run's text (`AddTabLines` reads the same record), as LibreOffice draws it; Word was
+not measured for a tab.
+
+A complex field inside a `w:fldSimple` (Word does not normally write one, but the schema allows it)
+now converts as it does in a paragraph, whichever kind of simple field holds it (a PAGE field in
+paginated HTML, a reference with `StampReferenceFields`, a document field the converter cannot fill
+in, a HYPERLINK, any other): a HYPERLINK field there is a link, and with `StampReferenceFields` a
+`PAGEREF` in a contents entry written as a simple field is marked once (`SimpleFieldContent`). The
+fields open around the simple field are not converted again inside it, also between the tabs of a
+contents entry (`InnermostFieldAround`). Tests: `Docxodus.Tests/WmlToHtmlConverterLinkGapTests.cs`.
 
 ### Text before a tab that is longer than its line wraps; the tab advances from the last line
 
@@ -8326,8 +8431,9 @@ Why the closing paragraph matters: a table cannot end a table cell or the body, 
 with nothing between them read as one table. So the paragraph after an inserted table often
 exists only because of the table, and resolving the table's rows without it can leave a cell
 ending in a table, a body ending in a table, or two tables fused. Docxodus now recognises that
-paragraph (`RevisionOps.ClosesTable`: directly after a table, with only the end of its
-container, the section properties or another table after it) and uses it twice. The revision
+paragraph (`RevisionOps.ClosesTable`: a table before it, and only the end of its cell or the
+body, the section properties or another table after it, looking past range markers and the edges
+of content controls and custom XML elements) and uses it twice. The revision
 registry attaches an empty closing paragraph whose mark the same edit revised to the row
 revision of the wholly revised table before it (`ClosingTableGroup`; never a section-break
 paragraph, another author's, or a blank line the table does not need). And resolving any
@@ -8346,6 +8452,40 @@ It now looks for the nearest block on both sides past range markers
 (`RevisionOps.SiblingBlock`) and adds the empty paragraph on whichever side needs one. When
 changes are tracked, a paragraph added before the new table is inserted with it, and the
 registry attaches it to that table's revision the same way as the one after it.
+
+Nor do a permission marker or the edge of a content control (#1861):
+
+Two `w:body` fragments, each opened in LibreOffice 25.8.7 as written (no Docxodus operation involved):
+
+```xml
+<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>T1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:permStart w:id="1" w:edGrp="everyone"/><w:permEnd w:id="1"/>
+<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>T2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p/><w:sectPr/>
+```
+
+```xml
+<w:sdt><w:sdtContent><w:p><w:r><w:t>A</w:t></w:r></w:p>
+  <w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>T1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:sdtContent></w:sdt>
+<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>T2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p/><w:sectPr/>
+```
+
+In Docxodus the same shapes arise from `MoveBlock` moving the paragraph that stood between the two tables
+out from between them (before #1861 no paragraph was added).
+
+| | Permission markers between two tables | A control's edge between two tables |
+|---|---|---|
+| Word | not measured | not measured |
+| LibreOffice 25.8.7 | one two-row table | one two-row table |
+| Docxodus before #1861 | no paragraph added | no paragraph added |
+| Docxodus with #1861 | paragraph added | paragraph added |
+
+`InsertTable`, `MoveBlock` and `MoveBlockRange` see past both when they decide whether a table needs the
+paragraph (`DocxSession.KeepTablesApart`), and resolving a revision (`RevisionOps.ClosesTable`) asks the
+same question (`DocxSession.TablesMeet`), so it keeps the paragraph between two tables that only a
+content control's edge, a custom XML element's edge or a permission marker would otherwise separate.
 
 One placement has no reversible encoding: right after a paragraph whose mark is a pending
 insertion and which keeps something once it is rejected, such as the first half of a pending
@@ -9891,3 +10031,216 @@ holding a field.
 
 Tests: `IrFieldEnvelopeMarkupRendererTests.CachedReferenceResult_TracksOnlyTheResultAndResolvesToOneLiveField`,
 `IrFieldEnvelopeMarkupRendererTests.Consolidate_SimpleFieldResultAndNearbyEdit_TrackOnlyTheChangedWords`.
+
+## A field nested in another field's code (#1875)
+
+Word shows a field's result only. Whatever sits between a field's begin and separate characters is its
+code, and a field nested there is part of that code: the outer field reads the nested field's result in its
+place, and does not show it. Templates nest fields this way often: an IF on
+PAGE in a header, a HYPERLINK or INCLUDEPICTURE address built from a MERGEFIELD.
+
+```xml
+<w:p>
+  <w:r><w:t xml:space="preserve">If: </w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>1</w:t></w:r>                                  <!-- the nested PAGE's cached result -->
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> &gt; 1 "Later" "First" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>First</w:t></w:r>                              <!-- the IF's cached result -->
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+<!-- { HYPERLINK "{ MERGEFIELD Url }" }: the MERGEFIELD caches https://example.test/merged, the link shows Visit -->
+<w:p>
+  <w:r><w:t xml:space="preserve">Merge: </w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> HYPERLINK "</w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> MERGEFIELD Url </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>https://example.test/merged</w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:instrText xml:space="preserve">" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>Visit</w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+```
+
+Measured on authored fixtures:
+
+| Case | Word reference PDF | LibreOffice 25.8 | Docxodus before | Docxodus after |
+|---|---|---|---|---|
+| `{ IF { PAGE } > 1 "Later" "First" }` | `If: First` | `If: Later` (evaluates the IF itself) | `If: 1First` (with `StampReferenceFields`, paginated or page-stamped HTML also marked the `1` as a page number) | `If: First` |
+| `{ HYPERLINK "{ MERGEFIELD Url }" }` | `Merge: Visit`, linking to `https://example.test/merged` | `Merge: https://example.test/mergedVisit`, no link | merged address shown before `Visit`; `href="{ MERGEFIELD Url }"` | `Visit`, linking to the merged address |
+| `{ HYPERLINK "{ QUOTE "https://example.test/quoted" }" }`, result `Go` | `Go`, linking to `https://example.test/quoted` | `Quote: https://example.test/quotedGo`, no link | address shown before `Go`; `href="{ QUOTE "` | `Go`, linking to the quoted address |
+| `{ HYPERLINK "https://example.test/plain" }` (control) | link to that address | link to that address | same | unchanged |
+
+So the link's target is the code with each nested field replaced by its cached result (these fixtures do
+not show whether Word recalculates a nested field first; its cached result is what Docxodus reads). LibreOffice is no
+oracle here: it shows a nested field's result as text and makes no link of such a HYPERLINK field, and it
+recalculates the IF.
+
+Docxodus already hid what a nested field would show, but only in a part that also held a field the
+converter evaluates (a form field, TITLE, DOCPROPERTY or STYLEREF): the field-evaluation pass
+(`NormalizeFieldResults`, `ReadRenderableFields`) marks every run child and `w:fldSimple` inside another
+field's code hidden, and the run, tab-measurement, footnote-numbering and empty-paragraph paths all skip
+marked elements. That pass now also runs on every rendered story in which a field's code holds a nested
+field's result or a simple field (`HasFieldInInstruction`); a nested field with no result, such as the data
+field a citation manager nests in each citation's code, shows nothing and does not start it. Field grouping
+(`ConvertContentThatCanContainFields`) converts an instruction element by element in every mode, a stamped
+reference field's included, so a PAGE or REF field there gets no page-number or reference marker, which the
+paginator would fill in; with `StampReferenceFields` it used to group the instruction's fields.
+
+The session still counts the hidden text as the paragraph's text (a nested result is ordinary run text to
+it), and the browser editor diffs a block's text against the session's and sends its offsets there. So in
+HTML an editor addresses (anchors stamped), a field whose code holds hidden text renders as one atom, as a
+stamped reference does: `<span data-field="atom" data-field-type="IF" data-field-cached="1First">First</span>`,
+holding its result, its cached text the session's text for the whole field in that paragraph (`FieldAtom`).
+Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
+carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
+link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
+followed. Links can still end up inside an atom: a link in an atom's result (an IF whose result holds a
+HYPERLINK field or a `w:hyperlink`), and the pieces of a link split around a note reference or a comment marker
+in its text (#1878), which sit inside the atom the marker is in
+(`<span data-field="atom" …><a href="…">Title</a><a href="#fn-1" class="footnote-ref" …>1</a><a href="…"> More</a></span>`).
+They keep their targets in the HTML, which an export of anchor-stamped HTML needs, and stay safe in the editor:
+the editor stops a click or a middle click on any `a[href]` inside a field marker with one handler on each block (`stopFieldLink`, in the capture phase, so a page handler that stops the event at the link does not defeat it), not one per link, so a field Chromium replaces with a copy of itself (#1887) stays guarded.
+The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
+after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
+the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
+it; the session puts the new text before the field (`OutsideFieldCode` in `DocxSession`), untracked or as a
+tracked insertion, where it shows, and still deletes the span. Put in the span's first run, the nested result,
+it would be code. For a field begun in an earlier paragraph the text goes at the start of the field's result in
+this one, else after its end. The place is the field character itself, found again once the span is deleted (a
+tracked deletion rewrites runs): its run is cut there when it holds other text on that side, and a span's ends are
+read at the text holding them, since one run can hold a separate character and the result after it. A span wholly inside one field's code, which only an agent addresses (part of a
+merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
+agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
+two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
+field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
+when the field's begin character shares a run with the text before it). The editor keeps each atom's
+element with its place in the committed text (its length without the converter's direction marks). An atom is still
+there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
+before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
+for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
+removed field (#1887). An atom an edit took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
+same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
+beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
+atom taken out and touching no other, else widens to cover it. A field
+pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
+or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
+atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
+fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
+to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
+Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
+rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
+groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
+grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
+(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
+result, in `data-field-cached`. A tab in a field's code is hidden with
+the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
+
+A HYPERLINK field's target comes from `FieldRetriever.EvaluatedInstrText`, the code with each nested field's
+cached result (a simple field's content included) in place of its code; a field nested in that field's own
+code adds nothing, and nor does a live field's nested result tracked as removed (`w:del`, `w:moveFrom`).
+`HyperlinkInstruction.Target` reads each result literally, as one stretch of the operand it is part of, so
+a merged `C:\Docs\file.pdf`, `\\server\share\doc.pdf` or `https://a.test/?q="x"` is the address as
+written rather than code syntax (backslash escapes, quotes). An empty result is an empty operand, so a `\l`
+location built from one names nothing. A deleted simple field's `w:delText` is its result as its `w:t` is. A stamped reference field reads its bookmark
+from the evaluated code too (`{ REF Mark{ PAGE } }` names `Mark1`); kind detection and the page-number parser
+still read `FieldRetriever.InstrText`. The IR reads a HYPERLINK field's code on its own (`IrReader`'s inline
+walker), as written, so for an address built from a nested field the IR's target and the HTML link's differ.
+
+Bookmarks, comment ranges and revision marks in a field's code are not run children, so the pass leaves them
+in place (a bookmark there stays a link target); a comment or note reference run there is hidden, as it
+already was in parts with evaluated fields.
+
+Known limits:
+
+- A nested field is not recalculated: in a paginated header `{ IF { PAGE } > 1 "Later" "First" }` shows its
+  cached result on every page, where Word recalculates it for each page.
+- A nested result that spans paragraphs (a merged address with a paragraph mark in an IF's code) still
+  splits the outer field's paragraph in two; what Word shows for such a code is not established here.
+- Whether Word reads an unquoted nested result that holds a space (`HYPERLINK { MERGEFIELD Url }` merging
+  `my file.pdf`) as one address is not established; Docxodus reads it as one.
+- Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
+  comments part.
+- A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
+  shows nothing, and an edit there stays in the code, where it does not show either.
+- A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
+  paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
+  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
+  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
+  code with empty results, which is valid and which Word fills in again on an update.
+- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
+  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
+  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
+  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
+  the same.
+
+Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
+`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.
+
+## Text after a link that ends after its right tab (#1877)
+
+A right tab aligns the text up to the paragraph's next tab or break. When the tab sits inside a link
+(a `w:hyperlink`, or a HYPERLINK field's result) and the paragraph's text goes on after the link, part
+of that text is outside the link:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>             <!-- right dot-leader stop at 9350 -->
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> HYPERLINK \l "_Toc1" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>Entry</w:t></w:r><w:r><w:tab/></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:t>12</w:t></w:r>                                  <!-- after the link -->
+</w:p>
+```
+
+The converter draws a right tab as a box that holds the text before and after the tab and ends on the
+stop, so the browser's glyph widths go to the tab. A box inside the link cannot hold the text after the
+link, so it ends before the stop by that text's width, as the converter measures it; the text then
+follows the box. Positions are glyph right edges in points from the left margin (Letter, one-inch
+margins, Liberation Serif 11pt), the stop at 467.5pt, or 490pt past a 432pt line end where noted.
+LibreOffice updates each `PAGEREF` to the page its bookmark lands on, so it shows `1` where the cached
+result, which Docxodus shows, is `12`.
+"Fonts measured" is the converter with the document's fonts available; "estimated" is the converter
+without them, where it estimates every character's width, as the browser build does.
+
+| Case | LibreOffice 25.8.7.3 | Docxodus, fonts measured | Docxodus, estimated |
+|---|---|---|---|
+| `Entry⇥` in the link, `12` after it | `12` ends 467.6 | 467.5 | 465.3 |
+| `Name⇥Value` in the link, ` more` after it | ` more` ends 467.6 | 467.5 | 459.8 |
+| ` followed by a long run of text` after the link | — | 467.5 | 397.0 |
+| Stop past the line end: `Entry⇥` in the link, `12` after it | `12` ends 490.1 | 490.0 | 487.8 |
+| Stop past the line end: `Entry⇥12` in the link, ` more` after it | ` more` ends 490.1 | 490.1 | 480.1 |
+| Title wrapping to three lines, `12` in the link, ` more text` after it | title lines at full width; `1` ends 423.0 and ` more text` 467.6, both on the last line | `12` ends 422.9 on the last line, but every title line wraps short and ` more text` (422.9–467.5) is drawn beside the first line | no box, as before this change: in flow HTML the title runs as wide as the window (one 946pt line in a 1280px window), with `12 more text` at the start of the next line (0–55.6) |
+| Title wrapping, stop past the line end, `12` in the link, ` more` after it | title wraps at the line end (432); `1` ends 464.8 and ` more` 467.5–490.1 on the last line | `12` ends 464.7 on the last line; ` more` (406.7–432.0) beside the first line | `12` ends 457.0 on the last line; ` more` (399.0–424.3) beside the first line |
+
+Without fonts the box is short by the estimate's error for the text after the link, which grows with
+that text: the fixed-width tab it replaces was short by about as much. Hidden text (`w:vanish`), web-hidden
+text outside paginated HTML, deleted text that is not shown and spaces that end the line take no
+room, because the browser does not draw them there; the tab widths count them, so only the text that
+shows is taken off the box.
+
+Where the stop lies past the line end, a box that reaches the stop hands the overhang back to the line
+with a negative right margin so the line does not break before it. A box ending short of the stop
+cannot hand it back too, or the text after the link would start the overhang early and run over the
+leader, so such a tab keeps the fixed-width tab. A wrapping title keeps its box even then: without it
+nothing wraps the title at the line end in flow HTML, and the text after the link, beside the title's
+first line, is clear of the leader on its last.
+
+Known limit: a wrapping title's box narrows by the text after the link on every line, not only the
+last, and that text, outside the box, sits on the line where the box begins, beside the title's first
+line.
+
+Code: `ConvertAlignedTabRuns` and `WidthOfShownTextPast` in `Docxodus/WmlToHtmlConverter.cs`. Tests:
+`Docxodus.Tests/WmlToHtmlConverterFieldLinkTabTests.cs`.

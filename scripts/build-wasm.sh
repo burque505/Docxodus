@@ -231,6 +231,11 @@ du -sh "$WASM_DIST"
 # 6,112,865 bytes on one runner and 6,123,723 on another, 203 over 5980 KiB, and UpdateFields on top of it at
 # 6,123,332 and 6,123,941. 12 KiB more covers both and that spread; assembly roots, dependencies and the
 # AOT profile are unchanged.
+# The shared move rules (#1861: the move context, the paragraph between tables, revision grouping, and their
+# review rounds), with #1862 and #1863 above them: CI measured the three branches at 6,130,903 to 6,138,923
+# bytes on its build, build-npm and compare jobs, up to 3,115 over 5992 KiB, against 6,131,871 for main on the
+# compare job; the same code measured up to 8 KB apart on different runners. 12 KiB more covers the change and
+# that spread; assembly roots, dependencies and the AOT profile are unchanged.
 # (#1773/#1776 era) Both together: 5928 + 64 + 8 KiB.
 # 2026-11-19 (dAHKxodus fork): section breaks, page/column breaks and the fork's M5 editor ops
 # measured 6,145,117 bytes, 1,117 over 6000 KiB; 16 KiB more covers it and the next small ops.
@@ -252,7 +257,9 @@ du -sh "$WASM_DIST"
 # the whole field) measured 6,217,007 bytes, 721 under 6072 KiB; 16 KiB more covers them and the next small ops.
 # 2026-11-28 (dAHKxodus fork): the sectPr/compat/style/lvl order tables in WmlOrderElementsPerStandard measured
 # 6,235,599 bytes, 1,487 over 6088 KiB; 16 KiB more covers them and the next small ops.
-WIRE_BUDGET_BYTES=$((6104 * 1024))
+# 2026-12-01 (dAHKxodus fork): merging upstream 17.1.0 (budget 6004 KiB, 12 KiB over 5992 for the shared move
+# rules above) keeps the fork's own budget with those 12 KiB on top: 6104 + 12 KiB.
+WIRE_BUDGET_BYTES=$((6116 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

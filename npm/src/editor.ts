@@ -1270,6 +1270,24 @@ function isTab(node: Node): node is HTMLElement {
   return node.nodeType === 1 && (node as HTMLElement).hasAttribute("data-docx-tab");
 }
 
+/** Range.cloneContents keeps the selected descendants in document order, including partial ancestors: `visit` gets
+ *  each element of `clone` with its live counterpart, for what the clone loses with its editing host. */
+function eachClonedElement(range: Range, clone: ParentNode,
+  visit: (copy: HTMLElement, original: HTMLElement) => void): void {
+  const common = range.commonAncestorContainer;
+  const source = (common.ownerDocument ?? document).createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
+    { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+  clone.querySelectorAll<HTMLElement>("*").forEach(copy => visit(copy, source.nextNode() as HTMLElement));
+}
+
+/** A copy of `range`'s content without the caret's placeholder breaks, which only a live node can tell from authored
+ *  ones. */
+function cloneWithoutPlaceholders(range: Range): DocumentFragment {
+  const fragment = range.cloneContents();
+  eachClonedElement(range, fragment, (copy, original) => { if (isPlaceholderBreak(original)) copy.remove(); });
+  return fragment;
+}
+
 /** Chromium's final, unstamped BR holds the caret on an empty line; it is not another break. */
 function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
@@ -1309,6 +1327,94 @@ function adoptFields(block: HTMLElement): void {
     if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
     field.setAttribute("contenteditable", "false");
   }
+}
+
+/** A link in a field, now a non-editable island, would follow a click, which a link in the editable flow does not
+ *  (issue #1875). Listening on the block rather than on each link keeps this true of a field the browser replaces with a
+ *  copy of itself, and listening while the event goes down to the link, not on its way back up, keeps it true of a page
+ *  handler that stops the event at the link (issue #1887). A keyboard activation of the link is a click too. */
+const stopFieldLink = (ev: Event): void => {
+  if ((ev.target as Element | null)?.closest?.("[data-field] a[href]")) ev.preventDefault();
+};
+
+/** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
+ *  counts, and would commit as typed text. Such a paste is the clipboard's plain text, what the field shows; its HTML
+ *  is never inserted (issue #1875). */
+function pasteFieldsAsShown(ev: InputEvent): void {
+  const data = ev.inputType === "insertFromPaste" ? ev.dataTransfer : null;
+  if (ev.defaultPrevented || !data?.getData("text/html").includes("data-field")) return;
+  ev.preventDefault();
+  document.execCommand("insertText", false, data.getData("text/plain"));
+}
+
+/** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
+ *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
+const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
+
+/** The outermost fields of `el` that are part of its text. A field inside generated chrome, such as a rendered tracked
+ *  deletion, is not: the committed text leaves it out. */
+function liveFields(el: HTMLElement): HTMLElement[] {
+  return Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field));
+}
+
+/** Where `field`'s counted text starts in `el`'s text, without the converter's direction marks. */
+function fieldOffset(el: HTMLElement, field: HTMLElement): number {
+  return contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field));
+}
+
+/** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
+function markCommitted(el: HTMLElement): void {
+  removeKeptPlaceholder(el);
+  el.dataset.committedText = blockContentText(el);
+  committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
+}
+
+/** Blocks whose text still holds, at that content offset, the placeholder space a commit left out of the session's text
+ *  (issue #1887). Recording the block's text as committed takes it out, so the block's text is the session's again. */
+const placeholderKept = new WeakMap<HTMLElement, number>();
+
+/** Take the placeholder space `commitTextChange` left in `el`'s text out of the block, as the session has no such space:
+ *  else an offset measured in the block's text, past the space, is one more than the session's. */
+function removeKeptPlaceholder(el: HTMLElement): void {
+  const at = placeholderKept.get(el);
+  if (at === undefined) return;
+  placeholderKept.delete(el);
+  const { node, offset } = contentPositionIn(el, at + 1);
+  if (node.nodeType === 3 /* TEXT_NODE */ && offset > 0 && /[\u00a0 ]/.test((node as Text).data[offset - 1])) {
+    (node as Text).deleteData(offset - 1, 1);
+  }
+}
+
+/** What a field is apart from its element: its kind, type and counted text. */
+const fieldKey = (field: HTMLElement): string =>
+  JSON.stringify([field.dataset.field, field.dataset.fieldType, stripBidi(fieldText(field))]);
+
+/**
+ * The recorded fields (`committed`, with `old` the text they were recorded in) that the edit left in `el`, whose text is
+ * now `next`. Chromium sometimes swaps an atom's element for a copy of it during a key press that changes nothing, so an
+ * atom is not told by its element alone (issue #1887). A recorded field is still there when its element is, else when an
+ * element no recorded field accounts for has its kind, type and counted text and sits where the text before it or after
+ * it is as it was: the edit is one span of the text, and a field it leaves alone is not in it. Nothing in the editor makes
+ * a field (a paste is the clipboard's text), so such an element is a copy of a recorded one. Of several recorded
+ * fields that are alike, the position picks the one the copy is, and the others are the ones the edit removed.
+ */
+function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string): Set<HTMLElement> {
+  const alive = new Set(committed.map(([field]) => field).filter((field) => el.contains(field)));
+  const copies = liveFields(el).filter((field) => !alive.has(field));
+  for (const [field, at, n] of committed) {
+    if (alive.has(field)) continue;
+    const key = fieldKey(field);
+    const asItWas = (copy: HTMLElement) => {
+      const to = fieldOffset(el, copy);
+      return old.slice(0, at) === next.slice(0, to) || old.slice(at + n) === next.slice(to + n);
+    };
+    const copy = copies.find((candidate) => fieldKey(candidate) === key && asItWas(candidate));
+    if (!copy) continue;
+    alive.add(field);
+    copies.splice(copies.indexOf(copy), 1);
+  }
+  return alive;
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -1431,10 +1537,11 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content
  *  caretOffsetIn/contentOffsetOf count). */
-function blockContentText(block: HTMLElement): string {
+function blockContentText(block: Node, shown = false): string {
   let out = "";
   const walk = (node: Node): void => {
-    const atom = atomText(node);
+    // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
+    const atom = shown && isField(node) ? null : atomText(node);
     if (atom !== null && !isInMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
@@ -2477,10 +2584,7 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
-    const source = this.container.ownerDocument.createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
-      { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
-    clone.querySelectorAll<HTMLElement>("*").forEach(copy => {
-      const original = source.nextNode() as HTMLElement;
+    eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;
       if (display.includes("flex") || display === "none") copy.style.display = display;
@@ -3234,7 +3338,9 @@ export class DocxEditor {
       return true;
     }
 
-    const destination = res.created?.[0] ?? res.modified?.[0];
+    // A tracked move creates the moved block; any other created block is a paragraph a table needed.
+    const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
+    const destination = (tracked && res.created?.[0]) || res.modified?.[0];
     // Both modes reconcile. A direct move relocates the existing element, so the reconciler moves
     // the exact DOM node it already has. Review rendering additionally rewrites the SOURCE in
     // place — it becomes the move-from half — and that is visible to the diff because the plan
@@ -4416,9 +4522,10 @@ export class DocxEditor {
     // Page-number fields are atomic, and remember their cached result so per-page substitution
     // in the page view never shifts the offset space (see `fieldText`).
     adoptFields(el);
+    for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink, true);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     el.addEventListener("focus", () => {
       this.activeBlock = el;
       // Follow the caret's section so a cover-page-plus-body document shows the stories that
@@ -4435,6 +4542,7 @@ export class DocxEditor {
     el.addEventListener("beforeinput", (ev) => {
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
+      pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
@@ -4505,7 +4613,7 @@ export class DocxEditor {
     // another bullet; numbering also needs whole-document context a single-block render lacks. The
     // DOM already shows what the user typed with the correct marker — sync the baseline only.
     if (el.querySelector(":scope > [data-list-marker]")) {
-      el.dataset.committedText = blockContentText(el);
+      markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
       return;
     }
@@ -4801,15 +4909,15 @@ export class DocxEditor {
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
     if (!fullId) return;
-    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
-    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost).
-    const offset = trimmedSplitOffset(el, rawOffset);
-
     const idx = this.blockIndex(el); // capture before the op (for list remount focus)
     // Whether this paragraph is rendered inside a border <div> — captured before the DOM mutates.
     const wrappedInBorder = inBorderWrapper(el);
     fullId = this.syncBlock(el, fullId); // flush any uncommitted typing first
     if (!fullId) return;
+    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
+    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost). The sync can take
+    // a placeholder space out of the block, which moves the caret offset with it (issue #1887).
+    const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
     const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
     if (!res.success) return;
     const first = res.modified?.[0];
@@ -4925,14 +5033,19 @@ export class DocxEditor {
     // committed "" over a paragraph another op just filled would wipe that op's work.
     const old = stripBidi(el.dataset.committedText ?? "").replace(/\u00a0$/, " ");
     const next = blockContentText(el).replace(/\u00a0$/, " ");
-    if (old === next) return null;
+    // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
+    const fields = committedFields.get(el) ?? [];
+    const alive = survivingFields(el, fields, old, next);
+    const gone = fields.filter(([field]) => !alive.has(field));
+    if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
     // field in a tool-generated footer): that is content, and the span path below keeps it
-    // while inserting the typed text beside it. An empty split head likewise needs a span
+    // while inserting the typed text beside it. A field inside a rendered tracked deletion is
+    // not the paragraph's content (issue #1887). An empty split head likewise needs a span
     // insertion so the authored break and the content on later pages survive.
-    if (trimSpaces(old).length === 0 && !el.querySelector("[data-field]")
+    if (trimSpaces(old).length === 0 && !liveFields(el).length
       && el.dataset.docxSplitParagraph !== "true") {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
@@ -4962,15 +5075,75 @@ export class DocxEditor {
       );
     }
 
+    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one. An atom the edit
+    // took out goes whole: the diff is bounded to cover it, so no character of its counted text is matched with the same
+    // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
+    // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
+    // touches no atom still there; else it widens to cover the atom.
+    const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
     const minLen = Math.min(old.length, next.length);
     let p = 0;
-    while (p < minLen && old[p] === next[p]) p++;
+    while (p < minLen && p < first && old[p] === next[p]) p++;
     let s = 0;
-    while (s < minLen - p && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+    while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
 
     let start = p;
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
+
+    // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
+    // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
+    // as the diff goes: the session has no character there to replace, and the placeholder is not typed text. `held` is
+    // the text the session holds, so a replacement that goes in as two edits checks the session against what it holds.
+    const end = old.length - 1;
+    const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
+    const held = padded ? old.slice(0, end) : old;
+    if (padded && start + len > end) {
+      // The placeholder is still in the block's text; recording the text as committed takes it out.
+      if (start === end && len === 1 && /^[\u00a0 ]/.test(middle)) {
+        middle = middle.slice(1);
+        placeholderKept.set(el, end);
+      }
+      start = Math.min(start, end);
+      len = end - start;
+    }
+
+    const fits = (from: number) => fields.every(([field, at, n]) => !alive.has(field) ? from <= at && from + len >= at + n
+      : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
+    for (const [field, at, n] of fields) {
+      const partly = len === 0 ? start > at && start < at + n
+        : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
+      if (!alive.has(field) || !partly) continue;
+      const edge = [at - len, at + n].find((edge) => edge >= 0 && fits(edge)
+        && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
+      const from = edge ?? Math.min(start, at), to = edge === undefined ? Math.max(start + len, at + n) : edge + len;
+      middle = next.slice(from, next.length - (old.length - to));
+      start = from;
+      len = to - from;
+    }
+
+    // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
+    // plain insertion beside the field while it stands, then the deletion of the field's text wherever the insertion
+    // left it (before the text, or after it when the engine put the text after the field). Replaced as one, the text
+    // would go where the span starts: in the field's code, or in the result of a field that shows nothing.
+    const bridge = this.exports.DocxSessionBridge;
+    if (len > 0 && middle && bridge.BeginTransaction
+      && fields.some(([, at, n]) => at === start || (at >= start && at + n <= start + len))) {
+      const tx = bridge.BeginTransaction(this.handle);
+      const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
+        deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
+      const id = inserted.modified?.[0]?.id ?? fullId;
+      const text = inserted.success ? this.sessionTextOf(id) : null;
+      const before = held.slice(0, start), cut = held.slice(start, start + len), after = held.slice(start + len);
+      const at = text === before + middle + cut + after ? start + middle.length : text === before + cut + middle + after ? start : -1;
+      const result = at < 0 ? null
+        : this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, at, len, ""), { expectRejection: true });
+      if (result?.success) {
+        bridge.CommitTransaction!(tx);
+        return result;
+      }
+      bridge.RollbackTransaction?.(tx); // and the edit goes in as one replacement, as before
+    }
 
     if (len === 0) {
       // A pure insertion. The engine inserts a NEW run at a run boundary (and steps outside a
@@ -5012,7 +5185,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return undefined;
     }
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
   }
 
@@ -6339,11 +6512,15 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block. */
+  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows. */
   private crossBlockText(blocks: HTMLElement[]): string {
-    return this.multiBlockTargets(blocks).map((t) => {
-      const text = blockContentText(t.block);
-      return t.span ? text.slice(t.span.start, t.span.start + t.span.length) : text;
+    const range = window.getSelection()!.getRangeAt(0);
+    return blocks.map((block) => {
+      const part = document.createRange();
+      part.selectNodeContents(block);
+      if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      return blockContentText(cloneWithoutPlaceholders(part), true);
     }).join("\n");
   }
 
@@ -6367,7 +6544,7 @@ export class DocxEditor {
     ev.preventDefault();
     const range = window.getSelection()!.getRangeAt(0);
     const holder = document.createElement("div");
-    holder.append(range.cloneContents());
+    holder.append(cloneWithoutPlaceholders(range));
     ev.clipboardData.setData("text/html", holder.innerHTML);
     ev.clipboardData.setData("text/plain", this.crossBlockText(blocks));
     this.replaceCrossBlockSelection("");
@@ -12514,6 +12691,33 @@ export class DocxEditor {
       return f && appliedFresh.has(j) ? f : null;
     };
 
+    // A block move changes one exact-token unit's slot. Move only that existing
+    // wrapper beside its final neighbor; this preserves identity without disturbing
+    // unrelated nodes or assuming every rendered unit shares one DOM parent. Before the
+    // insertions, which find their place by neighbors that may be moved ones.
+    for (const { newIndex } of [...diff.moved].sort((a, b) => a.newIndex - b.newIndex)) {
+      const moving = nodeAt(newIndex);
+      if (!moving?.isConnected) return "move source is not connected";
+      const movingW = this.unitWrapperOf(moving);
+      let prevW: HTMLElement | null = null;
+      for (let k = newIndex - 1; k >= 0 && !prevW; k--) {
+        const n = nodeAt(k);
+        if (n?.isConnected) prevW = this.unitWrapperOf(n);
+      }
+      let nextW: HTMLElement | null = null;
+      for (let k = newIndex + 1; k < units.length && !nextW; k++) {
+        const n = nodeAt(k);
+        if (n?.isConnected) nextW = this.unitWrapperOf(n);
+      }
+      if (prevW && prevW !== movingW && prevW.parentElement === movingW.parentElement) {
+        prevW.after(movingW);
+      } else if (nextW && nextW !== movingW && nextW.parentElement === movingW.parentElement) {
+        nextW.before(movingW);
+      } else {
+        return "move neighbors in different parents";
+      }
+    }
+
     // Preserve the established incremental insertion path: body render output may
     // legitimately use several wrapper parents (for example border groups), so it is
     // not valid to normalize the whole body against one common parent.
@@ -12538,32 +12742,6 @@ export class DocxEditor {
     // move sources remain live even though the LCS also reports them as removed.
     for (const i of pureRemoved) {
       this.unitWrapperOf(oldNodes[i]).remove();
-    }
-
-    // A block move changes one exact-token unit's slot. Move only that existing
-    // wrapper beside its final neighbor; this preserves identity without disturbing
-    // unrelated nodes or assuming every rendered unit shares one DOM parent.
-    for (const { newIndex } of [...diff.moved].sort((a, b) => a.newIndex - b.newIndex)) {
-      const moving = nodeAt(newIndex);
-      if (!moving?.isConnected) return "move source is not connected";
-      const movingW = this.unitWrapperOf(moving);
-      let prevW: HTMLElement | null = null;
-      for (let k = newIndex - 1; k >= 0 && !prevW; k--) {
-        const n = nodeAt(k);
-        if (n?.isConnected) prevW = this.unitWrapperOf(n);
-      }
-      let nextW: HTMLElement | null = null;
-      for (let k = newIndex + 1; k < units.length && !nextW; k++) {
-        const n = nodeAt(k);
-        if (n?.isConnected) nextW = this.unitWrapperOf(n);
-      }
-      if (prevW && prevW !== movingW && prevW.parentElement === movingW.parentElement) {
-        prevW.after(movingW);
-      } else if (nextW && nextW !== movingW && nextW.parentElement === movingW.parentElement) {
-        nextW.before(movingW);
-      } else {
-        return "move neighbors in different parents";
-      }
     }
     return true;
   }

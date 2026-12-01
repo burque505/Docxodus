@@ -1378,6 +1378,8 @@ namespace Docxodus
                 Internal.WordFormatWording.Stamp(wordDoc, author =>
                     authors?.IndexOf(author) is { } number ? WordAuthorColor(htmlConverterSettings, author, number) : null);
             }
+            // A contents entry reads them too: it keeps a color or underline its run sets (issue #1878).
+            StampDirectColorAndUnderline(wordDoc);
 
             PrepareRevisionParagraphGroups(wordDoc, htmlConverterSettings);
 
@@ -1431,13 +1433,12 @@ namespace Docxodus
             AnnotateOwningContentParts(wordDoc);
             XElement rootElement = wordDoc.MainDocumentPart!.GetXDocument().Root!;
             FieldRetriever.AnnotateWithFieldInfo(wordDoc.MainDocumentPart!);
-            if (htmlConverterSettings.StampReferenceFields && htmlConverterSettings.RenderFootnotesAndEndnotes)
+            // Every story the converter renders groups its complex fields as the body does, in every mode: a
+            // HYPERLINK field in a note, a header or a footer is a link (issue #1876).
+            if (htmlConverterSettings.RenderFootnotesAndEndnotes)
                 foreach (var part in new OpenXmlPart?[] { wordDoc.MainDocumentPart!.FootnotesPart, wordDoc.MainDocumentPart.EndnotesPart })
                     if (part != null) FieldRetriever.AnnotateWithFieldInfo(part);
-            // Complex running-story fields need the same grouping in flow and paginated output.
-            if (htmlConverterSettings.RenderHeadersAndFooters &&
-                (htmlConverterSettings.RenderPagination == PaginationMode.Paginated || htmlConverterSettings.StampPageNumberFields
-                    || htmlConverterSettings.StampReferenceFields))
+            if (htmlConverterSettings.RenderHeadersAndFooters)
                 foreach (var part in wordDoc.MainDocumentPart!.HeaderParts.Cast<OpenXmlPart>()
                     .Concat(wordDoc.MainDocumentPart.FooterParts))
                     FieldRetriever.AnnotateWithFieldInfo(part);
@@ -2213,10 +2214,7 @@ namespace Docxodus
                     {
                         if ((string?)span.Attribute(XNamespace.Xml + "space") == "preserve")
                             previous.SetAttributeValue(XNamespace.Xml + "space", "preserve");
-                        // Move nodes rather than copying their Value: XEntity must keep its serializer.
-                        var nodes = span.Nodes().ToList();
-                        span.RemoveNodes();
-                        previous.Add(nodes);
+                        previous.Add(TakeNodes(span));
                     }
                     else { parent.Add(span); previous = span; }
                 }
@@ -3681,7 +3679,7 @@ namespace Docxodus
         {
             var element = node as XElement;
             if (element == null) return null;
-            if (element.Attribute(HiddenFieldInstructionAttribute) != null) return null;
+            if (element.Attribute(HiddenFieldInstructionAttribute) != null) return settings.StampAnchors ? HiddenFieldCode(element) : null;
             if (element.Attribute(StyleReferenceAttribute) is { } referencedStyle)
                 return new XElement(Xhtml.span, new XAttribute("data-field", "STYLEREF"),
                     new XAttribute("data-field-style", referencedStyle.Value),
@@ -3690,7 +3688,7 @@ namespace Docxodus
             if (element.Attribute(UnsupportedDocumentFieldAttribute) != null)
                 return new object?[] {
                     CreateUnsupportedContentPlaceholder(settings, element, UnsupportedContentType.Other, "[DOCUMENT FIELD]"),
-                    element.Name == W.fldSimple ? CreateBorderDivs(wordDoc, settings, element.Elements()) : null };
+                    element.Name == W.fldSimple ? SimpleFieldContent(wordDoc, settings, element) : null };
             if (element.Attribute(FormCheckboxAttribute) is { } checkboxState)
                 return RenderFormCheckbox(element, checkboxState.Value == "true");
             if (element.Attribute(UnsupportedFormFieldAttribute) != null)
@@ -3852,18 +3850,9 @@ namespace Docxodus
                     if (relationship == null)
                         return element.Elements().Select(e =>
                             ConvertToHtmlTransform(wordDoc, settings, e, false, currentMarginLeft));
-                    var a = new XElement(Xhtml.a,
+                    var a = DocumentLink(new XElement(Xhtml.a,
                         new XAttribute("href", PackageOpenRepair.TargetText(relationship.Uri)),
-                        ConvertHyperlinkRuns(wordDoc, settings, element)
-                        );
-                    if (!a.Nodes().Any())
-                        a.Add(new XText(""));
-                    a.AddAnnotation(new Dictionary<string, string>
-                    {
-                        { "color", "inherit" },
-                        { "text-decoration", "none" },
-                    });
-                    a.AddAnnotation(WordHyperlinkAnchor.Instance);
+                        ConvertHyperlinkRuns(wordDoc, settings, element)));
                     return a;
                 }
                 catch (UriFormatException)
@@ -3977,7 +3966,7 @@ namespace Docxodus
                     simplePageField.FormatSwitch is null
                         ? null
                         : new XAttribute("data-field-format", simplePageField.FormatSwitch),
-                    CreateBorderDivs(wordDoc, settings, element.Elements()));
+                    SimpleFieldContent(wordDoc, settings, element));
             }
 
             // A simple cross-reference field, for an editor that keeps it whole.
@@ -3985,14 +3974,26 @@ namespace Docxodus
                 && (Internal.ReferenceFieldInstr.TryParse((string?)element.Attribute(W.instr))
                     ?? Internal.MergeFieldInstr.TryParse((string?)element.Attribute(W.instr))) is { } simpleReference)
             {
-                return ReferenceFieldSpan(simpleReference, element.Elements(), CreateBorderDivs(wordDoc, settings, element.Elements()),
+                return ReferenceFieldSpan(simpleReference, element.Elements(), SimpleFieldContent(wordDoc, settings, element),
                     (string?)element.Attribute(W.instr));
+            }
+
+            // A simple HYPERLINK field is a link, as the complex form is (issue #1870), unless it only feeds
+            // another field's instruction.
+            if (element.Name == W.fldSimple && !IsInsideLink(element) && !InFieldInstruction(element)
+                && (string?)element.Attribute(W.instr) is { } simpleInstr && IsHyperlinkField(simpleInstr))
+            {
+                return HyperlinkFieldLink(HyperlinkInstruction.Target(simpleInstr), (object?)ConvertLinkTabs(wordDoc, settings, element.Elements().ToList(),
+                        InnermostFieldAround(element))
+                    ?? SimpleFieldContent(wordDoc, settings, element));
             }
 
             // Transform smart tags and simple fields.
             if (element.Name == W.smartTag || element.Name == W.fldSimple)
             {
-                return CreateBorderDivs(wordDoc, settings, element.Elements());
+                return element.Name == W.fldSimple
+                    ? SimpleFieldContent(wordDoc, settings, element)
+                    : CreateBorderDivs(wordDoc, settings, element.Elements());
             }
 
             // Transform tracked changes - insertions
@@ -4131,18 +4132,125 @@ namespace Docxodus
 
         private static object ProcessHyperlinkToBookmark(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings, XElement element)
         {
-            var style = new Dictionary<string, string>();
-            var a = new XElement(Xhtml.a,
+            var a = DocumentLink(new XElement(Xhtml.a,
                 new XAttribute("href", "#" + (string?) element.Attribute(W.anchor)),
-                ConvertHyperlinkRuns(wordDoc, settings, element));
-            if (!a.Nodes().Any())
-                a.Add(new XText(""));
-            style.Add("color", "inherit");
-            style.Add("text-decoration", "none");
-            a.AddAnnotation(style);
-            a.AddAnnotation(WordHyperlinkAnchor.Instance);
+                ConvertHyperlinkRuns(wordDoc, settings, element)));
             return a;
         }
+
+        /// <summary>Finishes the <c>&lt;a&gt;</c> of a link the document makes: a <c>w:hyperlink</c>, or the
+        /// result of a HYPERLINK field. Word draws a link's text in its runs' own formatting (a run in the
+        /// Hyperlink character style is blue and underlined by that style), so the link turns off the
+        /// browser's own link colour and underline (issue #1869). A target a browser would run as script
+        /// leaves the link without an <c>href</c> (issue #1880). An empty link keeps a text node, so it
+        /// does not serialize self-closed. An anchor cannot hold another: an HTML parser ends the link at
+        /// the anchor a note reference or a comment marker in its text renders as, and the link's text
+        /// after it is no link. So the link is split around such an anchor into pieces, each with the
+        /// link's target and style, and the anchor stays as it is (issue #1878). A piece that would draw
+        /// nothing, such as the empty spans a field's code leaves before a note, would be a link a
+        /// keyboard user could tab onto and see nothing; its content goes into the piece beside it, past
+        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).</summary>
+        private static object DocumentLink(XElement a)
+        {
+            if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
+                href.Remove();
+            List<XElement>? pieces = null;
+            if (!a.Descendants().Any(IsAnchor))
+                return Piece(a);
+            var attributes = a.Attributes().ToList();
+            pieces = new List<XElement>();
+            var split = new XElement(Xhtml.span, Around(TakeNodes(a)));
+            MergeEmptyPieces(split, pieces);
+            return TakeNodes(split);
+
+            // Each stretch of content with no anchor in it becomes a piece of the link; an element that holds one
+            // is split in its turn, and the anchor itself is left alone.
+            List<XNode> Around(List<XNode> nodes) => nodes
+                .GroupAdjacent(HoldsAnchor)
+                .SelectMany(group => group.Key ? group.Select(Split) : new XNode[] { Piece(new XElement(Xhtml.a, attributes, group)) })
+                .ToList();
+
+            XNode Split(XNode node)
+            {
+                if (node is not XElement e || IsAnchor(e))
+                    return node;
+                var children = TakeNodes(e);
+                // A flex box's items, such as the box a tab's leader fills, keep their place: the piece goes inside each.
+                e.Add(IsFlexBox(e) ? children.Select(child => HoldsAnchor(child) ? Split(child) : Inside(child)) : Around(children));
+                return e;
+            }
+
+            XNode Inside(XNode item)
+            {
+                if (item is not XElement e)
+                    return Piece(new XElement(Xhtml.a, attributes, item));
+                if (e.Nodes().Any())
+                    e.Add(Piece(new XElement(Xhtml.a, attributes, TakeNodes(e))));
+                return e;
+            }
+
+            static bool HoldsAnchor(XNode node) => node is XElement e && e.DescendantsAndSelf().Any(IsAnchor);
+
+            static bool IsFlexBox(XElement e) =>
+                e.Annotation<Dictionary<string, string>>()?.TryGetValue("display", out var display) == true && display.Contains("flex");
+
+            XElement Piece(XElement link)
+            {
+                if (!link.Nodes().Any())
+                    link.Add(new XText(""));
+                link.AddAnnotation(WordHyperlinkAnchor.Instance);
+                link.AddAnnotation(new Dictionary<string, string>
+                {
+                    { "color", "inherit" },
+                    { "text-decoration", "none" },
+                });
+                pieces?.Add(link);
+                return link;
+            }
+        }
+
+        /// <summary>Puts the content of each piece of a split link that draws nothing (no text, only empty spans)
+        /// into the next piece, or else the one before, when only the anchors the link was split around (a note
+        /// reference, a comment marker, a bookmark) lie between them; failing both, the content stays where it is,
+        /// without a link. Text the editor counts never crosses another: not text, a field's cached text or a tab,
+        /// and not a link nested in this one. A piece whose content draws something with no text, as a leader
+        /// tab's box or a line break does, stays a link. <paramref name="pieces"/> are in document order.</summary>
+        private static void MergeEmptyPieces(XElement split, List<XElement> pieces)
+        {
+            // Forward first, the last piece first, so pieces merged into one keep their order; then back.
+            foreach (var piece in Enumerable.Reverse(pieces).Where(DrawsNothing).ToList())
+                if (pieces.FirstOrDefault(p => p.Parent != null && p.IsAfter(piece) && !DrawsNothing(p)) is { } next
+                    && NothingCountedBetween(piece, next))
+                {
+                    next.AddFirst(TakeNodes(piece));
+                    piece.Remove();
+                }
+            foreach (var piece in pieces.Where(p => p.Parent != null && DrawsNothing(p)).ToList())
+            {
+                if (pieces.LastOrDefault(p => p.Parent != null && p.IsBefore(piece) && !DrawsNothing(p)) is { } previous
+                    && NothingCountedBetween(previous, piece))
+                    previous.Add(TakeNodes(piece));
+                else
+                    piece.AddAfterSelf(TakeNodes(piece));
+                piece.Remove();
+            }
+
+            static bool DrawsNothing(XElement piece) => piece.Value.Length == 0 && piece.Descendants().All(e =>
+                (e.Name == Xhtml.span || e.Name == Xhtml.ins || e.Name == Xhtml.del) && e.Attribute("data-docx-tab") == null);
+
+            bool NothingCountedBetween(XElement first, XElement last) => !split.DescendantNodes().Any(node =>
+                node.IsAfter(first) && node.IsBefore(last) && !node.Ancestors().Contains(first) && Counted(node));
+
+            // An anchor the link was split around is not counted; a link nested in this one is.
+            static bool Counted(XNode node) =>
+                !(node as XElement ?? node.Parent)!.AncestorsAndSelf().Any(a => IsAnchor(a) && a.Annotation<WordHyperlinkAnchor>() == null)
+                && (node is XText { Value.Length: > 0 }
+                    || node is XElement e && (e.Attribute("data-field-cached") != null || e.Attribute("data-docx-tab") != null));
+        }
+
+        /// <summary>Whether <paramref name="element"/> is an anchor the converter writes: in the XHTML namespace, or in
+        /// none, as a picture's own click link is (<see cref="ProcessDrawing"/>). A link splits around either.</summary>
+        private static bool IsAnchor(XElement element) => element.Name == Xhtml.a || element.Name == XhtmlNoNamespace.a;
 
         /// <summary>Marks the <c>&lt;a&gt;</c> a <c>w:hyperlink</c> renders as, as opposed to the
         /// anchors the converter generates for note references, comment markers and bookmarks.</summary>
@@ -4151,43 +4259,62 @@ namespace Docxodus
             public static readonly WordHyperlinkAnchor Instance = new();
         }
 
+        /// <summary>The content of a link element, a <c>w:hyperlink</c> or a simple HYPERLINK field: laid out at its tabs
+        /// (<see cref="ConvertLinkTabs"/>), or else converted as inline content.</summary>
         private static IEnumerable<object?> ConvertHyperlinkRuns(
             WordprocessingDocument wordDoc,
             WmlToHtmlConverterSettings settings,
             XElement hyperlink)
         {
             var runs = hyperlink.Elements().ToList();
-            var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, runs);
-            if (alignedTabContent != null) return alignedTabContent;
-            var firstTabRun = runs.FirstOrDefault(run => run.Elements(W.tab).Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null));
-            if (firstTabRun == null)
-                return ConvertInline(wordDoc, settings, runs);
+            return ConvertLinkTabs(wordDoc, settings, runs, InnermostFieldAround(hyperlink))
+                ?? ConvertInline(wordDoc, settings, runs);
+        }
 
-            // A cached TOC keeps its label, leader tab, and page-number field inside one
-            // w:hyperlink. Run the same tab grouping used for direct paragraph children so the
-            // aligned segment retains the OOXML target instead of treating the tab as an
-            // unrelated inline glyph inside the link.
+        /// <summary>A link's content laid out at its tabs, or null when none of its runs holds a tab. A cached TOC keeps
+        /// each entry's label, leader tab and page-number field inside one link, which Word writes as a w:hyperlink or as
+        /// a HYPERLINK field, complex or simple; whichever it is, run the same tab grouping used for direct paragraph
+        /// children, so the aligned segment retains the link instead of treating the tab as an unrelated inline glyph
+        /// inside it, and the page number ends on the stop in every form (issue #1877).</summary>
+        /// <param name="outerField">The innermost field <paramref name="runs"/> are in: a HYPERLINK field's own, or
+        /// the one open around a <c>w:hyperlink</c> or a simple HYPERLINK (<see cref="InnermostFieldAround"/>). The
+        /// fields nested in the runs convert; that field and those around it do not again.</param>
+        private static List<object?>? ConvertLinkTabs(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
+            List<XElement> runs, int? outerField)
+        {
+            var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, runs, outerField);
+            if (alignedTabContent != null) return alignedTabContent;
+            var firstTabRun = runs.FirstOrDefault(HasShownTab);
+            if (firstTabRun == null)
+                return null;
             var runsPrecedingTab = runs.TakeWhile(run => run != firstTabRun).ToList();
-            var content = TransformElementsPrecedingTab(
-                wordDoc,
-                settings,
-                runsPrecedingTab,
-                firstTabRun);
-            content.AddRange(ConvertInline(wordDoc, settings, runs.SkipWhile(run => run != firstTabRun).Skip(1)));
+            // Cut at the first tab only where that is harmless: not across a field the converter keeps whole, whose
+            // marker or link would be made twice, nor after a line break, whose two lines the tab's box would hold
+            // with the tab beside the first. The runs then convert as they do without a tab.
+            if (CutsAWrappedField(settings, firstTabRun, outerField) ||
+                runsPrecedingTab.Any(run => run.DescendantsAndSelf().Any(e => e.Name == W.br || e.Name == W.cr)))
+                return null;
+            var content = TransformElementsPrecedingTab(wordDoc, settings, runsPrecedingTab, firstTabRun, outerField);
+            content.AddRange(ConvertInline(wordDoc, settings, runs.SkipWhile(run => run != firstTabRun).Skip(1), outerField));
             return content;
         }
 
         /// <summary>Convert siblings one by one; with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/>,
-        /// with the references among them marked. A link's content starts below the fields that hold the link.</summary>
+        /// with the references among them marked, and in HTML an editor addresses, with a field whose code holds hidden
+        /// text made one atom (<see cref="FieldAtom"/>). A link's content starts below the fields that hold the link. The
+        /// result of the field <paramref name="outerField"/> converts the fields nested in it, as it does outside a
+        /// tab's segment.</summary>
         private static IEnumerable<object?> ConvertInline(WordprocessingDocument wordDoc,
-            WmlToHtmlConverterSettings settings, IEnumerable<XElement> siblings)
+            WmlToHtmlConverterSettings settings, IEnumerable<XElement> siblings, int? outerField = null)
         {
-            if (!settings.StampReferenceFields)
+            if (!settings.StampReferenceFields && !settings.StampAnchors && outerField == null)
                 return siblings.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var elements = siblings.ToList();
+            if (!settings.StampReferenceFields && outerField == null && !HidesCodeText(elements, _ => true))
+                return elements.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var link = elements.FirstOrDefault()?.Parent is { } parent && parent.Name == W.hyperlink ? parent : null;
             return Flat(ConvertContentThatCanContainFields(wordDoc, settings, elements,
-                link?.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Select(field => (int?)field.Id).Max()));
+                outerField ?? (link is null ? null : InnermostFieldAround(link))));
 
             static IEnumerable<object?> Flat(object? content) =>
                 content is IEnumerable<object?> parts ? parts.SelectMany(Flat) : new[] { content };
@@ -4219,8 +4346,27 @@ namespace Docxodus
             return target;
         }
 
+        /// <summary>A simple field's content. A complex field inside it converts as it does in a paragraph, so a
+        /// HYPERLINK there is a link and, with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/>, a reference
+        /// there is marked (issue #1878): the fields nested in it convert, the fields open around it do not again, as in
+        /// a revision wrapper (<see cref="ConvertRevisionContent"/>). In another field's instruction the content only
+        /// feeds that field, and converts element by element as before.</summary>
+        private static object SimpleFieldContent(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings, XElement fldSimple)
+        {
+            if (!fldSimple.Descendants(W.fldChar).Any() || InFieldInstruction(fldSimple))
+                return CreateBorderDivs(wordDoc, settings, fldSimple.Elements());
+            return ConvertContentThatCanContainFields(wordDoc, settings, fldSimple.Elements(), InnermostFieldAround(fldSimple));
+        }
+
+        /// <summary>The innermost complex field open around <paramref name="element"/>, a <c>w:hyperlink</c> or a
+        /// <c>w:fldSimple</c>, whose content converts the fields nested in it and not those around it again. The rollup
+        /// reaches such an element before its content, so its stack holds only the fields open around it.</summary>
+        private static int? InnermostFieldAround(XElement element) =>
+            element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Max(info => (int?)info.Id);
+
         /// <summary>Whether an element renders inside an HTML link: a <c>w:hyperlink</c>, or the
-        /// result of a HYPERLINK field. Content there must not open an <c>&lt;a&gt;</c> of its own.</summary>
+        /// result of a HYPERLINK field, simple or complex. Content there must not open an <c>&lt;a&gt;</c>
+        /// of its own.</summary>
         private static bool IsInsideLink(XElement element) =>
             element.Ancestors(W.hyperlink).Any() || FieldRetriever.IsFieldResult(element, "HYPERLINK");
 
@@ -4308,15 +4454,43 @@ namespace Docxodus
         private static object ConvertRevisionContent(WordprocessingDocument wordDoc,
             WmlToHtmlConverterSettings settings, XElement element, decimal currentMarginLeft)
         {
-            static bool NoOpenField(XElement e) =>
-                e.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>() is not { Count: > 0 };
-
-            if (NoOpenField(element) && NoOpenField(element.DescendantsAndSelf().Last()))
+            // The fields open at the wrapper's start or at its end. A field that begins and ends inside it has a
+            // greater id than every one of them, so grouping above the greatest converts only whole fields (a
+            // marker built around part of a field would be wrong, issue #1272). So the fields in a wrapper inside
+            // another's result, as a contents entry is under tracked changes, convert as they do outside revision
+            // marks (issue #1870). Content in the instruction of an open field only feeds it: it converts element by
+            // element, with what a field nested there would show hidden, and no page-number or reference marker
+            // (issue #1875).
+            var open = new[] { element, element.DescendantsAndSelf().Last() }
+                .SelectMany(e => e.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()
+                    ?? Enumerable.Empty<FieldRetriever.FieldElementTypeInfo>())
+                .Select(info => info.Id)
+                .ToHashSet();
+            if (open.Count == 0)
             {
                 var alignedTabs = ConvertAlignedTabRuns(wordDoc, settings, element.Elements().ToList());
                 if (alignedTabs != null) return alignedTabs;
                 if (element.Descendants(W.fldChar).Any())
                     return ConvertContentThatCanContainFields(wordDoc, settings, element.Elements());
+            }
+            else if (element.Descendants(W.fldChar).Any())
+            {
+                // A field that starts in the wrapper and ends after it: its part here is one atom when its code hides
+                // text (FieldAtom). One the wrapper sits in is made one by the content around the wrapper.
+                var enclosing = element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Select(info => info.Id).ToHashSet();
+                bool Starts(int id) => open.Contains(id) && enclosing?.Contains(id) != true;
+                return element.Elements()
+                    .GroupAdjacent(e => e.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Any(info => Starts(info.Id)) == true)
+                    .Select(piece => FieldAtom(settings, piece,
+                        () => FieldRetriever.InstrText(element.AncestorsAndSelf().Last(), open.Where(Starts).Min()).Trim('{', '}'),
+                        id => piece.Key && Starts(id),
+                        piece.GroupAdjacent(e => e.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Any(info => open.Contains(info.Id)
+                                && info.FieldElementType is FieldRetriever.FieldElementTypeEnum.Begin or FieldRetriever.FieldElementTypeEnum.InstrText) == true)
+                            .Select(part => part.Key
+                                ? part.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, currentMarginLeft))
+                                : ConvertContentThatCanContainFields(wordDoc, settings, part, open.Max()))
+                            .ToList()))
+                    .ToList();
             }
 
             return element.Elements()
@@ -6071,14 +6245,14 @@ namespace Docxodus
         /// the tab's advance and its line's height do not change, and a leader keeps the tab's
         /// own bottom border. A words-only underline skips the tab, as it skips spaces; a cached
         /// TOC result drops its link underline here as <see cref="ApplyFieldResultPresentation"/>
-        /// does for the run's text.
+        /// does for the run's text, and keeps one the run sets itself.
         /// </summary>
         private static void AddTabLines(XElement tab, XElement tabSpan)
         {
             if (tab.Parent is not { } run || run.Name != W.r || run.Element(W.rPr) is not { } rPr)
                 return;
             var lines = GetRunLines(run, rPr);
-            if (lines.Underline != null && !lines.UnderlinesWordsOnly && !IsTocLinkResult(run))
+            if (lines.Underline != null && !lines.UnderlinesWordsOnly && (!IsTocLinkResult(run) || SetsItself(run, DirectUnderline)))
                 tabSpan.Add(TabLine("0.05em", lines.Underline, lines.HeavyUnderline, lines.UnderlineColor));
             if (lines.Strike != null)
                 tabSpan.Add(TabLine("-0.3em", lines.Strike, false, null));
@@ -6396,6 +6570,16 @@ namespace Docxodus
 
         }
 
+        /// <summary>Removes and returns <paramref name="container"/>'s nodes, to be added elsewhere. Adding a
+        /// node that still has a parent adds a copy, and a copy of an <see cref="XEntity"/> direction mark is
+        /// plain text that shows "#x200e" (issue #1862).</summary>
+        private static List<XNode> TakeNodes(XElement container)
+        {
+            var nodes = container.Nodes().ToList();
+            container.RemoveNodes();
+            return nodes;
+        }
+
         private static IEnumerable<XElement> SplitBreakParagraph(XElement paragraph, string kind, bool splitMark = false)
         {
             var markerName = "data-" + kind + "-break";
@@ -6423,22 +6607,15 @@ namespace Docxodus
             List<XElement> Split(XElement source)
             {
                 var pieces = new List<XElement> { CopyShell(source) };
-                foreach (var node in source.Nodes().ToList())
+                foreach (var node in TakeNodes(source))
                 {
-                    if (node is XElement child)
+                    if (node is XElement marker && IsMarker(marker))
                     {
-                        if (IsMarker(child))
-                        {
-                            markers.Add(child);
-                            pieces.Add(CopyShell(source));
-                            continue;
-                        }
-                        if (!InlineContainer(child))
-                        {
-                            child.Remove();
-                            pieces[^1].Add(child);
-                            continue;
-                        }
+                        markers.Add(marker);
+                        pieces.Add(CopyShell(source));
+                    }
+                    else if (node is XElement child && InlineContainer(child))
+                    {
                         var children = Split(child);
                         pieces[^1].Add(children[0]);
                         foreach (var tail in children.Skip(1))
@@ -6493,12 +6670,7 @@ namespace Docxodus
                     // Bookmarks and empty hyperlink/revision shells have identity, but no line.
                     // The paragraph mark stays before the break, whose marker flow consumes.
                     // Keep these targets on the preceding paragraph so they survive pagination.
-                    var owner = result.Last(e => !IsMarker(e));
-                    foreach (var node in fragment.Nodes().ToList())
-                    {
-                        node.Remove();
-                        owner.Add(node);
-                    }
+                    result.Last(e => !IsMarker(e)).Add(TakeNodes(fragment));
                 }
                 // A leading empty carrier keeps an intentional first blank page. Its zero-height
                 // canonical anchor is already excluded by the paginator's explicit-break contract.
@@ -7850,7 +8022,7 @@ namespace Docxodus
             var paragraphContent = paragraph.Elements().Where(element => element.Name != W.pPr).ToList();
             var firstTabRun = paragraphContent
                 .Where(element => element.Name == W.r)
-                .FirstOrDefault(run => run.Elements(W.tab).Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null));
+                .FirstOrDefault(HasShownTab);
             // EVERY paragraph child before the tab, not just width-annotated runs. Filtering on
             // PtOpenXml:TabWidth dropped content outright — such a run is absent from this list AND
             // from elementsSucceedingTab (which starts after the tab), so it rendered nowhere. Back
@@ -7866,10 +8038,12 @@ namespace Docxodus
             // Keep a HYPERLINK before or across the tab whole: converting its preceding runs
             // individually would leave its text and bookmark targets outside the link. Reuse the field annotations
             // rather than looking for instructions under the already-flattened run list.
-            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one.
+            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one. So does
+            // any other field the converter wraps whole, such as an editor's atom (CutsAWrappedField).
             var hyperlinkPrecedesTab = elementsPrecedingTab.Any(e => FieldRetriever.IsFieldResult(e, "HYPERLINK")) ||
                 firstTabRun != null && (FieldRetriever.IsFieldResult(firstTabRun, "HYPERLINK") ||
-                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF"));
+                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF") ||
+                    CutsAWrappedField(settings, firstTabRun, null));
             if (hyperlinkPrecedesTab)
             {
                 var paraElement1 = new XElement(elementName,
@@ -8172,12 +8346,16 @@ namespace Docxodus
                 position is "absolute" or "fixed";
         }
 
+        /// <summary>Whether <paramref name="run"/> holds a tab that takes part in tab layout: one in a field's code is
+        /// hidden, as the rest of the code is, and renders no tab (issue #1875).</summary>
+        private static bool HasShownTab(XElement run) =>
+            run.Elements(W.tab).Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null);
+
         private static bool CanFlexTabRun(WmlToHtmlConverterSettings settings, XElement run)
         {
             var rPr = run.Element(W.rPr);
             return rPr != null && run.Elements().Count(e => e.Name != W.rPr) == 1 && run.Element(W.tab) != null &&
-                !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
-                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated) &&
+                RunShows(settings, rPr) &&
                 rPr.Element(W.rPrChange) == null && rPr.Element(W.bdr) == null &&
                 rPr.Element(W.position) == null && rPr.Element(W.vertAlign) == null &&
                 !GetBoolProp(rPr, W.rtl) && !GetBoolProp(rPr, W.cs);
@@ -8208,17 +8386,82 @@ namespace Docxodus
             return wrapper;
         }
 
+        /// <summary>Each stretch between tabs converts its fields on its own, so a field open across a tab is cut in
+        /// two. That is harmless for a field drawn as its result's runs, but not for one the converter wraps whole: a
+        /// HYPERLINK's link, a page-number marker, with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/> a
+        /// cross-reference's marker, or with <see cref="WmlToHtmlConverterSettings.StampAnchors"/> the atom a field whose
+        /// code hides text becomes (<see cref="FieldAtom"/>). Every field open across the tab is cut, a nested one too.
+        /// <paramref name="outerField"/>, the field whose result the stretches are, stays whole: its caller wraps it
+        /// around all of them.</summary>
+        private static bool CutsAWrappedField(WmlToHtmlConverterSettings settings, XElement tabRun, int? outerField)
+        {
+            var root = tabRun.Ancestors().Last();
+            var paragraph = tabRun.Ancestors(W.p).FirstOrDefault();
+            return tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                .Where(info => info.Id > (outerField ?? 0)).Select(info => info.Id).Distinct()
+                .Any(id =>
+                {
+                    var instrText = FieldRetriever.InstrText(root, id).TrimStart('{').TrimEnd('}');
+                    return IsHyperlinkField(instrText) && !tabRun.Ancestors(W.hyperlink).Any() ||
+                        Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
+                        settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null ||
+                        settings.StampAnchors && IsFieldAtom(root, paragraph, id);
+                }) == true;
+        }
+
+        /// <summary>Whether field <paramref name="id"/> renders as one atom in <paramref name="paragraph"/> in HTML an
+        /// editor addresses: its code there holds hidden text (<see cref="FieldAtom"/>). Only the field's own code is read,
+        /// from the instruction elements the field annotations keep for it.</summary>
+        private static bool IsFieldAtom(XElement root, XElement? paragraph, int id) =>
+            root.Annotation<Dictionary<int, List<XElement>>>() is { } code && code.TryGetValue(id, out var elements) &&
+            HidesCodeText(elements.Where(e => e.Ancestors(W.p).FirstOrDefault() == paragraph), field => field == id);
+
+        /// <summary>The width, in inches, of the text a right tab aligns that lies past <paramref name="last"/>, the end
+        /// of the content a segment holds: up to the paragraph's next tab or break, measured as the tab widths measure
+        /// it, counting only the text this rendering shows and not the spaces that end it, which hang past the line as
+        /// they do inside a segment. The tab widths also count hidden text, so subtracting this from the measured width
+        /// leaves the segment ending where the shown text after it must start.</summary>
+        private static decimal WidthOfShownTextPast(WmlToHtmlConverterSettings settings, XElement? paragraph,
+            XElement last, XElement tabRun)
+        {
+            if (paragraph == null ||
+                !last.AncestorsAndSelf().TakeWhile(e => e != paragraph).Any(e => e.ElementsAfterSelf().Any()))
+                return 0m;
+            var end = last.DescendantsAndSelf().Last();
+            var shown = paragraph.Descendants().SkipWhile(e => e != end).Skip(1)
+                .Where(e => !e.AncestorsAndSelf().TakeWhile(a => a != paragraph).Any(a =>
+                    a.Name == W.txbxContent || a.Attribute(HiddenFieldInstructionAttribute) != null ||
+                    !settings.ShowDeletedRevisionContent && (a.Name == W.del || a.Name == W.moveFrom)))
+                .TakeWhile(e => e.Name != W.tab && e.Name != W.br && e.Name != W.cr)
+                .Where(e => (e.Name == W.t || e.Name == W.delText) && RunShows(settings, e.Parent!.Element(W.rPr)))
+                .Select(e => (Run: e.Parent!, Text: e.Value))
+                .ToList();
+            while (shown.Count > 0 && shown[^1].Text.TrimEnd(' ').Length == 0)
+                shown.RemoveAt(shown.Count - 1);
+            if (shown.Count > 0)
+                shown[^1] = (shown[^1].Run, shown[^1].Text.TrimEnd(' '));
+            var font = tabRun.Attribute(PtOpenXml.FontName) ?? paragraph.Attribute(PtOpenXml.FontName);
+            return shown.Sum(t => (decimal)AlignedTextWidthInTwips(t.Run, t.Text, font)) / 1440m;
+        }
+
+        /// <summary>Whether a run with these properties shows in this rendering: it is not hidden (<c>w:vanish</c>
+        /// without <c>w:specVanish</c>), nor web-hidden outside paginated HTML.</summary>
+        private static bool RunShows(WmlToHtmlConverterSettings settings, XElement? rPr) =>
+            rPr == null || !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
+                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated);
+
         /// <summary>Keep each plain left/right tab segment pinned to its stop, including
         /// the following text in a right-aligned segment so real browser glyph widths are absorbed
         /// by the tab. Complex fields, breaks, and other inline containers retain their field-aware
         /// rendering path.</summary>
+        /// <param name="outerField">The field whose result <paramref name="content"/> is, if it is one: the fields
+        /// nested in it convert, that field does not again.</param>
         private static List<object?>? ConvertAlignedTabRuns(WordprocessingDocument wordDoc,
-            WmlToHtmlConverterSettings settings, List<XElement> content)
+            WmlToHtmlConverterSettings settings, List<XElement> content, int? outerField = null)
         {
             var paragraph = content.FirstOrDefault()?.Ancestors(W.p).FirstOrDefault();
             if (paragraph != null && IsBidi(paragraph)) return null;
-            var tabRuns = content.Where(e => e.Name == W.r && e.Elements(W.tab)
-                .Any(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null)).ToList();
+            var tabRuns = content.Where(e => e.Name == W.r && HasShownTab(e)).ToList();
             // Keep the established path for ranges and tab formatting whose visibility or
             // borders/vertical placement cannot be treated as an ordinary flex spacer.
             if (paragraph != null &&
@@ -8237,27 +8480,27 @@ namespace Docxodus
                 : e.Name != W.r || e.Elements().Any(c =>
                     c.Name != W.rPr && c.Name != W.t && c.Name != W.delText && c.Name != W.tab && c.Name != W.noBreakHyphen &&
                     c.Name != W.instrText && !(c.Name == W.fldChar && !c.HasElements));
-            // Each stretch between tabs converts its fields on its own, so a field open across a tab
-            // is cut in two. That is harmless for a field drawn as its result's runs, but not for one
-            // the converter wraps whole: a HYPERLINK's link or a page-number marker.
-            bool CutsAWrappedField(XElement tabRun)
-            {
-                var stack = tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>();
-                if (stack is not { Count: > 0 }) return false;
-                var instrText = FieldRetriever.InstrText(tabRun.Ancestors().Last(), stack.Min(info => info.Id))
-                    .TrimStart('{').TrimEnd('}');
-                return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" ||
-                    Internal.PageNumberFieldInstr.TryParse(instrText) != null;
-            }
             // Text that wraps before a tab keeps the run-aware path, unless it is the last tab and a
             // right one whose wrapped text can wrap inside its segment (see below).
             bool AfterUnsupportedWrap(XElement r) =>
                 r.Element(W.tab)!.Attribute(TabFollowingTextWrapsAttribute) != null ||
                 r.Element(W.tab)!.Attribute(PtOpenXml.TabAfterWrappedText) != null &&
                     (r != tabRuns[^1] || r.Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null);
-            if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(CutsAWrappedField) ||
+            // A segment reaching a stop past the line end hands the overhang back to the line (see below). One that ends
+            // short of the stop, leaving room for shown text past this content, cannot: that text would start the
+            // overhang early and run over the leader. Such a tab keeps the run-aware path, where that text follows a
+            // box as wide as the text and tab before it. A wrapping title keeps its segment: without that box nothing
+            // wraps the title at the line end in flow HTML, and the text after it sits beside the title's first line,
+            // clear of the leader on its last.
+            bool OverhangsTextPastContent() =>
+                tabRuns[^1].Element(W.tab)!.Attribute(TabOverhangAttribute) != null &&
+                tabRuns[^1].Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null &&
+                (string?)tabRuns[^1].Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) == "right" &&
+                WidthOfShownTextPast(settings, paragraph, content[^1], tabRuns[^1]) > 0m;
+            if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(r => CutsAWrappedField(settings, r, outerField)) ||
                 tabRuns.Any(r => r.Elements().Count(e => e.Name != W.rPr) != 1 || AfterUnsupportedWrap(r) ||
-                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")))
+                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")) ||
+                OverhangsTextPastContent())
                 return null;
 
             var result = new List<object?>();
@@ -8270,10 +8513,10 @@ namespace Docxodus
             var start = 0;
             while (start < content.Count)
             {
-                var tabIndex = content.FindIndex(start, e => e.Element(W.tab) != null);
+                var tabIndex = content.FindIndex(start, HasShownTab);
                 if (tabIndex < 0)
                 {
-                    Emit(ConvertContentThatCanContainFields(wordDoc, settings, content.Skip(start)));
+                    Emit(ConvertContentThatCanContainFields(wordDoc, settings, content.Skip(start), outerField));
                     break;
                 }
                 var preceding = content.Skip(start).Take(tabIndex - start).ToList();
@@ -8281,22 +8524,26 @@ namespace Docxodus
                 var tab = tabRun.Element(W.tab)!;
                 if ((string?)tab.Attribute(PtOpenXml.TabAlignment) != "right")
                 {
-                    Emit(TransformElementsPrecedingTab(wordDoc, settings, preceding, tabRun));
+                    Emit(TransformElementsPrecedingTab(wordDoc, settings, preceding, tabRun, outerField));
                     start = tabIndex + 1;
                     continue;
                 }
 
-                var nextTab = content.FindIndex(tabIndex + 1, e => e.Element(W.tab) != null);
+                var nextTab = content.FindIndex(tabIndex + 1, HasShownTab);
                 if (nextTab < 0) nextTab = content.Count;
                 var following = content.Skip(tabIndex + 1).Take(nextTab - tabIndex - 1).ToList();
                 var precedingWidth = preceding.Elements().Attributes(PtOpenXml.TabWidth)
                     .Sum(a => (decimal)a);
-                var width = precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
-                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m);
+                // The tab aligns the text up to the paragraph's next tab or break, which can lie past this content:
+                // a link that ends after its tab while the paragraph's text goes on. That text follows the segment, so
+                // the segment ends its width before the stop (issue #1877).
+                var past = nextTab == content.Count ? WidthOfShownTextPast(settings, paragraph, content[^1], tabRun) : 0m;
+                var width = Math.Max(precedingWidth, precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
+                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m) - past);
                 XElement TextSpan(List<XElement> runs)
                 {
                     var span = new XElement(Xhtml.span,
-                        ConvertContentThatCanContainFields(wordDoc, settings, runs));
+                        ConvertContentThatCanContainFields(wordDoc, settings, runs, outerField));
                     if (!span.Nodes().Any()) span.Add(new XText(""));
                     span.AddAnnotation(new Dictionary<string, string>
                     {
@@ -8313,9 +8560,9 @@ namespace Docxodus
                 followingStyle["min-width"] = "0";
                 followingStyle["white-space"] = "normal";
                 var overhang = (decimal?)tab.Attribute(TabOverhangAttribute);
-                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute);
+                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute) - past;
                 var segment = wrappedWidth is { } wrapped
-                    ? WrappedSegment(wordDoc, settings, preceding, tabSpan, followingSpan, wrapped, overhang ?? 0m)
+                    ? WrappedSegment(wordDoc, settings, preceding, tabSpan, followingSpan, wrapped, overhang ?? 0m, outerField)
                     : new XElement(Xhtml.span, TextSpan(preceding), tabSpan, followingSpan);
                 var segmentStyle = segment.Annotation<Dictionary<string, string>>() ?? new Dictionary<string, string>
                 {
@@ -8363,7 +8610,7 @@ namespace Docxodus
         /// text's last line, clipped where the following text begins (issue #1285).
         /// </summary>
         private static XElement WrappedSegment(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
-            List<XElement> preceding, XElement tabRun, XElement followingSpan, decimal width, decimal overhang)
+            List<XElement> preceding, XElement tabRun, XElement followingSpan, decimal width, decimal overhang, int? outerField)
         {
             var tabStyle = tabRun.Annotation<Dictionary<string, string>>()!;
             foreach (var flex in new[] { "flex-grow", "flex-shrink", "flex-basis", "min-width" })
@@ -8373,7 +8620,7 @@ namespace Docxodus
             tabRun.DescendantsAndSelf().First(e => e.Attribute("data-docx-tab") != null)
                 .Annotation<Dictionary<string, string>>()!["width"] = InchesCss(width);
 
-            var text = new XElement(Xhtml.span, ConvertContentThatCanContainFields(wordDoc, settings, preceding), tabRun);
+            var text = new XElement(Xhtml.span, ConvertContentThatCanContainFields(wordDoc, settings, preceding, outerField), tabRun);
             text.AddAnnotation(new Dictionary<string, string>
             {
                 { "display", "block" }, { "max-width", InchesCss(width - overhang) },
@@ -8397,7 +8644,7 @@ namespace Docxodus
         }
 
         private static List<object?> TransformElementsPrecedingTab(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
-            List<XElement> elementsPrecedingTab, XElement? firstTabRun)
+            List<XElement> elementsPrecedingTab, XElement? firstTabRun, int? outerField = null)
         {
             var tabElement = firstTabRun?.Elements(W.tab).FirstOrDefault(tab => tab.Attribute(HiddenFieldInstructionAttribute) == null);
             var tabWidth = tabElement != null
@@ -8418,7 +8665,7 @@ namespace Docxodus
                 .Sum();
             var totalWidth = precedingElementsWidth + tabWidth;
 
-            var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab).ToList();
+            var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab, outerField).ToList();
 
             // Process the tab element to get leader characters
             object? tabSpan = null;
@@ -8900,8 +9147,9 @@ namespace Docxodus
             // makes Chromium enlarge every 10pt line even though CSS line-height is exact.
             // A bare break matches Word/LibreOffice and leaves ordinary (auto-spaced)
             // paragraphs untouched.
+            // (A break in a field's code is hidden, issue #1875: it takes the ordinary path, which hides it.)
             var isBreakOnlyRun = contentElements.Count > 0 &&
-                contentElements.All(e => e.Name == W.br || e.Name == W.cr);
+                contentElements.All(e => (e.Name == W.br || e.Name == W.cr) && e.Attribute(HiddenFieldInstructionAttribute) == null);
             var paragraphHasExactLineHeight = run.Ancestors(W.p)
                 .Select(p => p.Element(W.pPr)?.Element(W.spacing))
                 .Any(spacing => spacing != null &&
@@ -8960,8 +9208,9 @@ namespace Docxodus
             object content = run.Elements().Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             if (style.TryGetValue("font-family", out var symbolFont) && Internal.SymbolFontMapper.IsSymbolFont(symbolFont))
             {
-                string? SymbolSource(XElement e) =>
-                    e.Name == W.t || e.Name == W.delText && settings.ShowDeletedRevisionContent ? e.Value
+                // What a field's code holds is hidden (HiddenFieldCode), a symbol there too.
+                string? SymbolSource(XElement e) => e.Attribute(HiddenFieldInstructionAttribute) != null ? null
+                    : e.Name == W.t || e.Name == W.delText && settings.ShowDeletedRevisionContent ? e.Value
                     : e.Name == W.sym ? Internal.XmlText.SymbolText(e) : null;
                 var sources = run.Elements().Select(SymbolSource).OfType<string>().ToList();
                 if (sources.Any(s => Internal.SymbolFontMapper.MapText(s, symbolFont) != s))
@@ -9237,7 +9486,8 @@ namespace Docxodus
         /// Applies presentation semantics that belong to a cached field result rather than to an
         /// individual run. Word suppresses hyperlink color and underline inside cached TOC
         /// results, even when those runs reference the Hyperlink character style. The same run
-        /// outside the TOC field keeps its declared character style.
+        /// outside the TOC field keeps its declared character style. A color or underline the
+        /// run sets itself stays (issue #1878).
         /// </summary>
         private static void ApplyFieldResultPresentation(
             XElement run,
@@ -9246,11 +9496,13 @@ namespace Docxodus
             if (!IsTocLinkResult(run))
                 return;
 
-            // Removing these properties exposes the underlying TOC paragraph/run formatting; it
-            // does not force black onto a document whose TOC style intentionally uses another
-            // color. Preserve any non-underline decoration that may coexist on the run.
-            style.Remove("color");
-            if (!style.TryGetValue("text-decoration", out var decoration))
+            // Formatting assembly has merged every style into the run, so this drops a color from any
+            // style: the Hyperlink style's, and a TOC paragraph style's too (Word was not measured for
+            // that); the text then takes the color around it, as no black is written. A color or
+            // underline the run sets itself stays, and so does any decoration other than the underline.
+            if (!SetsItself(run, DirectColor))
+                style.Remove("color");
+            if (SetsItself(run, DirectUnderline) || !style.TryGetValue("text-decoration", out var decoration))
                 return;
 
             var remaining = decoration
@@ -9267,8 +9519,36 @@ namespace Docxodus
                 style["text-decoration"] = string.Join(" ", remaining);
         }
 
+        /// <summary>Whether a run is in a link in a cached TOC result: a <c>w:hyperlink</c> or a HYPERLINK field,
+        /// simple or complex, as Word writes a contents entry in either form (issue #1870).</summary>
         private static bool IsTocLinkResult(XElement run) =>
-            run.Ancestors(W.hyperlink).Any() && FieldRetriever.IsFieldResult(run, "TOC");
+            FieldRetriever.IsFieldResult(run, "TOC") && IsInsideLink(run);
+
+        private static readonly XName DirectColor = XNamespace.Get("urn:docxodus:rendering") + "directColor";
+        private static readonly XName DirectUnderline = XNamespace.Get("urn:docxodus:rendering") + "directUnderline";
+
+        /// <summary>Records on each run's properties whether the run sets its own color and underline. Formatting
+        /// assembly merges a run's styles into its properties, after which a cached TOC result could not tell the color
+        /// and underline the Hyperlink style gives its runs, which Word drops there, from the run's own, which Word keeps
+        /// (issue #1878). Balloon wording records direct properties before assembly for the same reason (issue
+        /// #1300). Only a part that holds a TOC field is read, as only a TOC's result asks.</summary>
+        private static void StampDirectColorAndUnderline(WordprocessingDocument wordDoc)
+        {
+            foreach (var part in wordDoc.ContentParts())
+            {
+                if (part.GetXDocument().Root is not { } root || !HasField(root, kind => kind == "TOC"))
+                    continue;
+                foreach (var rPr in root.Descendants(W.r).Elements(W.rPr))
+                {
+                    if (rPr.Element(W.color) != null) rPr.SetAttributeValue(DirectColor, "true");
+                    if (rPr.Element(W.u) != null) rPr.SetAttributeValue(DirectUnderline, "true");
+                }
+            }
+        }
+
+        /// <summary>Whether the run sets the property <see cref="StampDirectColorAndUnderline"/> recorded as
+        /// <paramref name="mark"/> itself, rather than getting it from a style.</summary>
+        private static bool SetsItself(XElement run, XName mark) => run.Element(W.rPr)?.Attribute(mark) != null;
 
         private static string DescribeFormatChange(XElement currentRPr, XElement rPrChange)
         {
@@ -10556,10 +10836,7 @@ namespace Docxodus
                         // Following text can have a different size or font from the tab run.
                         var widthOfTextAfterTab = textElementsToMeasure
                             .Where(t => t.Name == W.t || t.Name == W.delText)
-                            .Sum(t => CalcWidthOfRunInTwips(new XElement(W.r,
-                                t.Parent!.Attribute(PtOpenXml.FontName) ?? fontNameAtt,
-                                t.Parent.Attribute(PtOpenXml.LanguageType), t.Parent.Elements(W.rPr),
-                                new XElement(W.t, t.Value))));
+                            .Sum(t => AlignedTextWidthInTwips(t.Parent!, t.Value, fontNameAtt));
                         var delta2 = WordprocessingMLUtil.StringToTwips((string)tabAfterText.Attribute(W.pos)!) - widthOfTextAfterTab - twipCounter;
                         if (delta2 < 0)
                             delta2 = 0;
@@ -12005,6 +12282,12 @@ namespace Docxodus
         private static string PageGeometryValue(decimal points) =>
             Math.Round(points, 4).ToString("0.0###", NumberFormatInfo.InvariantInfo);
 
+        /// <summary>The width of text a right tab aligns, in its run's font and size, or in
+        /// <paramref name="fallbackFont"/> when the run names none.</summary>
+        private static int AlignedTextWidthInTwips(XElement run, string text, XAttribute? fallbackFont) =>
+            CalcWidthOfRunInTwips(new XElement(W.r, run.Attribute(PtOpenXml.FontName) ?? fallbackFont,
+                run.Attribute(PtOpenXml.LanguageType), run.Elements(W.rPr), new XElement(W.t, text)));
+
         /// <summary>
         /// The <c>pt:TabWidth</c> value for an advance of <paramref name="twips"/>, in inches. Six decimals keep
         /// the advance twip-exact once it is written as points; three made a 1417-twip stop 0.002pt short
@@ -12433,34 +12716,138 @@ namespace Docxodus
         private static bool ResolvesField(string kind) => kind.StartsWith("FORM", StringComparison.Ordinal)
             || kind is "TITLE" or "DOCPROPERTY" or "STYLEREF";
 
-        private static bool HasResolvableFields(XElement root)
+        private static bool HasResolvableFields(XElement root) => HasField(root, ResolvesField, formFields: true);
+
+        /// <summary>Whether <paramref name="root"/> holds a field, simple or complex, whose kind (its code's first word,
+        /// upper-cased, as <see cref="FieldKind"/> reads it, up to twelve letters) <paramref name="kind"/> accepts; with
+        /// <paramref name="formFields"/>, a form field's data counts too. A complex field's code is read across its
+        /// instruction runs as the converter's field reader reads it (<see cref="FieldRetriever.IsCodeText"/>): a live
+        /// field's live code, and a deleted field's deleted code.</summary>
+        private static bool HasField(XElement root, Func<string, bool> kind, bool formFields = false)
         {
             var prefix = new StringBuilder(12);
             var finished = false;
+            // Whether each complex field open here is deleted, the innermost on top.
+            var deleted = new Stack<bool>();
             foreach (var element in root.Descendants())
             {
-                if (element.Name == W.ffData) return true;
-                if (element.Name == W.fldSimple && ResolvesField(FieldKind((string?)element.Attribute(W.instr) ?? "")))
+                if (formFields && element.Name == W.ffData) return true;
+                if (element.Name == W.fldSimple && kind(FieldKind((string?)element.Attribute(W.instr) ?? "")))
                     return true;
                 if (element.Name == W.fldChar)
                 {
-                    if (ResolvesField(prefix.ToString())) return true;
+                    if (kind(prefix.ToString())) return true;
                     prefix.Clear(); finished = false;
+                    var type = (string?)element.Attribute(W.fldCharType);
+                    if (type == "begin") deleted.Push(FieldRetriever.IsDeletedBegin(element));
+                    else if (type == "end") deleted.TryPop(out _);
                 }
-                if (finished || (element.Name != W.instrText && element.Name != W.delInstrText)) continue;
+                if (finished || !FieldRetriever.IsCodeText(element, deleted.TryPeek(out var inDeletedField) && inDeletedField))
+                    continue;
                 foreach (var c in element.Value)
                 {
                     if (prefix.Length == 0 && char.IsWhiteSpace(c)) continue;
                     if (prefix.Length == 12 || char.IsWhiteSpace(c))
                     {
-                        if (ResolvesField(prefix.ToString())) return true;
+                        if (kind(prefix.ToString())) return true;
                         finished = true; break;
                     }
                     prefix.Append(char.ToUpperInvariant(c));
                 }
-                if (prefix.ToString().StartsWith("FORM", StringComparison.Ordinal)) return true;
+                if (formFields && prefix.ToString().StartsWith("FORM", StringComparison.Ordinal)) return true;
             }
-            return ResolvesField(prefix.ToString());
+            return kind(prefix.ToString());
+        }
+
+        /// <summary>Whether a field's code holds something a nested field would show: a nested field's result (from its
+        /// separate character on), or a simple field. That content is part of the code and does not show (issue #1875).
+        /// A nested field with no result, such as the data field a citation manager nests in its citation's code, shows
+        /// nothing either way.</summary>
+        private static bool HasFieldInInstruction(XElement root)
+        {
+            // For each open field: whether its separate character is still to come, and whether it is in a field's code.
+            Stack<(bool InCode, bool InOuterCode)>? open = null;
+            foreach (var element in root.Descendants())
+            {
+                var hidden = open?.Count > 0 && (open.Peek().InCode || open.Peek().InOuterCode);
+                if (element.Name == W.fldSimple && hidden) return true;
+                if (element.Name != W.fldChar) continue;
+                switch ((string?)element.Attribute(W.fldCharType))
+                {
+                    case "begin":
+                        (open ??= new()).Push((true, hidden));
+                        break;
+                    case "separate" when open?.Count > 0:
+                        if (open.Peek().InOuterCode) return true;
+                        open.Push((false, open.Pop().InOuterCode));
+                        break;
+                    case "end":
+                        open?.TryPop(out _);
+                        break;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The text the session counts for content of a field's code that the HTML hides (a nested field's
+        /// result, a simple field): what Word shows of it is nothing, but the session counts every run's text.</summary>
+        private static string HiddenCodeText(XElement hidden)
+        {
+            if (InDeletedContent(hidden)) return "";
+            var paragraph = hidden.Ancestors(W.p).FirstOrDefault();
+            return hidden.Name != W.fldSimple ? DocxSession.TextOf(hidden)
+                : string.Concat(hidden.Descendants(W.r).Where(r => r.Ancestors(W.p).FirstOrDefault() == paragraph
+                    && !InDeletedContent(r)).Select(DocxSession.RunText));
+        }
+
+        /// <summary>Hidden code content in HTML an editor addresses (<see cref="WmlToHtmlConverterSettings.StampAnchors"/>)
+        /// that no field atom (<see cref="FieldAtom"/>) holds, a safety net for content converted outside its field's
+        /// grouping. It renders as an empty field marker whose <c>data-field-cached</c> holds the session's text for it,
+        /// which the editor counts, so its offsets stay the session's (issue #1875). An atom drops these.</summary>
+        private static XElement? HiddenFieldCode(XElement hidden) =>
+            HiddenCodeText(hidden) is { Length: > 0 } text
+                ? new XElement(Xhtml.span, new XAttribute("data-field", HiddenCodeKind), new XAttribute("data-field-cached", text), new XText(""))
+                : null;
+
+        private const string HiddenCodeKind = "code";
+
+        private const string FieldAtomKind = "atom";
+
+        /// <summary>Whether <paramref name="source"/> holds text the HTML hides in the code of a field <paramref name="field"/>
+        /// accepts, text the session counts.</summary>
+        private static bool HidesCodeText(IEnumerable<XElement> source, Func<int, bool> field) =>
+            source.SelectMany(e => e.DescendantsAndSelf()).Any(e => e.Attribute(HiddenFieldInstructionAttribute) != null
+                && e.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Any(info => field(info.Id)
+                    && info.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText) == true
+                && HiddenCodeText(e).Length > 0);
+
+        /// <summary>
+        /// In HTML an editor addresses, a field whose code holds hidden text renders as one atom, as a stamped reference
+        /// does: a field marker holding the field's result, whose <c>data-field-cached</c> is the text the session counts
+        /// for all of <paramref name="source"/> (the field's elements in one paragraph, hidden code text and result
+        /// together). The editor counts that text and keeps the caret out of the marker, so its offsets stay the
+        /// session's, deleting beside it takes the whole field, and typing goes before or after the field (issue #1875).
+        /// Its kind is <see cref="FieldAtomKind"/>, one the paginator never fills in, even for a PAGE field; the field's
+        /// type is <c>data-field-type</c>. Elsewhere, and for a field with nothing hidden, <paramref name="content"/> is
+        /// unchanged.
+        /// </summary>
+        private static object FieldAtom(WmlToHtmlConverterSettings settings, IEnumerable<XElement> source,
+            Func<string> instruction, Func<int, bool> field, object content)
+        {
+            if (!settings.StampAnchors || !HidesCodeText(source, field)) return content;
+            var kind = FieldKind(instruction());
+            var atom = new XElement(Xhtml.span, new XAttribute("data-field", FieldAtomKind),
+                kind.Length > 0 && char.IsLetter(kind[0]) ? new XAttribute("data-field-type", kind) : null,
+                new XAttribute("data-field-cached", SessionText(source)), content);
+            return PreserveJoinedFieldSources(InsideRevision(EditorAtom(atom)));
+        }
+
+        /// <summary>A field marker the editor keeps whole counts its field's text, so it needs no marker for hidden text
+        /// inside. A link in its result keeps its target: the editor, not the HTML, keeps a click on it from following it.</summary>
+        private static XElement EditorAtom(XElement atom)
+        {
+            atom.Descendants().Where(e => (string?)e.Attribute("data-field") == HiddenCodeKind).ToList().ForEach(e => e.Remove());
+            return atom;
         }
 
         private static bool InDeletedContent(XElement element) =>
@@ -12518,16 +12905,21 @@ namespace Docxodus
             public string Kind => FieldKind(Instruction);
         }
 
+        // Resolves the fields the converter evaluates, and hides what a field nested in another field's code would
+        // show: Word shows a field's result only, and its code is fed by the nested field's result (issue #1875).
         private static void NormalizeFieldResults(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings)
         {
-            var parts = wordDoc.ContentParts().Where(part =>
+            var rendered = wordDoc.ContentParts().Where(part =>
                 !(part is HeaderPart or FooterPart && !settings.RenderHeadersAndFooters)
-                && !(part is FootnotesPart or EndnotesPart && !settings.RenderFootnotesAndEndnotes))
-                .Where(part => part.GetXDocument().Root is { } root && HasResolvableFields(root)).ToList();
+                && !(part is FootnotesPart or EndnotesPart && !settings.RenderFootnotesAndEndnotes)
+                && part.GetXDocument().Root != null).ToList();
+            var resolving = rendered.Where(part => HasResolvableFields(part.GetXDocument().Root!)).ToList();
+            var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)).ToList();
             if (parts.Count == 0) return;
             // Main is also the source of running style references. Its field annotations are
             // always required by body conversion, even if it has no supported field of its own.
-            if (!parts.Contains(wordDoc.MainDocumentPart!)) parts.Insert(0, wordDoc.MainDocumentPart!);
+            // Hiding a field's code alone needs no other part.
+            if (resolving.Count > 0 && !parts.Contains(wordDoc.MainDocumentPart!)) parts.Insert(0, wordDoc.MainDocumentPart!);
             var fields = new List<RenderField>();
             foreach (var part in parts)
             {
@@ -12832,12 +13224,17 @@ namespace Docxodus
                 Internal.MergeFieldInstr.IsMergeKind(field.Kind) && !string.IsNullOrWhiteSpace(instrText)
                     ? new XAttribute("data-field-code", instrText.Trim())
                     : null,
-                new XAttribute("data-field-cached", string.Concat(source.SelectMany(e => e.DescendantsAndSelf(W.r)
-                        .Where(r => ReferenceEquals(r.Ancestors(W.p).FirstOrDefault(), e.Ancestors(W.p).FirstOrDefault())))
-                    .Where(r => !r.Ancestors().TakeWhile(a => a.Name != W.p).Any(a => a.Name == W.del || a.Name == W.moveFrom))
-                    .Select(DocxSession.RunText))),
+                new XAttribute("data-field-cached", SessionText(source)),
                 field.Hyperlink ? new XAttribute("data-field-hyperlink", "true") : null,
                 content);
+
+        /// <summary>The text the session counts for <paramref name="source"/>, a field's elements in one paragraph: the
+        /// text of every run there that is not removed (in a <c>w:del</c> or <c>w:moveFrom</c>).</summary>
+        private static string SessionText(IEnumerable<XElement> source) =>
+            string.Concat(source.SelectMany(e => e.DescendantsAndSelf(W.r)
+                    .Where(r => ReferenceEquals(r.Ancestors(W.p).FirstOrDefault(), e.Ancestors(W.p).FirstOrDefault())))
+                .Where(r => !r.Ancestors().TakeWhile(a => a.Name != W.p).Any(a => a.Name == W.del || a.Name == W.moveFrom))
+                .Select(DocxSession.RunText));
 
         /// <param name="outerField">The field whose content <paramref name="elements"/> are, when its nested fields
         /// are to be converted: a nested field's id is the greater.</param>
@@ -12858,6 +13255,9 @@ namespace Docxodus
 
                     var instrText = FieldRetriever.InstrText(g.First().Ancestors().Last(), (int)key)
                         .TrimStart('{').TrimEnd('}');
+                    // The code as Word reads it, each nested field's result in place of that field (issue #1875).
+                    List<(string Text, bool Result)> Evaluated() =>
+                        FieldRetriever.EvaluatedInstrText(g.First().Ancestors().Last(), (int)key);
 
                     // Mark PAGE/NUMPAGES results so the paginator can substitute each page's real
                     // number: a header/footer is cloned onto every page, so the field's single
@@ -12872,65 +13272,96 @@ namespace Docxodus
                         // no number for the paginator to fill in.
                         if (!settings.ShowDeletedRevisionContent && FieldRetriever.IsDeletedField(g.First().Ancestors().Last(), (int)key))
                             return fieldContent;
-                        return PreserveJoinedFieldSources(InsideRevision(new XElement(Xhtml.span,
+                        // A code that holds hidden text makes the marker count the field's text (FieldAtom).
+                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(new XElement(Xhtml.span,
                             new XAttribute("data-field", pageField.Kind),
                             pageField.FormatSwitch is null
                                 ? null
                                 : new XAttribute("data-field-format", pageField.FormatSwitch),
-                            fieldContent)));
+                            settings.StampAnchors && HidesCodeText(g, id => id == key)
+                                ? new XAttribute("data-field-cached", SessionText(g)) : null,
+                            fieldContent))));
                     }
 
                     // A cross-reference field, for an editor that keeps it whole (StampReferenceFields).
+                    // A field nested in its code names the bookmark with its result ({ REF Mark{ PAGE } }); the
+                    // code holds a brace only then.
                     if (settings.StampReferenceFields
-                        && (Internal.ReferenceFieldInstr.TryParse(instrText)
+                        && ((Internal.ReferenceFieldInstr.TryParse(instrText) is { } raw
+                                ? (!instrText.Contains('{') ? raw : Internal.ReferenceFieldInstr.TryParse(
+                                    string.Concat(Evaluated().Select(piece => piece.Text))))
+                                : null)
                             // (a merge field nested in another's code shows nothing: not marked)
                             ?? (g.Any(e => e.DescendantsAndSelf(W.t).Any()) ? Internal.MergeFieldInstr.TryParse(instrText) : null)) is { } reference)
                     {
-                        // (a reference inside the result is marked in its turn)
-                        var referenceContent = ConvertContentThatCanContainFields(wordDoc, settings, g, key);
+                        // (a reference inside the result is marked in its turn, not one in the code)
+                        var referenceContent = Nested();
                         if (!settings.ShowDeletedRevisionContent && FieldRetriever.IsDeletedField(g.First().Ancestors().Last(), (int)key))
                             return referenceContent;
-                        return PreserveJoinedFieldSources(InsideRevision(ReferenceFieldSpan(reference, g, referenceContent, instrText)));
+                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(ReferenceFieldSpan(reference, g, referenceContent, instrText))));
                     }
 
+                    // A field nested in the result converts as it would outside it: a HYPERLINK there, as a
+                    // contents entry written as a field is, is a link (issue #1870), and with
+                    // StampReferenceFields a reference there, as the entry's PAGEREF is, is marked. A field
+                    // nested in the instruction only feeds it: its content is hidden (NormalizeFieldResults,
+                    // HiddenFieldCode), and it is no link, page-number or reference marker, which the paginator
+                    // would fill in (issue #1875). The instruction converts element by element, so its bookmarks
+                    // and revision marks stay. A link's result lays out its tabs as a w:hyperlink's runs do
+                    // (issue #1877).
+                    object Nested(bool link = false) => g.GroupAdjacent(e => IsResultOf(e, (int)key))
+                        .Select(part => link && part.Key
+                            ? ConvertLinkTabs(wordDoc, settings, part.ToList(), key)
+                                ?? ConvertContentThatCanContainFields(wordDoc, settings, part, key)
+                            : part.Key
+                            ? ConvertContentThatCanContainFields(wordDoc, settings, part, key)
+                            : part.Select(n => ConvertToHtmlTransform(wordDoc, settings, n, false, 0m)))
+                        .ToList();
                     // A HYPERLINK field already inside a w:hyperlink renders as that link's content:
                     // an anchor cannot hold another.
-                    var parsed = FieldRetriever.ParseField(instrText);
-                    // (with StampReferenceFields a reference nested in the result, as the PAGEREF of a contents
-                    // entry is, is marked too)
-                    object Nested() => settings.StampReferenceFields
-                        ? ConvertContentThatCanContainFields(wordDoc, settings, g, key)
-                        : g.Select(n => ConvertToHtmlTransform(wordDoc, settings, n, false, 0m));
-                    if (parsed.FieldType != "HYPERLINK" || g.First().Ancestors(W.hyperlink).Any())
-                        return Nested();
+                    if (!IsHyperlinkField(instrText) || g.First().Ancestors(W.hyperlink).Any())
+                        return FieldAtom(settings, g, () => instrText, id => id == key, Nested());
 
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
-                    // bookmark or comment range inside the link keeps its rendering.
-                    var content = Nested();
-                    var a = parsed.Arguments.Length > 0
-                        ? new XElement(Xhtml.a, new XAttribute("href", parsed.Arguments[0]), content)
-                        : new XElement(Xhtml.a, content);
-                    // An anchor cannot hold another: a bookmark target inside the link keeps its id
-                    // on a span, and a w:hyperlink inside the result gives up its own link. The
-                    // anchors generated for note references and comment markers stay as they are.
-                    foreach (var inner in a.Descendants(Xhtml.a).ToList())
-                    {
-                        if (inner.Attributes().All(attribute => attribute.Name == "id"))
-                            inner.Name = Xhtml.span;
-                        else if (inner.Annotation<WordHyperlinkAnchor>() != null)
-                            inner.ReplaceWith(inner.Nodes());
-                    }
-                    var a2 = a as XElement;
-                    if (!a2.Nodes().Any())
-                    {
-                        a2.Add(new XText(""));
-                        return a2;
-                    }
-                    return a;
+                    // bookmark or comment range inside the link keeps its rendering, and its tabs too. The link
+                    // goes where Word's does: to the address a field nested in the code gives (issue #1875).
+                    // The atom goes inside the link: a link in an editable block stays inert to a click, one
+                    // inside the atom's non-editable island would be followed.
+                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
+                        FieldAtom(settings, g, () => instrText, id => id == key, Nested(link: true)));
                 })
                 .ToList();
 
             return txformed;
+        }
+
+        /// <summary>Whether a field instruction is a HYPERLINK, in any case, as Word reads a field's name.</summary>
+        private static bool IsHyperlinkField(string instruction) =>
+            string.Equals(FieldRetriever.FieldType(instruction), "HYPERLINK", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether an element is in the result of the field <paramref name="id"/>, not its instruction.</summary>
+        private static bool IsResultOf(XElement element, int id) =>
+            element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                .Any(info => info.Id == id && info.FieldElementType == FieldRetriever.FieldElementTypeEnum.Result) == true;
+
+        /// <summary>The <c>&lt;a&gt;</c> a HYPERLINK field's result renders in, the field simple or complex. An
+        /// anchor cannot hold another: a bookmark target inside the link keeps its id on a span, and a
+        /// w:hyperlink inside the result gives up its own link. The anchors generated for note references
+        /// and comment markers stay as they are, and the link is split around them (see
+        /// <see cref="DocumentLink"/>). <paramref name="target"/> is where it goes; null for nowhere.</summary>
+        private static object HyperlinkFieldLink(string? target, object content)
+        {
+            var a = target is { } href
+                ? new XElement(Xhtml.a, new XAttribute("href", href), content)
+                : new XElement(Xhtml.a, content);
+            foreach (var inner in a.Descendants(Xhtml.a).ToList())
+            {
+                if (inner.Attributes().All(attribute => attribute.Name == "id"))
+                    inner.Name = Xhtml.span;
+                else if (inner.Annotation<WordHyperlinkAnchor>() != null)
+                    inner.ReplaceWith(TakeNodes(inner));
+            }
+            return DocumentLink(a);
         }
 
         /// <summary>
@@ -13952,7 +14383,7 @@ namespace Docxodus
             var image = RenderImagePart(imagePart, element, imageHandler, settings, style, altText);
             if (image != null && containerElement.Name == WP.inline)
                 AlignPictureOnlyParagraph(image, element);
-            if (hyperlinkUri != null && image != null)
+            if (hyperlinkUri != null && image != null && !Internal.LinkTarget.IsScript(hyperlinkUri))
                 image = new XElement(XhtmlNoNamespace.a, new XAttribute(XhtmlNoNamespace.href, hyperlinkUri), image);
             return ApplyAnchorTextWrap(image, containerElement, settings);
         }
