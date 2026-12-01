@@ -2387,6 +2387,57 @@ export class PaginationEngine {
       const pageNumber = parseInt(box.dataset.pageNumber || "1", 10);
       const displayed = parseInt(box.dataset.displayedPageNumber || String(pageNumber), 10);
       this.substituteStoryPageNumbers(box, sectionIndex, displayed, totalPages, markers);
+      this.fitPageNumberTabs(markers);
+    }
+  }
+
+  /**
+   * Re-fit the right and center tabs in front of page-number fields once the fields show their
+   * real numbers. The converter sized such a tab from the field's cached result (often "1"), so a
+   * footer like "Name <tab> <tab> 3 of 105" would overrun its stop and wrap. Word measures the tab
+   * after the field is filled in: the text after a right tab ends on the stop, and the text after a
+   * center tab stays centred on it. Each tab gives back (or takes) the width the fields gained.
+   */
+  private fitPageNumberTabs(markers: NodeListOf<HTMLElement>): void {
+    const paragraphs = new Set<HTMLElement>();
+    for (const marker of Array.from(markers)) {
+      if (marker.dataset.field !== "PAGE" && marker.dataset.field !== "NUMPAGES") continue;
+      if (marker.dataset.fieldCached === undefined || marker.dataset.fieldCached === marker.textContent) continue;
+      const paragraph = marker.closest<HTMLElement>("p");
+      if (paragraph) paragraphs.add(paragraph);
+    }
+    for (const paragraph of paragraphs) {
+      // Each field belongs to the nearest tab before it in the paragraph.
+      const growth = new Map<HTMLElement, number>();
+      let tab: HTMLElement | null = null;
+      for (const element of Array.from(paragraph.querySelectorAll<HTMLElement>(
+        '[data-docx-tab], [data-field="PAGE"], [data-field="NUMPAGES"]'))) {
+        if (element.hasAttribute("data-docx-tab")) { tab = element; continue; }
+        const cached = element.dataset.fieldCached;
+        if (!tab || cached === undefined || cached === element.textContent) continue;
+        const alignment = tab.dataset.docxTab;
+        if (alignment !== "right" && alignment !== "center") continue;
+        const shown = element.textContent ?? "";
+        const shownWidth = element.getBoundingClientRect().width;
+        element.textContent = cached;
+        const cachedWidth = element.getBoundingClientRect().width;
+        element.textContent = shown;
+        growth.set(tab, (growth.get(tab) ?? 0) + (shownWidth - cachedWidth) * (alignment === "center" ? 0.5 : 1));
+      }
+      for (const [tab, grown] of growth) {
+        if (grown === 0) continue;
+        // Screen pixels to CSS pixels: the page box may be zoomed or scaled.
+        const screenWidth = tab.getBoundingClientRect().width;
+        const cssWidth = parseFloat(this.view.getComputedStyle(tab).width);
+        if (!(screenWidth > 0) || !(cssWidth > 0)) continue;
+        // Fit from the converter's width, so fitting the same box again does not shrink it twice.
+        tab.dataset.pageNumberTabWidth ??= String(cssWidth);
+        const base = parseFloat(tab.dataset.pageNumberTabWidth);
+        // The converter rounds tab widths to thousandths of an inch, so a segment that ends on the
+        // line end can come out a hair too long and wrap its last character; half a pixel spares it.
+        const slack = 0.5;
+        tab.style.setProperty("width", `${Math.max(0, base - grown * cssWidth / screenWidth - slack)}px`, "important");
+      }
     }
   }
 
@@ -2398,6 +2449,8 @@ export class PaginationEngine {
       const kind = marker.dataset.field;
       if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
       const format = marker.dataset.fieldFormat ?? this.pageNumbering.get(sectionIndex)?.format;
+      // The cached result the converter measured the line with; fitPageNumberTabs needs it.
+      if (marker.dataset.fieldCached === undefined) marker.dataset.fieldCached = marker.textContent ?? "";
       marker.textContent = formatPageNumber(kind === "PAGE" ? displayed : totalPages, format);
     }
   }
