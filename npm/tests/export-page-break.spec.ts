@@ -3,15 +3,19 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { renderDocxArtifacts } from '../../npm-export/dist/index.js';
 import { pageBreakDocx, type PageBreakCase } from './docx-page-break-fixture.js';
 
-const cases: Array<[PageBreakCase, boolean?, boolean?]> = [
+// The fixture writes compatibility mode 11 when the split mark is on (Word ignores it from mode 15);
+// a fourth entry of 15 checks that a modern document keeps the paragraph mark on the break's page.
+const cases: Array<[PageBreakCase, boolean?, boolean?, number?]> = [
   ['own'], ['end'], ['mid'], ['none'], ['blank'], ['line'],
   ['leading'], ['repeated'], ['trailing'], ['space'],
   ['own', false], ['own', true], ['end', true], ['mid', true],
   ['end', false, true], ['end', true, true],
+  ['own', true, false, 15], ['end', true, false, 15],
 ];
-for (const [kind, splitMark, linked] of cases) {
-  test(`page break ${kind}, split mark ${splitMark}, link ${linked}: retains only authored lines`, async ({ browser, page }) => {
-    const result = await renderDocxArtifacts(pageBreakDocx(kind, splitMark, linked), {
+for (const [kind, splitMark, linked, mode] of cases) {
+  const split = splitMark && (mode ?? 11) < 15;
+  test(`page break ${kind}, split mark ${splitMark}, link ${linked}${mode ? `, mode ${mode}` : ''}: retains only authored lines`, async ({ browser, page }) => {
+    const result = await renderDocxArtifacts(pageBreakDocx(kind, splitMark, linked, mode), {
       browser, outputs: ['html', 'pdf'], reviewProfile: 'final', commentProfile: 'hidden',
       fontDirectories: ['/usr/share/fonts/truetype/liberation'], strictFonts: true,
     });
@@ -33,7 +37,7 @@ for (const [kind, splitMark, linked] of cases) {
         : kind === 'leading' ? ['Last'] : kind === 'trailing' ? ['First'] : ['First', 'Last']);
       const first = words[0], last = words.at(-1)!;
       if (kind === 'leading') expect(last.page).toBe(2);
-      const offset = kind === 'blank' ? 32 : ['mid', 'none', 'line', 'space'].includes(kind) || splitMark ? 16 : 0;
+      const offset = kind === 'blank' ? 32 : ['mid', 'none', 'line', 'space'].includes(kind) || split ? 16 : 0;
       expect(Math.abs(first.y - last.y - offset)).toBeLessThan(0.4);
       if (kind === 'mid') expect(Math.abs(words[1].y - first.y)).toBeLessThan(0.4);
     } finally { await task.destroy(); }

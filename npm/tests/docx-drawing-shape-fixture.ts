@@ -47,7 +47,6 @@ const diagramPart = (id: string, relationship: string, contentType: string, root
  */
 export const UNDRAWABLE_DRAWINGS: Record<string, { uri: string; data: string; parts?: ExtraPart[] }> = {
   cloud: { uri: WPS, data: SHAPE.replace('prst="rect"', 'prst="cloud"') },
-  presetColorFill: { uri: WPS, data: SHAPE.replace('<a:srgbClr val="19647E"/>', '<a:prstClr val="red"/>') },
   pictureFill: { uri: WPS, data: SHAPE.replace('<a:solidFill><a:srgbClr val="19647E"/></a:solidFill>',
     '<a:blipFill><a:stretch><a:fillRect/></a:stretch></a:blipFill>') },
   smartArt: {

@@ -57,7 +57,9 @@ for (const kind of ['inline', 'wrapped'] as const) test(`a ${kind} VML image ret
     browser, outputs: ['html', 'pdf'], reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000,
   });
   expect(result.pageCount).toBe(1);
-  expect(result.html).not.toContain('data-docx-drawing-anchor');
+  // A square-wrapped VML picture floats as Word draws it; an inline one stays in the text flow.
+  if (kind === 'wrapped') expect(result.html).toContain('data-docx-drawing-anchor');
+  else expect(result.html).not.toContain('data-docx-drawing-anchor');
   const facts = await pdfFacts(result.pdf!);
   expect(facts.text.map(item => item.text).join(' ')).toContain('Oriole body record.');
 });
