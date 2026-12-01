@@ -14,8 +14,10 @@ import { getDocument, OPS, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build
 import { MAXIMUM_PNG_PIXELS } from './png.js';
 
 /** Directory pdfjs reads its standard-14 font data from; resolved against the installed package. */
+// pdfjs requires a trailing "/"; on Windows fileURLToPath ends the folder with "\", so use "/"
+// throughout (Node's file reads accept it there).
 const PDFJS_STANDARD_FONTS = fileURLToPath(
-  new URL('../../node_modules/pdfjs-dist/standard_fonts/', import.meta.url));
+  new URL('../../node_modules/pdfjs-dist/standard_fonts/', import.meta.url)).replace(/\\/g, '/');
 
 /**
  * Resource ceilings for the fixed release corpus. These are deliberately far above its current
