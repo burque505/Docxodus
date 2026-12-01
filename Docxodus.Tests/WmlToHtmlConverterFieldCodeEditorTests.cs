@@ -145,6 +145,10 @@ public class WmlToHtmlConverterFieldCodeEditorTests
     {
         Assert.DoesNotContain(block.Descendants(), e => (string?)e.Attribute("data-field") == "code");
         var atom = Assert.Single(block.Descendants(), e => e.Attribute("data-field") != null && !e.Ancestors().Any(a => a.Attribute("data-field") != null));
+        // (dAHKxodus fork) With StampReferenceFields a merge field (IF, MERGEFIELD, ...) is marked as one, kept whole
+        // as an atom is, with its kind as data-field and its code beside it.
+        if ((string?)atom.Attribute("data-field") == kind && Docxodus.Internal.MergeFieldInstr.IsMergeKind(kind))
+            return atom;
         if ((string?)atom.Attribute("data-field") != "PAGE" || kind != "PAGE")
         {
             Assert.Equal("atom", (string?)atom.Attribute("data-field"));

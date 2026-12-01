@@ -118,10 +118,19 @@ public sealed partial class DocxSession
         if (_trackedChanges == TrackedChangeMode.RenderInline || spans.All(s => s.Length == 0)) return found;
         if (target.Resolve(_doc!) is not { } paragraph || paragraph.Name != W.p) return found;
         var map = Internal.RunTextMap.Build(paragraph);
-        foreach (var field in ScanFields(paragraph))
+        var fields = ScanFields(paragraph).ToList();
+        static bool Before(XNode a, XNode b) => XNode.DocumentOrderComparer.Compare(a, b) < 0;
+        foreach (var field in fields)
         {
             if (!field.Complex || field.Separate is null || field.End is null
                 || !ReferenceEquals(field.Begin.Parent, paragraph) || !ReferenceEquals(field.End.Parent, paragraph)) continue;
+            // (upstream #1875) A field nested in another's code, or one whose own code holds a nested field, counts as
+            // text the session addresses inside that code: an edit over it puts its text before the outer field, which
+            // stays. Only a field with nothing nested in its code, as a caption's SEQ or a REF is, goes with its result.
+            if (fields.Any(other => !ReferenceEquals(other, field) && other.Complex && other.End is not null
+                    && ((Before(other.Begin, field.Begin) && Before(field.End, other.Separate ?? other.End))
+                        || (Before(field.Begin, other.Begin) && Before(other.Begin, field.Separate)))))
+                continue;
             var result = map.Segments.Where(s => XNode.DocumentOrderComparer.Compare(s.Run, field.Separate) > 0
                 && XNode.DocumentOrderComparer.Compare(s.Run, field.End) < 0).ToList();
             if (result.Count == 0) continue;
@@ -141,7 +150,17 @@ public sealed partial class DocxSession
             .Where(e => e.Name == W.r && e.Elements().All(c => c.Name == W.rPr || c.Name == W.instrText || c.Name == W.fldChar
                 || (c.Name == W.t && c.Value.Length == 0))));
         runs.Add(field.End);
-        foreach (var run in runs) run.Remove();
+        foreach (var run in runs)
+        {
+            // A begin or end character sharing its run with text (Lead {begin}) goes alone: the text stays.
+            var markers = run.Elements(W.fldChar).ToList();
+            if (run.Elements().All(c => c.Name == W.rPr || c.Name == W.instrText || c.Name == W.fldChar
+                    || (c.Name == W.t && c.Value.Length == 0)))
+                run.Remove();
+            else if (ReferenceEquals(run, field.Begin) || ReferenceEquals(run, field.End))
+                (ReferenceEquals(run, field.Begin) ? markers.FirstOrDefault(m => (string?)m.Attribute(W.fldCharType) == "begin")
+                    : markers.LastOrDefault(m => (string?)m.Attribute(W.fldCharType) == "end"))?.Remove();
+        }
     }
 
     /// <summary>The text box (<c>w:txbxContent</c>) <paramref name="element"/> is in, else its part's root.</summary>

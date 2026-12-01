@@ -527,7 +527,8 @@ public class WmlToHtmlConverterFieldLinkTabTests
         {
             StampAnchors = true, StampReferenceFields = stampReferenceFields, RenderPagination = mode,
         }));
-        var atom = Assert.Single(FieldMarkers(entry, "atom"));
+        // (dAHKxodus fork) With StampReferenceFields the IF is marked as a merge field, kept whole as an atom is.
+        var atom = Assert.Single(FieldMarkers(entry, stampReferenceFields ? "IF" : "atom"));
         Assert.Equal("1Title\tone", (string?)atom.Attribute("data-field-cached"));
         Assert.Contains(atom.Descendants(), IsTab);
         Assert.EndsWith("one", atom.Value);

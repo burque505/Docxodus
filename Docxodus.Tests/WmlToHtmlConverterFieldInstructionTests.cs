@@ -151,7 +151,10 @@ public class WmlToHtmlConverterFieldInstructionTests
         }
         // A reference in a field's code is not marked for an editor either; a reference whose code holds a field is.
         // (The empty "code" markers stand for a code's hidden text; see WmlToHtmlConverterFieldCodeEditorTests.)
-        Assert.Equal(stampReferences ? new[] { "Cited", "Cited", "Cited" } : Array.Empty<string>(),
+        // (dAHKxodus fork) With StampReferenceFields the IF fields are marked too, as merge fields.
+        Assert.Equal(stampReferences
+                ? Enumerable.Repeat(new[] { "First", "Marked", "Matched", "Cited" }, 3).SelectMany(x => x).ToArray()
+                : Array.Empty<string>(),
             html.Descendants().Where(e => (string?)e.Attribute("data-field") is { } kind && kind is not ("PAGE" or "code")).Select(e => e.Value));
         // A link goes to the address the field in its code gives; a field in another's code is no link.
         Assert.Equal("https://example.test/merged", Href(html, "Visit"));

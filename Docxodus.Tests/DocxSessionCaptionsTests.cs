@@ -255,6 +255,25 @@ public class DocxSessionCaptionsTests
         Assert.Single(session.ListCaptions());
     }
 
+    // A number field whose begin character shares its run with the text before it goes alone: that text stays.
+    [Fact]
+    public void CP014b_DeletingANumberWhoseBeginSharesARun_KeepsTheTextBefore()
+    {
+        using var session = Open(P(R("Intro")) + P("<w:r><w:t xml:space=\"preserve\">Figure </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+            + "<w:r><w:instrText xml:space=\"preserve\"> SEQ Figure \\* ARABIC </w:instrText></w:r>"
+            + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" + R("1") + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+            + R(": A cat"), "Caption"));
+        var anchor = session.ListCaptions()[0].AnchorId;
+
+        var result = session.ReplaceTextAtSpan(anchor, "Figure ".Length, 1, "");
+
+        Assert.True(result.Success, result.Error?.Message);
+        var paragraph = Body(session).Elements(W + "p").ElementAt(1);
+        Assert.Equal("Figure : A cat", Text(paragraph));
+        Assert.Empty(paragraph.Descendants(W + "instrText"));
+        Assert.Empty(paragraph.Descendants(W + "fldChar"));
+    }
+
     [Fact]
     public void CP015_UpdateTable_NumbersTheCaptionsAgain_WithOrWithoutATableOfFigures()
     {
