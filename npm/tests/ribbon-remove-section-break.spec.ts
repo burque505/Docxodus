@@ -115,11 +115,12 @@ test('with Show ¶ the page view marks each section break', async ({ page }) => 
   // Each break here sits in an empty paragraph of its own, which Word gives no line: the label follows the
   // ¶ of the paragraph before it, and the empty paragraph draws nothing.
   const labels = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-anchor][contenteditable="true"]'))
-    .map((b) => [(b.textContent ?? '').trim(), getComputedStyle(b, '::after').content] as const)
+    // (the label's dots fill the rest of its line, so their number varies: one ':' stands for them)
+    .map((b) => [(b.textContent ?? '').trim(), getComputedStyle(b, '::after').content.replace(/:+/g, ':')] as const)
     .filter(([, content]) => content.includes('Section break')));
   await expect.poll(labels).toEqual([
-    ['Second', '"¶ :::::: Section break (Continuous) ::::::"'],
-    ['More text', '"¶ :::::: Section break (Continuous) ::::::"'],
+    ['Second', '"¶ : Section break (Continuous) :"'],
+    ['More text', '"¶ : Section break (Continuous) :"'],
   ]);
   expect(await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-section-break]'))
     .map((b) => getComputedStyle(b, '::after').content))).toEqual(['none', 'none']);
@@ -143,8 +144,8 @@ test('a break paragraph with text keeps its own label, and the paragraph before 
   const content = (text: string) => page.evaluate((t) => {
     const b = Array.from(document.querySelectorAll<HTMLElement>('#sb-host [data-anchor][contenteditable="true"]'))
       .find((e) => (e.textContent ?? '').trim() === t)!;
-    return getComputedStyle(b, '::after').content;
+    return getComputedStyle(b, '::after').content.replace(/:+/g, ':');
   }, text);
-  await expect.poll(() => content('Now text')).toBe('":::::: Section break (Continuous) ::::::"');
+  await expect.poll(() => content('Now text')).toBe('": Section break (Continuous) :"');
   await expect.poll(() => content('Second')).toBe('"¶"');
 });

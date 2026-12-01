@@ -1850,6 +1850,12 @@ const FORMATTING_MARKS_CSS = `
 .docx-show-marks .page-box [data-docx-page-break-after="mark"]::after {
   content: "······ " var(--docx-page-break, "Page Break") " ······ ¶";
 }
+/* A break label measured against its line (fitBreakLabels): its exact text, filling the rest of the
+   line to the right margin and never past it, except Word's short stub when the line has no room. */
+.docx-show-marks .page-box [data-docx-mark-fit]::after {
+  content: var(--docx-mark-label) !important; padding-left: var(--docx-mark-pad, 0px) !important;
+  max-width: var(--docx-mark-max, none); overflow: hidden;
+}
 /* (a drop cap's mark, at its 60pt size, covered the text beside it; Word draws none) */
 .docx-show-marks [data-docx-drop-cap][contenteditable="true"]::after { content: none; }
 .docx-show-marks [data-docx-tab] { position: relative; }
@@ -1907,6 +1913,55 @@ function ensureFormattingMarksStyles(doc: Document): void {
   style.dataset.docxodusFormattingMarks = "true";
   style.textContent = FORMATTING_MARKS_CSS;
   (doc.head ?? doc.documentElement).appendChild(style);
+}
+
+/** Show ¶'s break labels: the custom property a host translates each name through, and its default. */
+const BREAK_LABEL_NAMES: Record<string, [property: string, fallback: string]> = {
+  nextPage: ["--docx-section-break-nextPage", "Section break (Next page)"],
+  continuous: ["--docx-section-break-continuous", "Section break (Continuous)"],
+  evenPage: ["--docx-section-break-evenPage", "Section break (Even page)"],
+  oddPage: ["--docx-section-break-oddPage", "Section break (Odd page)"],
+  nextColumn: ["--docx-section-break-nextColumn", "Section break (Next column)"],
+  page: ["--docx-page-break", "Page Break"],
+};
+/** The labels' font, as FORMATTING_MARKS_CSS sets it. */
+const BREAK_LABEL_FONT = "11px system-ui, sans-serif";
+/** Word's stub after a line that already reaches the margin: about 21pt, whatever the label. */
+const BREAK_LABEL_STUB_PX = 28;
+
+/** A CSS string token holding `text`. */
+function cssString(text: string): string {
+  return `"${text.replace(/["\\]/g, "\\$&").replace(/\n/g, "\\a ")}"`;
+}
+
+/** The text of a CSS string token as getPropertyValue returns a custom property; null if none. */
+function readCssString(raw: string): string | null {
+  const match = /^\s*(["'])([\s\S]*)\1\s*$/.exec(raw);
+  return match ? match[2].replace(/\\([0-9a-fA-F]{1,6}\s?|[\s\S])/g, (_, esc: string) =>
+    /^[0-9a-fA-F]/.test(esc) ? String.fromCodePoint(parseInt(esc, 16)) : esc) : null;
+}
+
+/** Drops a measured break label (fitBreakLabels) from `el`. */
+function clearBreakLabelFit(el: HTMLElement): void {
+  el.removeAttribute("data-docx-mark-fit");
+  for (const property of ["--docx-mark-label", "--docx-mark-pad", "--docx-mark-max"]) el.style.removeProperty(property);
+  if (el.getAttribute("style") === "") el.removeAttribute("style");
+}
+
+/** A break label as Word draws it in `room` px after the text (Word-measured): the fill runs to the
+ *  margin with the name centred; dots alone where the name does not fit; and where the line already
+ *  reaches the margin, a short stub past it. `width` measures a string in the label's font. */
+function fitBreakLabel(room: number, name: string, fill: string, prefix: string, suffix: string,
+  width: (text: string) => number): { text: string; overflows: boolean } {
+  const dot = Math.max(width(fill), 0.5);
+  const named = ` ${name} `;
+  const avail = room - width(prefix) - width(suffix);
+  if (avail >= width(named) + 6 * dot) {
+    const n = Math.floor((avail - width(named)) / (2 * dot));
+    return { text: prefix + fill.repeat(n) + named + fill.repeat(n) + suffix, overflows: false };
+  }
+  if (avail >= 3 * dot) return { text: prefix + fill.repeat(Math.floor(avail / dot)) + suffix, overflows: false };
+  return { text: prefix + fill.repeat(Math.ceil(BREAK_LABEL_STUB_PX / dot)) + suffix, overflows: true };
 }
 
 const formatPainterStyledDocuments = new WeakSet<Document>();
@@ -2166,6 +2221,8 @@ export class DocxEditor {
   private activeBlock: HTMLElement | null = null;
   /** Redraws Word's line numbers in the page view after the text under them changes. */
   private lineNumberWatch: { observer: MutationObserver; timer: number } | null = null;
+  /** Measures Show ¶'s break labels (fitBreakLabels). */
+  private breakLabelCanvas: HTMLCanvasElement | null = null;
   private closed = false;
   /** The anchor of the paragraph the ruler last showed (see rulerBlock). */
   private rulerAnchor: string | null = null;
@@ -2443,6 +2500,7 @@ export class DocxEditor {
       tab.textContent = "\t";
       tab.style.cssText = "display: inline; white-space: pre;";
     });
+    clone.querySelectorAll<HTMLElement>("[data-docx-mark-fit]").forEach(clearBreakLabelFit);
     const richHtml = clone.outerHTML;
     clone.style.position = "fixed";
     clone.style.left = "-100000px";
@@ -4053,7 +4111,10 @@ export class DocxEditor {
     this.unwatchLineNumbers();
     this.sectionStarts.clear();
     this.markSectionBreaks();
-    if (typeof MutationObserver === "undefined" || (!hasLineNumbers(pageRoot) && !this.hasSectionBreaks())) return;
+    // (the break labels' widths depend on the text's font, which may still be loading)
+    pageRoot.ownerDocument.fonts?.ready.then(() => { if (this.editRoot === pageRoot) this.fitBreakLabels(); });
+    if (typeof MutationObserver === "undefined" || (!hasLineNumbers(pageRoot) && !this.hasSectionBreaks()
+      && !pageRoot.querySelector("[data-docx-page-break-after]"))) return;
     const isLayer = (node: Node): boolean =>
       node.nodeType === 1 && (node as Element).classList.contains("docx-line-numbers");
     const watch = {
@@ -4124,6 +4185,68 @@ export class DocxEditor {
       const start = after.get(block);
       if (start === undefined) block.removeAttribute("data-section-break-after");
       else if (block.getAttribute("data-section-break-after") !== start) block.setAttribute("data-section-break-after", start);
+    }
+    this.fitBreakLabels();
+  }
+
+  /** Measures each section- and page-break label's line in page view, so the label fills the
+   *  rest of it as Word draws it (see fitBreakLabel). A pseudo-element cannot size itself to the
+   *  rest of a line, so the label's exact text goes on the paragraph (`--docx-mark-label`, with
+   *  `data-docx-mark-fit`). Only while Show ¶ is on; turning it on measures again. */
+  private fitBreakLabels(): void {
+    const root = this.editRoot;
+    if (!this.options.paginated || !this.options.showFormattingMarks || this.closed || !root?.isConnected) return;
+    const doc = root.ownerDocument;
+    const view = doc.defaultView;
+    const context = (this.breakLabelCanvas ??= doc.createElement("canvas")).getContext("2d");
+    if (!view || !context) return;
+    context.font = BREAK_LABEL_FONT;
+    const widths = new Map<string, number>();
+    const width = (text: string): number => {
+      let w = widths.get(text);
+      if (w === undefined) widths.set(text, w = context.measureText(text).width);
+      return w;
+    };
+    const names = view.getComputedStyle(root);
+    const name = (kind: string): string => {
+      const [property, fallback] = BREAK_LABEL_NAMES[kind] ?? BREAK_LABEL_NAMES.nextPage;
+      return readCssString(names.getPropertyValue(property)) ?? fallback;
+    };
+    const fitted = new Set<HTMLElement>();
+    const labelled = root.querySelectorAll<HTMLElement>(".page-box :is([data-section-break]:not([data-section-break-moved]), " +
+      "[data-section-break-after], [data-docx-page-break-after])");
+    for (const el of Array.from(labelled)) {
+      const after = el.getAttribute("data-section-break-after");
+      const pageBreak = el.getAttribute("data-docx-page-break-after");
+      const section = after ?? el.getAttribute("data-section-break");
+      // (the section rules draw only on a live paragraph; the page-break rule on any fragment)
+      if (pageBreak === null && el.getAttribute("contenteditable") !== "true") continue;
+      const rect = el.getBoundingClientRect();
+      const style = view.getComputedStyle(el);
+      if (!rect.width || !el.offsetWidth || style.direction === "rtl") continue;
+      const scale = rect.width / el.offsetWidth;
+      const right = rect.right - (parseFloat(style.paddingRight) + parseFloat(style.borderRightWidth)) * scale;
+      // The label starts where the paragraph's last line of content ends.
+      let end = rect.left + (parseFloat(style.paddingLeft) + parseFloat(style.borderLeftWidth)) * scale;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      const lines = Array.from(range.getClientRects()).filter((r) => r.height > 0);
+      if (lines.length) end = lines[lines.length - 1].right;
+      const pad = after !== null ? 1 : 3;
+      const room = (right - end) / scale - pad;
+      const label = pageBreak !== null
+        ? fitBreakLabel(room, name("page"), "·", "", pageBreak === "mark" ? " ¶" : "", width)
+        : fitBreakLabel(room, name(section ?? "nextPage"), ":", after !== null ? "¶ " : "", "", width);
+      const text = cssString(label.text);
+      if (el.style.getPropertyValue("--docx-mark-label") !== text) el.style.setProperty("--docx-mark-label", text);
+      el.style.setProperty("--docx-mark-pad", `${pad}px`);
+      if (label.overflows) el.style.removeProperty("--docx-mark-max");
+      else el.style.setProperty("--docx-mark-max", `${Math.max(0, Math.floor(room))}px`);
+      if (!el.hasAttribute("data-docx-mark-fit")) el.setAttribute("data-docx-mark-fit", "");
+      fitted.add(el);
+    }
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-docx-mark-fit]"))) {
+      if (!fitted.has(el)) clearBreakLabelFit(el);
     }
   }
 
@@ -8131,6 +8254,7 @@ export class DocxEditor {
     this.container.classList.toggle("docx-paginated", !!this.options.paginated);
     if (on) ensureFormattingMarksStyles(this.container.ownerDocument);
     this.container.classList.toggle("docx-show-marks", on);
+    if (on && this.editRoot) this.fitBreakLabels();
   }
 
   /**
