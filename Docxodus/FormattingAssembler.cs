@@ -1461,6 +1461,12 @@ namespace Docxodus
                     {
                         ptTcPr.Elements(W.tcBorders).Remove();
                     }
+                    // What came down from the table (its style, and its own tblBorders copied onto the
+                    // cell) ranks below the cell's own tcPr, as in Word, even where the table's came
+                    // from direct formatting: a fromDirect mark would make the table's tblBorders win
+                    // the merge, so a nil table border hid a cell's own w:tcBorders.
+                    foreach (var mark in ptTcPr.DescendantsAndSelf().Attributes(PtOpenXml.pt + "fromDirect").ToList())
+                        mark.Remove();
                     var tcPr = cell.Element(W.tcPr);
                     var mTcPr = MergeStyleElement(tcPr, ptTcPr);
                     if (mTcPr == null)
