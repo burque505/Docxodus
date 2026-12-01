@@ -11,8 +11,9 @@ function readTestFile(relativePath: string): number[] {
   return Array.from(fs.readFileSync(path.join(TEST_FILES_DIR, relativePath)));
 }
 
-// Word's form of w:date: UTC, to the second.
-const WORD_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+// A comment's listed date: Word's w:date, the local clock time to the second, listed without the Z
+// Word writes but does not honour (so Date.parse reads it as the local time it is).
+const WORD_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/;
 
 // A comment posted from the editor carries the date and the initials Word writes, not only the
 // author: w:date (when it was made) and w:initials (the balloon's initials). Replies too.

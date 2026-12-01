@@ -79,7 +79,7 @@ test.describe('DocxSession comment authoring (WASM bridge)', () => {
     expect(result.modifiedHost).toBe(true);
     expect(result.listedAuthor).toBe('Alice');
     expect(result.listedInitials).toBe('AL');
-    expect(result.listedDate).toBe('2026-08-01T00:00:00Z');
+    expect(result.listedDate).toBe('2026-08-01T00:00:00');    // (w:date's clock time, without Word's Z)
     expect(result.listedText).toBe('Needs review.');
     expect(result.markdownHasCommentsSection).toBe(true);
     expect(result.markdownHasCommentText).toBe(true);

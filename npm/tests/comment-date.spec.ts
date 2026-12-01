@@ -34,8 +34,10 @@ for (const modern of [false, true]) for (const mode of [0, 1, 2]) {
     const expected = modern ? '2026-09-10T04:45:00Z' : '2026-09-09T23:45:00Z';
     expect(result.dates.length).toBeGreaterThan(0);
     expect(new Set(result.dates)).toEqual(new Set([expected]));
-    expect(result.listed).toBe(expected);
-    expect(result.stateless).toBe(expected);
+    // (the session's listing, which the comment rail shows: without a UTC record, w:date as the
+    // author's clock time, without the Z Word writes but does not honour)
+    expect(result.listed).toBe(modern ? expected : '2026-09-09T23:45:00');
+    expect(result.stateless).toBe(modern ? expected : '2026-09-09T23:45:00');
     expect(result.blockDates.length).toBeGreaterThan(0);
     expect(new Set(result.blockDates)).toEqual(new Set([expected]));
     if (mode !== 1) expect(result.captions).toEqual([modern ? 'Sep 10, 2026' : 'Sep 9, 2026']);
