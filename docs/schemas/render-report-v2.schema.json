@@ -683,6 +683,11 @@
             "description": "Present only when the balloon layout used Word's \"Show All Revisions Inline\" balloon setting (issue #1552): the balloons held comments only, so formatting changes kept their change bars without balloons; absent means Word's default, \"Show Only Comments and Formatting in Balloons\".",
             "const": "inline"
           },
+          "markupTexts": {
+            "description": "Present only when the markup profile printed Word's All Markup words in another language: the table used, keyed by Word's English with {0}-style placeholders, keys sorted; absent means English.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
           "commentProfile": {
             "enum": [
               "hidden",

@@ -323,6 +323,15 @@ namespace Docxodus
         public string? DocumentLanguage;
 
         /// <summary>
+        /// The words of Word's All Markup in another language: a formatting balloon's wording and the
+        /// comment list's heading, badge and dates, keyed by Word's English with <c>{0}</c>-style
+        /// placeholders (<c>"Font: {0}"</c>, <c>"Bold"</c>). A text without an entry stays English. Three
+        /// keys are settings: <c>unit</c> (<c>cm</c> for centimetres), <c>decimal</c> (the decimal
+        /// separator) and <c>MMM d, yyyy</c> (the comment list's .NET date pattern). Null: English.
+        /// </summary>
+        public IReadOnlyDictionary<string, string>? MarkupTexts;
+
+        /// <summary>
         /// If true, resolve theme colors from document theme to actual color values.
         /// Theme colors like "accent1", "dk1" will be converted to their RGB equivalents.
         /// Tint and shade modifiers are also applied. Default: true
@@ -488,6 +497,7 @@ namespace Docxodus
             UnsupportedContentCssClassPrefix = htmlConverterSettings.UnsupportedContentCssClassPrefix;
             IncludeUnsupportedContentMetadata = htmlConverterSettings.IncludeUnsupportedContentMetadata;
             DocumentLanguage = htmlConverterSettings.DocumentLanguage;
+            MarkupTexts = htmlConverterSettings.MarkupTexts;
             ResolveThemeColors = htmlConverterSettings.ResolveThemeColors;
             GeneratePageCss = htmlConverterSettings.GeneratePageCss;
         }
@@ -684,6 +694,15 @@ namespace Docxodus
         /// Examples: "en-US", "fr-FR", "de-DE", "ja-JP"
         /// </summary>
         public string? DocumentLanguage;
+
+        /// <summary>
+        /// The words of Word's All Markup in another language: a formatting balloon's wording and the
+        /// comment list's heading, badge and dates, keyed by Word's English with <c>{0}</c>-style
+        /// placeholders (<c>"Font: {0}"</c>, <c>"Bold"</c>). A text without an entry stays English. Three
+        /// keys are settings: <c>unit</c> (<c>cm</c> for centimetres), <c>decimal</c> (the decimal
+        /// separator) and <c>MMM d, yyyy</c> (the comment list's .NET date pattern). Null: English.
+        /// </summary>
+        public IReadOnlyDictionary<string, string>? MarkupTexts;
 
         /// <summary>
         /// If true, resolve theme colors from document theme to actual color values.
@@ -1376,7 +1395,8 @@ namespace Docxodus
             {
                 var authors = wordDoc.MainDocumentPart!.Annotation<RevisionAuthorIndex>();
                 Internal.WordFormatWording.Stamp(wordDoc, author =>
-                    authors?.IndexOf(author) is { } number ? WordAuthorColor(htmlConverterSettings, author, number) : null);
+                    authors?.IndexOf(author) is { } number ? WordAuthorColor(htmlConverterSettings, author, number) : null,
+                    Internal.MarkupTexts.From(htmlConverterSettings.MarkupTexts));
             }
             // A contents entry reads them too: it keeps a color or underline its run sets (issue #1878).
             StampDirectColorAndUnderline(wordDoc);
@@ -5825,7 +5845,7 @@ namespace Docxodus
 
             return new XElement(Xhtml.aside,
                 new XAttribute("class", prefix.TrimEnd('-') + "s-section"),
-                new XElement(Xhtml.h2, "Comments"),
+                new XElement(Xhtml.h2, Internal.MarkupTexts.From(settings.MarkupTexts).T("Comments")),
                 new XElement(Xhtml.ol,
                     new XAttribute("class", prefix.TrimEnd('-') + "s-list"),
                     commentItems));
@@ -5905,7 +5925,7 @@ namespace Docxodus
                 {
                     header.Add(new XElement(Xhtml.span,
                         new XAttribute("class", prefix + "date"),
-                        dt.ToString("MMM d, yyyy")));
+                        Internal.MarkupTexts.From(settings.MarkupTexts).Date(dt)));
                 }
             }
 
@@ -5913,7 +5933,7 @@ namespace Docxodus
             {
                 header.Add(new XElement(Xhtml.span,
                     new XAttribute("class", prefix + "resolved-badge"),
-                    "Resolved"));
+                    Internal.MarkupTexts.From(settings.MarkupTexts).T("Resolved")));
             }
 
             header.Add(new XElement(Xhtml.a,
@@ -5952,7 +5972,7 @@ namespace Docxodus
                 // Add empty paragraph to avoid empty li
                 li.Add(new XElement(Xhtml.div,
                     new XAttribute("class", prefix + "body"),
-                    new XElement(Xhtml.p, "(empty comment)")));
+                    new XElement(Xhtml.p, Internal.MarkupTexts.From(settings.MarkupTexts).T("(empty comment)"))));
             }
 
             return li;
@@ -6085,7 +6105,7 @@ namespace Docxodus
                 {
                     header.Add(new XElement(Xhtml.span,
                         new XAttribute("class", prefix + "margin-date"),
-                        dt.ToString("MMM d, yyyy")));
+                        Internal.MarkupTexts.From(settings.MarkupTexts).Date(dt)));
                 }
             }
 
@@ -6093,7 +6113,7 @@ namespace Docxodus
             {
                 header.Add(new XElement(Xhtml.span,
                     new XAttribute("class", prefix + "resolved-badge"),
-                    "Resolved"));
+                    Internal.MarkupTexts.From(settings.MarkupTexts).T("Resolved")));
             }
 
             header.Add(new XElement(Xhtml.a,
@@ -6137,7 +6157,7 @@ namespace Docxodus
                 // Add empty paragraph to avoid empty note
                 note.Add(new XElement(Xhtml.div,
                     new XAttribute("class", prefix + "margin-note-body"),
-                    new XElement(Xhtml.p, "(empty comment)")));
+                    new XElement(Xhtml.p, Internal.MarkupTexts.From(settings.MarkupTexts).T("(empty comment)"))));
             }
 
             return note;
@@ -6491,7 +6511,7 @@ namespace Docxodus
                     {
                         classes.Add(prefix + "para-format-change");
                         if (pPrChange != null)
-                            described.Add(Internal.WordFormatWording.BalloonText(pPrChange) ?? "Paragraph formatting changed");
+                            described.Add(Internal.WordFormatWording.BalloonText(pPrChange, Internal.MarkupTexts.From(settings.MarkupTexts)) ?? "Paragraph formatting changed");
                         if (numberingChange != null) described.Add("Numbering changed");
                     }
                     if (inlineSectPrChange != null)
@@ -9308,7 +9328,7 @@ namespace Docxodus
 
                     // Generate a title describing the change
                     // The Word presentation's tooltip is the text of the change's balloon.
-                    var changeDescription = Internal.WordFormatWording.BalloonText(rPrChange) ?? DescribeFormatChange(rPr, rPrChange);
+                    var changeDescription = Internal.WordFormatWording.BalloonText(rPrChange, Internal.MarkupTexts.From(settings.MarkupTexts)) ?? DescribeFormatChange(rPr, rPrChange);
                     if (!string.IsNullOrEmpty(changeDescription))
                         formatChangeSpan.Add(new XAttribute("title", changeDescription));
                     // A list number only shows its paragraph mark's formatting: no balloon of its own.

@@ -301,3 +301,46 @@ test('markupMode inline without the balloon layout is an invalid argument', asyn
     browser, outputs: ['html'], reviewProfile: 'final', commentProfile: 'margin', markupMode: 'inline', timeoutMs: 60_000,
   })).rejects.toHaveProperty('code', 'invalid_argument');
 });
+
+/** A host's table for Spanish Word's markup: its unit, decimal comma and date locale, and the texts these tests print. */
+const SPANISH_MARKUP = {
+  unit: 'cm', decimal: ',', locale: 'es-ES',
+  'Formatted:': 'Con formato:', 'Font: {0}': 'Fuente: {0}', Bold: 'Negrita', 'Indent: {0}': 'Sangría: {0}',
+  'Left: {0}': 'Izquierda: {0}', 'Commented [{0}]:': 'Comentado [{0}]:', 'Page {0}: [{1}] {2}': 'Página {0}: [{1}] {2}',
+};
+
+test('markupTexts prints the balloons in the table\'s language, and the report records the table', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const result = await renderDocxArtifacts(markupBalloonsFixture(), {
+    browser, outputs: ['pdf'], reviewProfile: 'markup', markupPresentation: 'word', commentProfile: 'margin',
+    commentColumnPlacement: 'balloons', markupTexts: SPANISH_MARKUP, timeoutMs: 120_000,
+  });
+  const text = await pdfText(result.pdf!);
+  for (const expected of ['Con formato: Fuente: Negrita', 'Con formato: Sangría: Izquierda: 1,27 cm', 'Comentado [AA1]:', 'Comentado [BB2R1]:'])
+    expect(text).toContain(expected);
+  expect(text).not.toContain('Formatted');
+  expect(text).not.toContain('Commented');
+  const recorded = result.renderReport.options.markupTexts!;
+  expect(recorded).toEqual(SPANISH_MARKUP);
+  expect(Object.keys(recorded)).toEqual(Object.keys(SPANISH_MARKUP).sort());
+});
+
+test('markupTexts prints the appendix\'s headings and dates in the table\'s language', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const result = await renderDocxArtifacts(printOverflowFixture(), {
+    browser, ...overflowOptions, balloonOverflow: 'appendix', markupTexts: SPANISH_MARKUP,
+  });
+  const appendix = (await pdfPages(result.pdf!)).slice(1).map(page => page.text).join(' ');
+  expect(appendix).toContain('Página 1: [1] Comentado [');
+  expect(appendix).not.toContain('Page 1:');
+  // Spanish's day-first date and 24-hour clock, the author's clock as written.
+  expect(appendix).toContain('11/6/2025 16:05:00');
+});
+
+test('markupTexts that is not an object of strings is an invalid argument', async ({ browser }) => {
+  for (const markupTexts of [['Bold'], { Bold: 7 }])
+    await expect(renderDocxArtifacts(markupBalloonsFixture(), {
+      browser, outputs: ['html'], reviewProfile: 'markup', markupPresentation: 'word', commentProfile: 'margin',
+      commentColumnPlacement: 'balloons', markupTexts: markupTexts as never, timeoutMs: 60_000,
+    })).rejects.toHaveProperty('code', 'invalid_argument');
+});

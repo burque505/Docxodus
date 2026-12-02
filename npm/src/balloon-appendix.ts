@@ -9,6 +9,7 @@
  * geometry below was measured from Word's Print to PDF of a page of 25 long comments, in points.
  */
 import { DEFAULT_BALLOON_FONT, fontStack, type CutComment, type MarkupBalloonPage, type MarkupBalloonFont } from "./markup-balloons.js";
+import { markupText, type MarkupTexts } from "./markup-texts.js";
 
 const APPENDIX = {
   /** The bar's outer edges stand this far outside the text column on either side. */
@@ -44,6 +45,8 @@ export class BalloonAppendix {
     comments: CutComment[],
     private readonly cssPrefix: string,
     private readonly font: MarkupBalloonFont = DEFAULT_BALLOON_FONT,
+    /** The headings in another language (`markupTexts`); English without. */
+    private readonly texts?: MarkupTexts,
   ) {
     this.queue = comments.flatMap((comment, index): Block[] => [
       { kind: "bar", comment, number: index + 1 },
@@ -131,9 +134,9 @@ export class BalloonAppendix {
       return span;
     };
     bar.append(
-      cell(`Page ${comment.pageNumber}: [${number}] ${comment.label}`, "justify-self:start"),
+      cell(markupText(this.texts, "Page {0}: [{1}] {2}", comment.pageNumber, number, comment.label), "justify-self:start"),
       cell(comment.author ?? "", ""),
-      cell(printedDate(comment.dateAsWritten), `justify-self:end;padding-right:${APPENDIX.dateInset}pt`),
+      cell(printedDate(comment.dateAsWritten, this.texts?.locale), `justify-self:end;padding-right:${APPENDIX.dateInset}pt`),
     );
     return bar;
   }
@@ -193,11 +196,11 @@ function rowStart(document: Document, element: HTMLElement, row: DOMRect | undef
  * w:date as Word prints it in the heading, M/D/YYYY h:mm:ss AM/PM, its digits as written: Word
  * stores the author's clock time there with a Z suffix it does not honour.
  */
-function printedDate(written = ""): string {
+function printedDate(written = "", locale = "en-US"): string {
   const digits = written.replace(/(Z|[+-]\d{2}:\d{2})$/, "");
   const at = new Date(`${digits}Z`);
   if (!/^\d{4}-\d{2}-\d{2}T/.test(digits) || Number.isNaN(at.getTime())) return "";
-  return at.toLocaleString("en-US", {
+  return at.toLocaleString(locale, {
     timeZone: "UTC", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
   }).replace(",", "").replace(/\s+/g, " ");
 }

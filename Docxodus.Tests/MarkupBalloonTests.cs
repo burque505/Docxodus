@@ -220,6 +220,69 @@ public class MarkupBalloonTests
         Assert.Equal(new[] { "(empty comment)" }, note.Descendants(Html + "p").Select(p => p.Value).ToArray());
     }
 
+    /// <summary>A host's table: Word's English to Spanish, with its unit, decimal comma and date pattern.</summary>
+    private static readonly Dictionary<string, string> Spanish = new()
+    {
+        ["unit"] = "cm", ["decimal"] = ",", ["MMM d, yyyy"] = "d/M/yyyy",
+        ["Formatted"] = "Con formato", ["Formatted: {0}"] = "Con formato: {0}",
+        ["Font: {0}"] = "Fuente: {0}", ["Bold"] = "Negrita", ["Italic"] = "Cursiva", ["Not {0}"] = "No {0}", ["{0} pt"] = "{0} pto",
+        ["Font color: {0}"] = "Color de fuente: {0}", ["Purple"] = "Púrpura",
+        ["Indent: {0}"] = "Sangría: {0}", ["Left: {0}"] = "Izquierda: {0}", ["First line: {0}"] = "Primera línea: {0}",
+        ["Space {0}"] = "Espacio {0}", ["After: {0}"] = "Después: {0}",
+        ["Line spacing: {0}"] = "Interlineado: {0}", ["Multiple {0} li"] = "Múltiple {0} lín.",
+        ["Level: {0}"] = "Nivel: {0}", ["Bulleted + {0} + {1}"] = "Con viñetas + {0} + {1}",
+        ["Aligned at: {0} + Indent at: {1}"] = "Alineación: {0} + Sangría: {1}",
+        ["Comments"] = "Comentarios", ["(empty comment)"] = "(comentario vacío)",
+    };
+
+    [Theory]
+    [InlineData("<w:b/>", "", "Fuente: Negrita")]
+    [InlineData("", "<w:b/><w:i/>", "Fuente: No Negrita, No Cursiva")]
+    [InlineData("<w:sz w:val='19'/>", "", "Fuente: 9,5 pto")]
+    // A text the table lacks stays English.
+    [InlineData("<w:color w:val='7030A0'/><w:u w:val='single'/>", "", "Color de fuente: Púrpura, Underline")]
+    public void RunChange_ReadsInTheTablesLanguage(string current, string recorded, string wording)
+    {
+        var html = Render($"<w:p><w:r><w:rPr>{current}<w:rPrChange {Tracked}><w:rPr>{recorded}</w:rPr></w:rPrChange></w:rPr>" +
+            "<w:t>terms</w:t></w:r></w:p>", texts: Spanish);
+
+        var change = html.Descendants(Html + "span").Single(e => HasClass(e, "rev-format-change"));
+        Assert.Equal(wording, Data(change, "format-description"));
+        Assert.Equal($"Con formato: {wording}", (string?)change.Attribute("title"));
+    }
+
+    [Theory]
+    // Lengths in centimetres with a decimal comma, as Spanish Word gives them.
+    [InlineData("<w:ind w:left='2160' w:firstLine='720'/><w:spacing w:after='120' w:line='300' w:lineRule='auto'/>",
+        "Sangría: Izquierda: 3,81 cm, Primera línea: 1,27 cm, Espacio Después: 6 pto, Interlineado: Múltiple 1,25 lín.")]
+    [InlineData("<w:numPr><w:ilvl w:val='1'/><w:numId w:val='7'/></w:numPr>", "Con viñetas + Nivel: 2 + Alineación: 2,54 cm + Sangría: 3,18 cm")]
+    public void ParagraphChange_ReadsInTheTablesLanguage(string current, string wording)
+    {
+        var html = Render($"<w:p><w:pPr>{current}<w:pPrChange {Tracked}><w:pPr/></w:pPrChange></w:pPr>" +
+            "<w:r><w:t>Recital.</w:t></w:r></w:p>", texts: Spanish);
+
+        Assert.Equal(wording, Data(html.Descendants().Single(e => HasClass(e, "rev-para-format-change")), "format-description"));
+    }
+
+    [Fact]
+    public void CommentList_HeadingDateAndEmptyComment_ReadInTheTablesLanguage()
+    {
+        var body = "<w:p><w:commentRangeStart w:id='5'/><w:r><w:t>alpha</w:t></w:r><w:commentRangeEnd w:id='5'/>" +
+            "<w:r><w:commentReference w:id='5'/></w:r><w:r><w:commentReference w:id='6'/></w:r></w:p>";
+        var comments = CommentXml(5, "Omar Quist", "OQ") +
+            "<w:comment w:id='6' w:author='Zoe' w:date='2025-03-04T10:00:00Z'><w:p><w:r><w:annotationRef/></w:r></w:p></w:comment>";
+
+        var list = Render(body, comments, texts: Spanish, mode: CommentRenderMode.EndnoteStyle);
+        Assert.Equal("Comentarios", list.Descendants(Html + "h2").Single().Value);
+        Assert.All(list.Descendants(Html + "span").Where(e => HasClass(e, "comment-date")), date => Assert.Equal("4/3/2025", date.Value));
+        Assert.Contains(list.Descendants(Html + "p"), p => p.Value == "(comentario vacío)");
+
+        // Without a table, Word's English.
+        var english = Render(body, comments, mode: CommentRenderMode.EndnoteStyle);
+        Assert.Equal("Comments", english.Descendants(Html + "h2").Single().Value);
+        Assert.All(english.Descendants(Html + "span").Where(e => HasClass(e, "comment-date")), date => Assert.Equal("Mar 4, 2025", date.Value));
+    }
+
     private static string BalloonText(string wording) => wording.Length == 0 ? "Formatted" : $"Formatted: {wording}";
 
     private static string? Data(XElement element, string name) => (string?)element.Attribute("data-" + name);
@@ -238,7 +301,8 @@ public class MarkupBalloonTests
 
     /// <summary>Converts a one-section document built from <paramref name="body"/> and the parts above.</summary>
     private static XElement Render(string body, string? comments = null, bool balloonStyle = false, bool paginated = false,
-        RevisionPresentation presentation = RevisionPresentation.Word, Dictionary<string, string>? colors = null)
+        RevisionPresentation presentation = RevisionPresentation.Word, Dictionary<string, string>? colors = null,
+        Dictionary<string, string>? texts = null, CommentRenderMode mode = CommentRenderMode.Margin)
     {
         const string ns = "xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'";
         var bytes = new MemoryStream();
@@ -267,8 +331,9 @@ public class MarkupBalloonTests
             RevisionPresentation = presentation,
             AuthorColors = colors,
             RenderComments = comments != null,
-            CommentRenderMode = CommentRenderMode.Margin,
+            CommentRenderMode = mode,
             RenderPagination = paginated ? PaginationMode.Paginated : PaginationMode.None,
+            MarkupTexts = texts,
         };
         return XElement.Parse(WmlToHtmlConverter.ConvertToHtml(new WmlDocument("balloons.docx", bytes.ToArray()), settings).ToString());
     }

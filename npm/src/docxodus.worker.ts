@@ -405,7 +405,8 @@ function handleConvert(
         hiddenRevisionKinds(options),
         options?.stampPageNumberFields ?? false,
         options?.renderHeaderFooterRegistry ?? false,
-        options?.normalizeBulletMarkers ?? false
+        options?.normalizeBulletMarkers ?? false,
+        options?.markupTexts ? JSON.stringify(options.markupTexts) : null
       );
     } else if (
       options?.paginationMode !== undefined &&

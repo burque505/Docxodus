@@ -322,6 +322,14 @@ export interface ConversionOptions {
    */
   documentLanguage?: string;
   /**
+   * Word's All Markup words in another language (`RevisionPresentation.Word`): a formatting
+   * balloon's wording ("Font: Bold", 'Indent: Left: 0.5"') and the comment list's heading, badge and
+   * dates. Keyed by Word's English with {0}-style placeholders (`MARKUP_TEXTS` lists them); a text
+   * without an entry stays English. Three keys are settings: `unit` ("cm" for centimetres), `decimal`
+   * (the decimal separator) and `MMM d, yyyy` (the comment list's .NET date pattern).
+   */
+  markupTexts?: Readonly<Record<string, string>>;
+  /**
    * Stamp block-level elements (p, h1-h6, li, table) with a `data-anchor`
    * attribute carrying the block's stable Unid. Required for the editor to
    * address blocks in the DOM and drive incremental per-block re-render via
@@ -1595,7 +1603,8 @@ export interface DocxodusWasmExports {
       hiddenRevisionKinds?: number,
       stampPageNumberFields?: boolean,
       renderHeaderFooterRegistry?: boolean,
-      normalizeBulletMarkers?: boolean
+      normalizeBulletMarkers?: boolean,
+      markupTexts?: string | null
     ) => string;
     GetAnnotations: (bytes: Uint8Array) => string;
     AddAnnotation: (bytes: Uint8Array, requestJson: string) => string;

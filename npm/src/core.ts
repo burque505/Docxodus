@@ -946,7 +946,8 @@ export async function convertDocxToHtml(
       hiddenRevisionKinds(options),
       options?.stampPageNumberFields ?? false,
       options?.renderHeaderFooterRegistry ?? false,
-      options?.normalizeBulletMarkers ?? false
+      options?.normalizeBulletMarkers ?? false,
+      options?.markupTexts ? JSON.stringify(options.markupTexts) : null
     );
   }
   // Use pagination-aware method when pagination is requested

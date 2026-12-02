@@ -270,6 +270,7 @@ function validateRequest(value: unknown): HostRequest {
       "commentColumnPlacement",
       "balloonOverflow",
       "markupMode",
+      "markupTexts",
       "title",
       "additionalCss",
       "unsupportedContent",

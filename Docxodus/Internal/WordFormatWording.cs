@@ -10,7 +10,8 @@ namespace Docxodus.Internal;
 /// <summary>
 /// What Word prints in an All Markup balloon for a tracked formatting change (issue #1300): the text
 /// after "Formatted:", naming each property that differs between the two sides by its new value,
-/// for example <c>Font: Bold</c> or <c>Indent: Left: 0.5"</c>.
+/// for example <c>Font: Bold</c> or <c>Indent: Left: 0.5"</c> (or another language's, through
+/// <see cref="MarkupTexts"/>).
 ///
 /// <see cref="Stamp"/> runs before formatting assembly, while each change still holds direct
 /// properties. Both sides go through the assembler's own read-only resolvers, so whatever styles
@@ -29,8 +30,9 @@ internal static class WordFormatWording
     /// <paramref name="authorColor"/>). A run's change also gets <c>format-key</c>: changes that
     /// recorded the same properties share it, which is how runs of one revision are recognised.
     /// </summary>
-    internal static void Stamp(WordprocessingDocument wDoc, Func<string?, string?> authorColor)
+    internal static void Stamp(WordprocessingDocument wDoc, Func<string?, string?> authorColor, MarkupTexts? texts = null)
     {
+        texts ??= MarkupTexts.English;
         var recordedSets = new Dictionary<string, int>(StringComparer.Ordinal);
         // Runs repeat the same change many times over; resolving styles is the costly part.
         var runWordings = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -45,7 +47,7 @@ internal static class WordFormatWording
                     continue;
                 string wording;
                 if (change.Name == W.pPrChange)
-                    wording = DescribeParagraph(wDoc, paragraph, change);
+                    wording = DescribeParagraph(wDoc, paragraph, change, texts);
                 else
                 {
                     // The wording depends only on the paragraph's properties and the run's two sides.
@@ -55,7 +57,7 @@ internal static class WordFormatWording
                         Text(properties.Elements().Where(e => e.Name != W.rPrChange)), Text(change.Element(W.rPr)?.Elements()));
                     if (!runWordings.TryGetValue(signature, out var known))
                         runWordings[signature] = known = DescribeRun(EffectiveRun(wDoc, paragraph, properties),
-                            EffectiveRun(wDoc, paragraph, change.Element(W.rPr)));
+                            EffectiveRun(wDoc, paragraph, change.Element(W.rPr)), texts);
                     wording = known;
                     if (properties.Parent?.Name == W.r)
                     {
@@ -75,9 +77,9 @@ internal static class WordFormatWording
     /// The text of a change's balloon, "Formatted:" and its wording (or a bare "Formatted"), which the
     /// Word presentation also uses as the change's tooltip. Null when <see cref="Stamp"/> did not run.
     /// </summary>
-    internal static string? BalloonText(XElement change) =>
+    internal static string? BalloonText(XElement change, MarkupTexts? texts = null) =>
         change.Attribute(BalloonData + "format-description")?.Value is { } wording
-            ? wording.Length == 0 ? "Formatted" : $"Formatted: {wording}"
+            ? wording.Length == 0 ? (texts ?? MarkupTexts.English).T("Formatted") : (texts ?? MarkupTexts.English).T("Formatted: {0}", wording)
             : null;
 
     /// <summary>
@@ -109,32 +111,33 @@ internal static class WordFormatWording
         (W.b, "Bold"), (W.i, "Italic"), (W.caps, "All caps"), (W.smallCaps, "Small caps"), (W.vanish, "Hidden"),
     };
 
-    internal static string DescribeRun(XElement now, XElement was)
+    internal static string DescribeRun(XElement now, XElement was, MarkupTexts? texts = null)
     {
+        var t = texts ?? MarkupTexts.English;
         var fontPhrases = new List<string>();
-        Changed(fontPhrases, now, was, p => Get(p, W.rFonts, W.ascii), v => $"(Default) {v}");
-        Changed(fontPhrases, now, was, p => Get(p, W.rFonts, W.eastAsia), v => $"(Asian) {v}");
-        Changed(fontPhrases, now, was, p => Get(p, W.sz), v => Points(Number(v) / 2));
+        Changed(fontPhrases, now, was, p => Get(p, W.rFonts, W.ascii), v => t.T("(Default) {0}", v));
+        Changed(fontPhrases, now, was, p => Get(p, W.rFonts, W.eastAsia), v => t.T("(Asian) {0}", v));
+        Changed(fontPhrases, now, was, p => Get(p, W.sz), v => t.Points(Number(v) / 2));
         foreach (var (property, name) in FontToggles)
-            Toggled(fontPhrases, now, was, property, name, "Not " + name);
+            Toggled(fontPhrases, now, was, property, t.T(name), t.T("Not {0}", t.T(name)));
         Changed(fontPhrases, now, was, p => Get(p, W.vertAlign) ?? "baseline", v => v switch
         {
-            "superscript" => "Superscript",
-            "subscript" => "Subscript",
-            _ => "Not Superscript/ Subscript",
+            "superscript" => t.T("Superscript"),
+            "subscript" => t.T("Subscript"),
+            _ => t.T("Not Superscript/ Subscript"),
         });
 
-        var phrases = fontPhrases.Count == 0 ? new List<string>() : new List<string> { "Font: " + string.Join(", ", fontPhrases) };
-        Changed(phrases, now, was, ColorName, v => $"Font color: {v}");
+        var phrases = fontPhrases.Count == 0 ? new List<string>() : new List<string> { t.T("Font: {0}", string.Join(", ", fontPhrases)) };
+        Changed(phrases, now, was, p => ColorName(p, t), v => t.T("Font color: {0}", v));
         Changed(phrases, now, was, p => Get(p, W.u) ?? "none",
-            v => v == "none" ? "No underline" : v == "double" ? "Double underline" : "Underline");
-        Toggled(phrases, now, was, W.strike, "Strikethrough", "Not Strikethrough");
-        Toggled(phrases, now, was, W.dstrike, "Double strikethrough", "Not Double strikethrough");
-        Changed(phrases, now, was, p => Get(p, W.highlight) is null or "none" ? "Not Highlight" : "Highlight", v => v);
+            v => t.T(v == "none" ? "No underline" : v == "double" ? "Double underline" : "Underline"));
+        Toggled(phrases, now, was, W.strike, t.T("Strikethrough"), t.T("Not {0}", t.T("Strikethrough")));
+        Toggled(phrases, now, was, W.dstrike, t.T("Double strikethrough"), t.T("Not {0}", t.T("Double strikethrough")));
+        Changed(phrases, now, was, p => Get(p, W.highlight) is null or "none" ? t.T("Not {0}", t.T("Highlight")) : t.T("Highlight"), v => v);
         return string.Join(", ", phrases);
     }
 
-    private static string DescribeParagraph(WordprocessingDocument wDoc, XElement paragraph, XElement change)
+    private static string DescribeParagraph(WordprocessingDocument wDoc, XElement paragraph, XElement change, MarkupTexts t)
     {
         var now = EffectiveParagraph(wDoc, paragraph.Element(W.pPr));
         var was = EffectiveParagraph(wDoc, change.Element(W.pPr));
@@ -150,32 +153,32 @@ internal static class WordFormatWording
 
         var phrases = new List<string>(4);
         Changed(phrases, now, was, StyleName, v => v);
-        Changed(phrases, now, was, p => Alignments.GetValueOrDefault(Get(p, W.jc) ?? "left", "Left"), v => v);
+        Changed(phrases, now, was, p => t.T(Alignments.GetValueOrDefault(Get(p, W.jc) ?? "left", "Left")), v => v);
 
         var nowList = ListLevel(now);
         var wasList = ListLevel(was);
         // New numbering, or a new level, brings its own indentation; Word names only the numbering.
         var indentComesWithList = nowList != null && nowList != wasList && paragraph.Element(W.pPr)?.Element(W.ind) == null;
         if (!indentComesWithList)
-            Changed(phrases, now, was, Indent, v => $"Indent: {v}");
+            Changed(phrases, now, was, p => Indent(p, t), v => t.T("Indent: {0}", v));
 
         var spacing = new List<string>();
-        Changed(spacing, now, was, p => Get(p, W.spacing, W.before) ?? "0", v => $"Before: {Points(Number(v) / 20)}");
-        Changed(spacing, now, was, p => Get(p, W.spacing, W.after) ?? "0", v => $"After: {Points(Number(v) / 20)}");
+        Changed(spacing, now, was, p => Get(p, W.spacing, W.before) ?? "0", v => t.T("Before: {0}", t.Points(Number(v) / 20)));
+        Changed(spacing, now, was, p => Get(p, W.spacing, W.after) ?? "0", v => t.T("After: {0}", t.Points(Number(v) / 20)));
         if (spacing.Count > 0)
-            phrases.Add($"Space {string.Join(", ", spacing)}");
-        Changed(phrases, now, was, LineSpacing, v => $"Line spacing: {v}");
+            phrases.Add(t.T("Space {0}", string.Join(", ", spacing)));
+        Changed(phrases, now, was, p => LineSpacing(p, t), v => t.T("Line spacing: {0}", v));
 
         if (nowList == null && wasList != null)
-            phrases.Add("No bullets or numbering");
+            phrases.Add(t.T("No bullets or numbering"));
         else if (nowList is { } list && list.NumId != wasList?.NumId)
-            phrases.Add(DescribeList(wDoc, paragraph, list));
+            phrases.Add(DescribeList(wDoc, paragraph, list, t));
 
-        Toggled(phrases, now, was, W.contextualSpacing, "Don't add space between paragraphs of the same style",
-            "Add space between paragraphs of the same style");
-        Toggled(phrases, now, was, W.keepNext, "Keep with next", "Don't keep with next");
-        Toggled(phrases, now, was, W.keepLines, "Keep lines together", "Don't keep lines together");
-        Toggled(phrases, now, was, W.pageBreakBefore, "Page break before", "No page break before");
+        Toggled(phrases, now, was, W.contextualSpacing, t.T("Don't add space between paragraphs of the same style"),
+            t.T("Add space between paragraphs of the same style"));
+        Toggled(phrases, now, was, W.keepNext, t.T("Keep with next"), t.T("Don't keep with next"));
+        Toggled(phrases, now, was, W.keepLines, t.T("Keep lines together"), t.T("Don't keep lines together"));
+        Toggled(phrases, now, was, W.pageBreakBefore, t.T("Page break before"), t.T("No page break before"));
         return string.Join(", ", phrases);
     }
 
@@ -186,26 +189,31 @@ internal static class WordFormatWording
     };
 
     /// <summary>Word gives the whole new indent; its Left is where a hanging first line starts.</summary>
-    private static string Indent(XElement pPr)
+    private static string Indent(XElement pPr, MarkupTexts t)
     {
         double Twips(params XName[] names) => Number(names.Select(n => Get(pPr, W.ind, n)).FirstOrDefault(v => v != null));
         var (left, hanging, firstLine, right) = (Twips(W.left, W.start), Twips(W.hanging), Twips(W.firstLine), Twips(W.right, W.end));
-        var text = $"Left: {Inches(left - hanging)}";
-        text += hanging != 0 ? $", Hanging: {Inches(hanging)}" : firstLine != 0 ? $", First line: {Inches(firstLine)}" : "";
-        return right != 0 ? $"{text}, Right: {Inches(right)}" : text;
+        var parts = new List<string> { t.T("Left: {0}", t.Length(left - hanging)) };
+        if (hanging != 0)
+            parts.Add(t.T("Hanging: {0}", t.Length(hanging)));
+        else if (firstLine != 0)
+            parts.Add(t.T("First line: {0}", t.Length(firstLine)));
+        if (right != 0)
+            parts.Add(t.T("Right: {0}", t.Length(right)));
+        return string.Join(", ", parts);
     }
 
-    private static string LineSpacing(XElement pPr)
+    private static string LineSpacing(XElement pPr, MarkupTexts t)
     {
         var line = Number(Get(pPr, W.spacing, W.line) ?? "240");
         return Get(pPr, W.spacing, W.lineRule) switch
         {
-            "atLeast" => $"At least {Points(line / 20)}",
-            "exact" => $"Exactly {Points(line / 20)}",
-            _ when line == 240 => "single",
-            _ when line == 360 => "1.5 lines",
-            _ when line == 480 => "Double",
-            _ => $"Multiple {Rounded(line / 240, "0.##")} li",
+            "atLeast" => t.T("At least {0}", t.Points(line / 20)),
+            "exact" => t.T("Exactly {0}", t.Points(line / 20)),
+            _ when line == 240 => t.T("single"),
+            _ when line == 360 => t.T("1.5 lines"),
+            _ when line == 480 => t.T("Double"),
+            _ => t.T("Multiple {0} li", t.Number(line / 240, "0.##")),
         };
     }
 
@@ -222,9 +230,9 @@ internal static class WordFormatWording
     };
 
     /// <summary>A list level as Word describes it, found through the list-item resolver on a probe paragraph.</summary>
-    private static string DescribeList(WordprocessingDocument wDoc, XElement paragraph, (string NumId, int Level) list)
+    private static string DescribeList(WordprocessingDocument wDoc, XElement paragraph, (string NumId, int Level) list, MarkupTexts t)
     {
-        var level = $"Level: {list.Level + 1}";
+        var level = t.T("Level: {0}", (list.Level + 1).ToString(CultureInfo.InvariantCulture));
         var numbering = wDoc.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument();
         var styles = wDoc.MainDocumentPart?.StyleDefinitionsPart?.GetXDocument();
         var probe = new XElement(W.p, new XElement(W.pPr, paragraph.Element(W.pPr)?.Element(W.pStyle),
@@ -234,18 +242,18 @@ internal static class WordFormatWording
             ListItemRetriever.InitListItemInfo(numbering, styles, probe);
         var lvl = probe.Annotation<ListItemRetriever.ListItemInfo>() is { IsListItem: true } info ? info.Lvl(list.Level) : null;
         if (lvl == null)
-            return $"Numbered + {level}";
+            return t.T("Numbered + {0}", level);
 
         var ind = lvl.Element(W.pPr)?.Element(W.ind);
         double Twips(XName name) => Number((string?)ind?.Attribute(name));
         var indentAt = ind?.Attribute(W.left) != null ? Twips(W.left) : Twips(W.start);
-        var placement = $"Aligned at: {Inches(indentAt - Twips(W.hanging) + Twips(W.firstLine))} + Indent at: {Inches(indentAt)}";
+        var placement = t.T("Aligned at: {0} + Indent at: {1}", t.Length(indentAt - Twips(W.hanging) + Twips(W.firstLine)), t.Length(indentAt));
         var format = Get(lvl, W.numFmt) ?? "decimal";
         return format == "bullet"
-            ? $"Bulleted + {level} + {placement}"
-            : $"Numbered + {level} + Numbering Style: {NumberingStyles.GetValueOrDefault(format, format)}" +
-              $" + Start at: {Get(lvl, W.start) ?? "1"} + Alignment: {Alignments.GetValueOrDefault(Get(lvl, W.lvlJc) ?? "left", "Left")}" +
-              $" + {placement}";
+            ? t.T("Bulleted + {0} + {1}", level, placement)
+            : t.T("Numbered + {0} + Numbering Style: {1} + Start at: {2} + Alignment: {3} + {4}", level,
+                t.T(NumberingStyles.GetValueOrDefault(format, format)), Get(lvl, W.start) ?? "1",
+                t.T(Alignments.GetValueOrDefault(Get(lvl, W.lvlJc) ?? "left", "Left")), placement);
     }
 
     private static readonly Dictionary<string, string> ThemeColors = new(StringComparer.Ordinal)
@@ -263,27 +271,29 @@ internal static class WordFormatWording
         ["00B0F0"] = "Light Blue", ["0070C0"] = "Blue", ["002060"] = "Dark Blue", ["7030A0"] = "Purple",
     };
 
-    private static string ColorName(XElement rPr)
+    private static string ColorName(XElement rPr, MarkupTexts t)
     {
         if (Get(rPr, W.color, W.themeColor) is { } theme)
         {
-            var themeName = ThemeColors.TryGetValue(theme, out var known) ? known
-                : theme.StartsWith("accent", StringComparison.Ordinal) ? $"Accent {theme.Substring(6)}" : theme;
+            var themeName = ThemeColors.TryGetValue(theme, out var known) ? t.T(known)
+                : theme.StartsWith("accent", StringComparison.Ordinal) ? t.T("Accent {0}", theme.Substring(6)) : theme;
             // A shade or tint keeps that fraction of the colour (hex 00-FF): Word names the rest.
             int Percent(string hex) => int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var kept)
                 ? (int)Math.Round(100 - kept / 2.55)
                 : 0;
+            string Kept(string hex) => Percent(hex).ToString(CultureInfo.InvariantCulture);
             if (Get(rPr, W.color, W.themeShade) is { Length: 2 } shade && Percent(shade) > 0)
-                return $"{themeName}, Darker {Percent(shade)}%";
+                return t.T("{0}, Darker {1}%", themeName, Kept(shade));
             if (Get(rPr, W.color, W.themeTint) is { Length: 2 } tint && Percent(tint) > 0)
-                return $"{themeName}, Lighter {Percent(tint)}%";
+                return t.T("{0}, Lighter {1}%", themeName, Kept(tint));
             return themeName;
         }
         var value = Get(rPr, W.color) ?? "auto";
         if (StandardColors.TryGetValue(value, out var name))
-            return name;
+            return t.T(name);
+        string Channel(int c) => c.ToString(CultureInfo.InvariantCulture);
         return value.Length == 6 && int.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb)
-            ? $"Custom Color(RGB({(rgb >> 16) & 255},{(rgb >> 8) & 255},{rgb & 255}))"
+            ? t.T("Custom Color(RGB({0},{1},{2}))", Channel((rgb >> 16) & 255), Channel((rgb >> 8) & 255), Channel(rgb & 255))
             : value;
     }
 
@@ -340,11 +350,4 @@ internal static class WordFormatWording
 
     private static double Number(string? value) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : 0;
-
-    /// <summary>Formats a value; adding 0.0 turns a negative zero into a plain "0".</summary>
-    private static string Rounded(double value, string format) => (value + 0.0).ToString(format, CultureInfo.InvariantCulture);
-
-    private static string Inches(double twips) => Rounded(Math.Round(twips / 1440, 2), "0.##") + "\"";
-
-    private static string Points(double points) => Rounded(points, "0.#") + " pt";
 }

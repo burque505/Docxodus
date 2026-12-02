@@ -388,6 +388,7 @@ public partial class DocumentConverter
     /// <param name="normalizeBulletMarkers">Use CSS for familiar semantic bullet shapes, allowing formatting changes</param>
     /// <param name="stampPageNumberFields">Mark PAGE / NUMPAGES fields in flow output, preserving cached results</param>
     /// <param name="renderHeaderFooterRegistry">Put active flow header/footer variants in a hidden registry</param>
+    /// <param name="markupTexts">Word's All Markup words in another language: a JSON object keyed by the English (null = English)</param>
     /// <returns>HTML string or JSON error object</returns>
     [JSExport]
     public static string ConvertDocxToHtmlComplete(
@@ -417,7 +418,8 @@ public partial class DocumentConverter
         int hiddenRevisionKinds = 0,
         bool stampPageNumberFields = false,
         bool renderHeaderFooterRegistry = false,
-        bool normalizeBulletMarkers = false)
+        bool normalizeBulletMarkers = false,
+        string? markupTexts = null)
     {
         if (docxBytes == null || docxBytes.Length == 0)
         {
@@ -456,6 +458,8 @@ public partial class DocumentConverter
                 RenderMoveOperations = renderMoveOperations,
                 RenderUnsupportedContentPlaceholders = renderUnsupportedContentPlaceholders,
                 DocumentLanguage = documentLanguage,
+                // Word's All Markup words in another language (a JSON object; null: English).
+                MarkupTextsJson = markupTexts,
             };
             return Docxodus.Internal.HtmlConversionOps.ConvertToHtml(docxBytes, options);
         }

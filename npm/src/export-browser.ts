@@ -227,6 +227,13 @@ export interface PaginatedHtmlOptions {
    * comments only, so a document whose only markup is formatting changes prints at full size.
    */
   markupMode?: MarkupMode;
+  /**
+   * Word's All Markup words in another language — the balloons' labels, a formatting change's
+   * wording, the comment list's and the appendix's headings and dates —
+   * keyed by Word's English with {0}-style placeholders (`MARKUP_TEXTS` lists the keys). A text
+   * without an entry stays English. Recorded in the report and the layout digest.
+   */
+  markupTexts?: Readonly<Record<string, string>>;
   title?: string;
   /** CSS appended to the converter stylesheet before pagination. */
   additionalCss?: string;
@@ -301,6 +308,8 @@ export interface RenderReportBase {
     balloonOverflow?: "appendix";
     /** Present only when the balloon layout used Word's "Show All Revisions Inline" setting. */
     markupMode?: "inline";
+    /** Present only when the markup was printed in another language: the table used, keys sorted. */
+    markupTexts?: Readonly<Record<string, string>>;
     title: string;
     /** Present only when a nonempty additional stylesheet was applied. */
     additionalCss?: string;
@@ -577,6 +586,8 @@ interface NormalizedOptions {
   commentColumnPlacement: CommentColumnPlacement;
   balloonOverflow: BalloonOverflow;
   markupMode: MarkupMode;
+  /** Empty: English. */
+  markupTexts: Readonly<Record<string, string>>;
   title: string;
   additionalCss: string;
   unsupportedContent: UnsupportedContentPolicy;
@@ -772,6 +783,8 @@ function normalizeOptions(options: PaginatedHtmlOptions): NormalizedOptions {
     fail("invalid_argument", "input_validation", "markupMode inline needs the balloon layout.",
       "Set commentColumnPlacement to balloons, or omit markupMode.");
   }
+  // (any profile: the final one prints comment balloons and their appendix too)
+  const markupTexts = normalizeMarkupTexts(options.markupTexts);
   const unsupportedContent = options.unsupportedContent ?? "warn";
   if (!ALLOWED_UNSUPPORTED_POLICIES.has(unsupportedContent)) {
     fail("invalid_argument", "input_validation", "unsupportedContent is invalid.",
@@ -872,6 +885,7 @@ function normalizeOptions(options: PaginatedHtmlOptions): NormalizedOptions {
     commentColumnPlacement,
     balloonOverflow,
     markupMode,
+    markupTexts,
     title,
     additionalCss,
     unsupportedContent,
@@ -1875,6 +1889,31 @@ async function preflightManifest(
   // so there is no revision or comment warning left to raise here.
 }
 
+/**
+ * `markupTexts` checked and copied: a plain object of strings, its keys sorted so equal tables digest
+ * alike. Bounded like the other caller-supplied text.
+ */
+function normalizeMarkupTexts(texts: unknown): Readonly<Record<string, string>> {
+  if (texts === undefined) return Object.freeze({});
+  if (texts === null || typeof texts !== "object" || Array.isArray(texts)) {
+    fail("invalid_argument", "input_validation", "markupTexts must be an object of strings.",
+      "Pass an object keyed by Word's English, or omit markupTexts.");
+  }
+  const entries = Object.entries(texts as Record<string, unknown>);
+  if (entries.length > 1000) {
+    fail("invalid_argument", "input_validation", "markupTexts has too many entries.", "Pass at most 1000 entries.");
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (typeof value !== "string" || key.length > 1000 || value.length > 1000) {
+      fail("invalid_argument", "input_validation", "markupTexts must map strings of at most 1000 characters to strings.",
+        "Remove the entry, or make its key and text shorter strings.");
+    }
+    result[key] = value;
+  }
+  return Object.freeze(result);
+}
+
 function conversionOptions(options: NormalizedOptions) {
   const commentRenderMode = {
     hidden: CommentRenderMode.Disabled,
@@ -1888,6 +1927,7 @@ function conversionOptions(options: NormalizedOptions) {
     fabricateClasses: true,
     additionalCss: options.additionalCss,
     commentRenderMode,
+    ...(Object.keys(options.markupTexts).length > 0 ? { markupTexts: options.markupTexts } : {}),
     commentCssClassPrefix: "comment-",
     paginationMode: PaginationMode.Paginated,
     paginationScale: 1,
@@ -3207,7 +3247,7 @@ function automaticResourceCount(document: Document): { count: number; bytes: num
 }
 
 type PresentationFields = Pick<RenderReportBase["options"],
-  "markupPresentation" | "markupVisibility" | "commentColumnPlacement" | "balloonOverflow" | "markupMode" | "additionalCss">;
+  "markupPresentation" | "markupVisibility" | "commentColumnPlacement" | "balloonOverflow" | "markupMode" | "markupTexts" | "additionalCss">;
 
 /** Record non-default presentation settings in both the report and layout digest. */
 function presentationFields(options: NormalizedOptions): PresentationFields {
@@ -3217,6 +3257,7 @@ function presentationFields(options: NormalizedOptions): PresentationFields {
     ...(options.commentColumnPlacement === "balloons" ? { commentColumnPlacement: "balloons" as const } : {}),
     ...(options.balloonOverflow === "appendix" ? { balloonOverflow: "appendix" as const } : {}),
     ...(options.markupMode === "inline" ? { markupMode: "inline" as const } : {}),
+    ...(Object.keys(options.markupTexts).length > 0 ? { markupTexts: options.markupTexts } : {}),
     ...(options.additionalCss ? { additionalCss: options.additionalCss } : {}),
   };
 }
@@ -3928,7 +3969,8 @@ export async function convertDocxToPaginatedHtml(
           deferFragmentIdentities: true,
           ...(options.commentColumnPlacement === "balloons"
             ? { commentColumnPlacement: "balloons" as const, balloonOverflow: options.balloonOverflow,
-              markupMode: options.markupMode, deferMarkupBalloons: true }
+              markupMode: options.markupMode, deferMarkupBalloons: true,
+              ...(Object.keys(options.markupTexts).length > 0 ? { markupTexts: options.markupTexts } : {}) }
             : {}),
           bodyBudgetReductionsPt,
           checkCancellation: () => {

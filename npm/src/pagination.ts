@@ -31,6 +31,7 @@ import {
   type MarkupMode,
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
+import type { MarkupTexts } from "./markup-texts.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
@@ -370,6 +371,8 @@ export interface PaginationOptions {
    * as Word's Print to PDF does; those pages join the result and the PageMap.
    */
   balloonOverflow?: "truncate" | "appendix";
+  /** Under "balloons", their labels and the appendix's headings in another language (see `MarkupTexts`). */
+  markupTexts?: MarkupTexts;
   /**
    * Under "balloons", Word's balloon setting that decides what they hold. "mixed" (the default) is
    * Word's own default, "Show Only Comments and Formatting in Balloons". "inline" is "Show All
@@ -982,6 +985,7 @@ export class PaginationEngine {
   private commentOverflow: "scroll" | "appendix";
   private deferMarkupBalloons: boolean;
   private balloonOverflow: "truncate" | "appendix";
+  private markupTexts?: MarkupTexts;
   private markupMode: MarkupMode;
   private markupBalloons?: { comments: MarkupBalloonComment[]; commentPrefix: string; result?: MarkupBalloonLayout };
   private commentColumnWidthPt: number;
@@ -1094,6 +1098,7 @@ export class PaginationEngine {
     }
     this.deferMarkupBalloons = options.deferMarkupBalloons ?? false;
     this.balloonOverflow = options.balloonOverflow ?? "truncate";
+    this.markupTexts = options.markupTexts;
     if (this.balloonOverflow !== "truncate" && this.balloonOverflow !== "appendix") {
       throw new RangeError("balloonOverflow must be one of truncate, appendix");
     }
@@ -1717,10 +1722,11 @@ export class PaginationEngine {
       font,
       numberCutBoxes: appendix,
       markupMode: this.markupMode,
+      texts: this.markupTexts,
     });
     const appendedPages: PageInfo[] = [];
     if (appendix && layout.cutComments.length > 0) {
-      const pages = new BalloonAppendix(this.document, layout.cutComments, this.cssPrefix, font);
+      const pages = new BalloonAppendix(this.document, layout.cutComments, this.cssPrefix, font, this.markupTexts);
       while (!pages.finished) {
         this.checkpoint();
         pages.fill(this.appendBlankPage(appendedPages));

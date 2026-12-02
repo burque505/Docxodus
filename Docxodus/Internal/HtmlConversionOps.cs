@@ -55,6 +55,12 @@ internal sealed record HtmlConversionOptions
     public string? DocumentLanguage { get; init; }
 
     /// <summary>
+    /// <see cref="WmlToHtmlConverterSettings.MarkupTexts"/> as a JSON object of strings (null or
+    /// empty: English).
+    /// </summary>
+    public string? MarkupTextsJson { get; init; }
+
+    /// <summary>
     /// When true, assign deterministic content-addressable Unids and stamp
     /// block-level HTML elements with <c>data-anchor</c> so the editor can address
     /// blocks in the DOM. Anchors match the markdown projector / DocxSession.
@@ -196,6 +202,7 @@ internal static class HtmlConversionOps
             UnsupportedContentCssClassPrefix = "unsupported-",
             IncludeUnsupportedContentMetadata = true,
             DocumentLanguage = options.DocumentLanguage,
+            MarkupTexts = ParseMarkupTexts(options.MarkupTextsJson),
             StampAnchors = options.StampAnchors,
             StampCanonicalSourceAnchors = options.StampAnchors || renderPagination,
             SemanticLists = options.SemanticLists,
@@ -1478,5 +1485,26 @@ internal static class HtmlConversionOps
 
             return imageInfo.CreateHtmlImage(dataUri);
         };
+    }
+
+    /// <summary>
+    /// The markup texts from their JSON object (<see cref="HtmlConversionOptions.MarkupTextsJson"/>);
+    /// null when there is none. Entries that are not strings are skipped; JSON that is not an object
+    /// is an error, so a caller's mistake is not printed silently in English.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? ParseMarkupTexts(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return null;
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+            throw new ArgumentException("markupTexts must be a JSON object of strings.");
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in doc.RootElement.EnumerateObject())
+        {
+            if (entry.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                texts[entry.Name] = entry.Value.GetString()!;
+        }
+        return texts.Count == 0 ? null : texts;
     }
 }

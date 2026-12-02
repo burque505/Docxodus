@@ -9,6 +9,7 @@
  * is shrunk, so PageMap pages, print sizing and the export's audits all still see the paper, and
  * PageMap fragments land where the shrunken text prints.
  */
+import { markupText, type MarkupTexts } from "./markup-texts.js";
 import type { PageDimensions } from "./page-geometry.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 
@@ -239,6 +240,8 @@ export function layoutMarkupBalloons(options: {
   numberCutBoxes?: boolean;
   /** Word's balloon setting; default "mixed". */
   markupMode?: MarkupMode;
+  /** The labels in another language (`markupTexts`); English without. */
+  texts?: MarkupTexts;
 }): MarkupBalloonResult {
   const { document, pages, comments, commentPrefix, cssPrefix } = options;
   const formattingInBalloons = (options.markupMode ?? "mixed") === "mixed";
@@ -320,7 +323,8 @@ export function layoutMarkupBalloons(options: {
           const color = colorOf(comment);
           const reply = comment.parentId !== undefined ? `R${comments.indexOf(byId.get(comment.parentId)!) + 1}` : "";
           entries.push({
-            label: `Commented [${comment.initials || initialsOf(comment.author)}${comments.indexOf(comment) + 1}${reply}]:`,
+            label: markupText(options.texts, "Commented [{0}]:",
+              `${comment.initials || initialsOf(comment.author)}${comments.indexOf(comment) + 1}${reply}`),
             text: comment.paragraphs, color, fill: paleFill(color), textFont: comment.fontFamily,
             textFontStack: comment.fontStack, order: order++,
             lineTop: last.top, from: { x: last.right, y: last.bottom }, height: 0, top: 0, commentId: comment.id, comment,
@@ -337,7 +341,7 @@ export function layoutMarkupBalloons(options: {
 
       const wording = element.dataset.formatDescription ?? "";
       const color = element.dataset.authorColor ?? WORD.palette[0];
-      const base = { label: wording ? "Formatted:" : "Formatted", text: wording ? [wording] : [], color, fill: "#FFFFFF" };
+      const base = { label: markupText(options.texts, wording ? "Formatted:" : "Formatted"), text: wording ? [wording] : [], color, fill: "#FFFFFF" };
       if (isBlock(element)) {
         const anchorId = element.dataset.sourceAnchorId;
         const line = sheet.box(lines(element, document).pop());
