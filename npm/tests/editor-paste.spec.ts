@@ -77,6 +77,17 @@ test.describe('Paste', () => {
     await expect.poll(() => text(page)).toBe('Hello world');
   });
 
+  // Chromium marks a copy that starts or ends at a line's edge with <br class="Apple-interchange-newline">, a note for
+  // its own paste: it is no break in the text, so the pasted text has none after it.
+  test('a browser copy\'s interchange newlines paste as nothing', async ({ page }) => {
+    await openHello(page);
+    await firePaste(page, {
+      'text/html': '<meta charset="utf-8"><br class="Apple-interchange-newline"><a href="https://example.test/">link </a><br class="Apple-interchange-newline">',
+      'text/plain': 'link ',
+    });
+    await expect.poll(() => text(page)).toBe('Hello link world');
+  });
+
   test('Word lists arrive as real lists, and Word markup is left out', async ({ page }) => {
     await openHello(page);
     await firePaste(page, { 'text/html': WORD_HTML, 'text/plain': 'Intro\n1. First item\no Sub bullet\n2. Second item' });

@@ -6,6 +6,11 @@ import { test, expect, Page } from '@playwright/test';
 // part), typing goes before or after the field, the arrow keys step over it, and a link built from a merged address
 // stays inert to a click, as every link in the editor is.
 
+// (dAHKxodus fork) The fork marks a merge field (IF, MERGEFIELD, =, ...) for its merge authoring: its kind is data-field and
+// its code data-field-code, and the editor keeps it whole as it does an atom. An IF here is that marker, not
+// data-field="atom"; a copied one pastes as the field again (paste-fields.ts), not as the text it shows.
+const ATOM = ':is([data-field="atom"], [data-field-code])';
+
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
 const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
@@ -116,7 +121,8 @@ for (const { kind, hidden, shown, xml } of fields) {
         };
       });
       expect(atom).toEqual({
-        count: 1, kind: 'atom', type: kind, cached: hidden + shown, editable: 'false',
+        // (dAHKxodus fork) an IF is the fork's merge-field marker
+        count: 1, kind: kind === 'IF' ? 'IF' : 'atom', type: kind === 'IF' ? undefined : kind, cached: hidden + shown, editable: 'false',
         inLink: kind === 'HYPERLINK' ? '#merged' : null, shown: `Lead ${shown} tail`, committed: `Lead ${hidden}${shown} tail`,
       });
     });
@@ -187,6 +193,14 @@ for (const { kind, hidden, shown, xml } of fields) {
           window.getSelection()!.collapseToEnd();
         });
         await page.keyboard.press('Control+V');
+        if (kind === 'IF') {
+          // (dAHKxodus fork) the IF pastes as the field again, the PAGE nested in its code with it, showing its code
+          // until fields are updated; the hidden code text of the copy (the nested PAGE's 1) never shows.
+          const { text, failures } = await saved(page);
+          expect(failures).toEqual([]);
+          expect(text).toBe(`Lead ${how === 'Control+C' ? `${hidden}${shown}` : ''} tail«IF PAGE > 1 "Later" "First"»`);
+          return;
+        }
         const kept = how === 'Control+C' ? `${hidden}${shown}` : '';
         expect(await saved(page)).toEqual({ text: `Lead ${kept} tail${shown}`, failures: [] });
         expect(await shownText(page)).toBe(`Lead ${how === 'Control+C' ? shown : ''} tail${shown}`);
@@ -214,7 +228,7 @@ for (const { kind, hidden, shown, xml } of fields) {
 test('clicking a link built from a merged address does not follow it', async ({ page }) => {
   await open(page, fields[1].xml);
   const before = page.url();
-  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"]').click();
+  await page.locator(`p[data-anchor][contenteditable="true"] ${ATOM}`).click();
   await page.waitForTimeout(200);
   expect(page.url()).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
@@ -226,7 +240,7 @@ test('clicking a link in an atom\'s result does not follow it', async ({ page })
   await open(page, field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
     field(code(' HYPERLINK "#inner" '), run('Inner'))));
   const before = page.url();
-  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a').click();
+  await page.locator(`p[data-anchor][contenteditable="true"] ${ATOM} a`).click();
   await page.waitForTimeout(200);
   expect(page.url()).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
@@ -362,8 +376,10 @@ test('a selection across blocks copies and cuts each field as the text it shows'
         .map((id) => s.getAnchorInfo(id).visibleText as string);
     } finally { s.close(); }
   });
-  const pasted = texts.find((t) => t.startsWith('Paste:'))!;
-  expect(pasted).toContain('First tail');
+  // (dAHKxodus fork) the paste keeps the cut's two paragraphs as two (the rich paste), and the IF pastes as the field
+  // again, showing its code until fields are updated.
+  const pasted = texts.slice(texts.findIndex((t) => t.startsWith('Paste:'))).join('\n');
+  expect(pasted).toMatch(/^Paste:(First|«IF [^»]*») tail/);
   expect(pasted).toContain('Next Visit');
   expect(pasted).not.toMatch(hidden);
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
@@ -553,7 +569,7 @@ for (const tracked of [false, true]) {
     await page.evaluate(() => {
       const block: HTMLElement = (window as any).block();
       block.focus();
-      const atoms = block.querySelectorAll('[data-field="atom"]');
+      const atoms = block.querySelectorAll(':is([data-field="atom"], [data-field-code])');
       const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       let literal = walker.nextNode();
       while (literal && (literal.parentElement!.closest('[data-field]') || !literal.textContent!.startsWith('bbb'))) literal = walker.nextNode();
@@ -787,7 +803,7 @@ async function editAtoms(page: Page, { replace = [], remove = [] }: Edit) {
   await page.evaluate(({ replace, remove }) => {
     const block: HTMLElement = (window as any).block();
     block.focus();
-    const atoms = Array.from(block.querySelectorAll<HTMLElement>('[data-field="atom"]'));
+    const atoms = Array.from(block.querySelectorAll<HTMLElement>(':is([data-field="atom"], [data-field-code])'));
     for (const i of replace) atoms[i].replaceWith(atoms[i].cloneNode(true));
     for (const i of remove) atoms[i].remove();
   }, { replace, remove });
@@ -982,7 +998,7 @@ test('clicking a link in an atom\'s result after Chromium re-created the atom do
   await open(page, mergedLink + innerLink);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
-    (window as any).atoms = Array.from(block.querySelectorAll('[data-field="atom"]'));
+    (window as any).atoms = Array.from(block.querySelectorAll(':is([data-field="atom"], [data-field-code])'));
   });
   await caret(page, 'before');
   await page.keyboard.press('ArrowRight');
@@ -990,11 +1006,11 @@ test('clicking a link in an atom\'s result after Chromium re-created the atom do
   // The shape under test: the atom with the link is now another element.
   expect(await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
-    const [, inner] = Array.from(block.querySelectorAll('[data-field="atom"]'));
+    const [, inner] = Array.from(block.querySelectorAll(':is([data-field="atom"], [data-field-code])'));
     return inner.isConnected && !(window as any).atoms.includes(inner);
   })).toBe(true);
   const before = await page.evaluate(() => location.href);
-  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a[href="#inner"]').click();
+  await page.locator(`p[data-anchor][contenteditable="true"] ${ATOM} a[href="#inner"]`).click();
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => location.href)).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
@@ -1004,7 +1020,7 @@ test('a click or a middle click on a link in an atom\'s result, in an atom repla
   await open(page, innerLink);
   await editAtoms(page, { replace: [0] });
   const cancelled = await page.evaluate(() => {
-    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    const link = (window as any).block().querySelector(':is([data-field="atom"], [data-field-code]) a[href="#inner"]') as HTMLElement;
     const fire = (type: string, button: number) =>
       !link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
     return { click: fire('click', 0), auxclick: fire('auxclick', 1) };
@@ -1025,7 +1041,7 @@ test('a click on a link outside any field is left alone by the field link guard'
 test('a page handler that stops a click at a link in an atom does not defeat the field link guard', async ({ page }) => {
   await open(page, innerLink);
   const cancelled = await page.evaluate(() => {
-    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    const link = (window as any).block().querySelector(':is([data-field="atom"], [data-field-code]) a[href="#inner"]') as HTMLElement;
     for (const type of ['click', 'auxclick']) link.addEventListener(type, (ev) => ev.stopPropagation());
     const fire = (type: string, button: number) =>
       !link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
@@ -1034,10 +1050,10 @@ test('a page handler that stops a click at a link in an atom does not defeat the
   expect(cancelled).toEqual({ click: true, auxclick: true });
   // And a real click on it goes nowhere.
   await page.evaluate(() => {
-    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    const link = (window as any).block().querySelector(':is([data-field="atom"], [data-field-code]) a[href="#inner"]') as HTMLElement;
     link.addEventListener('click', (ev) => ev.stopPropagation());
   });
-  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a[href="#inner"]').click();
+  await page.locator(`p[data-anchor][contenteditable="true"] ${ATOM} a[href="#inner"]`).click();
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => location.hash)).toBe('');
 });
@@ -1054,7 +1070,7 @@ for (const tracked of [false, true]) {
         await page.evaluate((how) => {
           const block: HTMLElement = (window as any).block();
           block.focus();
-          const atom = block.querySelector('[data-field="atom"]')!;
+          const atom = block.querySelector(':is([data-field="atom"], [data-field-code])')!;
           const at = Array.prototype.indexOf.call(block.childNodes, atom) as number;
           const selection = window.getSelection()!;
           if (how === 'Shift+ArrowRight') selection.collapse(block, at);

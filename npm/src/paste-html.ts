@@ -73,6 +73,10 @@ export function cleanPastedHtml(html: string, chromeSelector = ""): CleanedPaste
       if (!e.matches("[data-list-marker]")) e.remove();
     });
   }
+  // Chromium and Safari mark a copy that starts or ends at a line's edge with <br class="Apple-interchange-newline">:
+  // a note for the browser's own paste, which drops it, not a line break in the copied text. Kept, it became a w:br
+  // after the pasted text (a copied field atom, a link, pasted with a break after it).
+  body.querySelectorAll("br.Apple-interchange-newline").forEach((e) => e.remove());
   // The editor's hidden separators and placeholder breaks are chrome as well.
   body.querySelectorAll('[aria-hidden="true"], [data-placeholder-break]').forEach((e) => {
     if (!e.matches("[data-list-marker]") && !e.closest("[data-list-marker]")) e.remove();

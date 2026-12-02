@@ -1275,16 +1275,17 @@ class RibbonSurface implements RibbonEditor {
     candidateSurface.dataset.view = paginated ? "paginated" : "continuous";
     // (not a second "editor" control while both are in the document)
     candidateSurface.removeAttribute("data-dxr");
-    candidateSurface.removeAttribute("data-dxr-surface");
+    candidateSurface.removeAttribute("id");
     // Page view measures as it lays pages out, which needs a surface in the document: the
-    // candidate renders there, hidden, at the surface's width. Opening straight into page view
+    // candidate renders there, off screen, at the surface's width. Opening straight into page view
     // renders the document once, where opening continuous and switching rendered it twice.
+    // It keeps data-dxr-surface and sits just after the live surface (upstream #1868): the embed
+    // confines the document's CSS to "<mount> [data-dxr-surface]", and a candidate outside those
+    // rules was measured unstyled, so its page breaks moved (the NVCA charter came to 53 pages, not 52).
     if (paginated && this.surface.parentElement) {
-      Object.assign(candidateSurface.style, {
-        position: "absolute", left: "0", top: "0", width: `${this.surface.clientWidth || 800}px`,
-        visibility: "hidden", pointerEvents: "none",
-      });
-      this.surface.parentElement.appendChild(candidateSurface);
+      candidateSurface.style.cssText +=
+        `;position:fixed;top:0;left:-100000px;width:${getComputedStyle(this.surface).width};pointer-events:none`;
+      this.surface.after(candidateSurface);
     }
     // (upstream #1868) The live document's own stylesheets would apply to the candidate too (fabricated
     // class names repeat across documents), so they are switched off until it is laid out; with them off

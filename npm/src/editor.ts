@@ -4600,6 +4600,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return;
     }
+    this.dropStaleSignatures(el);
 
     const newAnchor = result.modified?.[0]?.id ?? fullId;
     const newUnid = result.modified?.[0]?.unid ?? unid;
@@ -7905,7 +7906,7 @@ export class DocxEditor {
     // (which never carries a signature) and is repainted. Should the commit move the block to
     // another unid, follow it, as the blur commit does. (A band block resolves through
     // data-hf-anchor and is repainted by its own region.)
-    el.removeAttribute("data-render-sig");
+    this.dropStaleSignatures(el);
     const modified = result.modified?.[0];
     const oldUnid = el.getAttribute("data-anchor");
     if (modified?.unid && modified.id && oldUnid && modified.unid !== oldUnid && !this.isBandBlock(el)) {
@@ -12900,6 +12901,26 @@ export class DocxEditor {
   private maybeRenumberNotes(fresh: HTMLElement): void {
     if (fresh.querySelector("a.footnote-ref")) this.renumberNoteChrome("footnote");
     if (fresh.querySelector("a.endnote-ref")) this.renumberNoteChrome("endnote");
+  }
+
+  /**
+   * A block's text was committed: the render signatures of the block and of every container around it (a table, a
+   * note) describe the content BEFORE the edit. Undo gives the session that content back, so the repaint's diff would
+   * match them and leave the edit on screen: undoing a table cell's typing changed nothing on the page. Without a
+   * signature a unit reads as changed and is rendered again. A container split across pages has a piece on each, each
+   * with the signature: all of them lose it.
+   */
+  private dropStaleSignatures(el: HTMLElement): void {
+    el.removeAttribute("data-render-sig");
+    for (let box = el.parentElement; box && box !== this.editRoot; box = box.parentElement) {
+      if (!box.hasAttribute("data-render-sig")) continue;
+      box.removeAttribute("data-render-sig");
+      // (a body table's id is data-anchor; a note's, data-note-anchor)
+      const key = box.hasAttribute("data-anchor") ? "data-anchor" : box.hasAttribute("data-note-anchor") ? "data-note-anchor" : null;
+      if (!key) continue;
+      for (const piece of Array.from(this.editRoot.querySelectorAll(`[${key}="${CSS.escape(box.getAttribute(key)!)}"][data-render-sig]`)))
+        piece.removeAttribute("data-render-sig");
+    }
   }
 
   /** Stamp the DOM state the reconciler diffs against: container signatures on body
