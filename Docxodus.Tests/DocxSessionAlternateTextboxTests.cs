@@ -197,6 +197,88 @@ public class DocxSessionAlternateTextboxTests
         Assert.Single(session.GrepCrossBlock("Alice\\nExample"));
     }
 
+    // Enter and Backspace inside a text box split and join paragraphs in the copy Word shows; the
+    // other copy follows, so the box's text can still be edited afterwards.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SplitAndMerge_KeepBothBranchesInStep(bool tracked)
+    {
+        using var session = new DocxSession(Document(true).DocumentByteArray, new DocxSessionSettings
+        {
+            TrackedChanges = tracked ? TrackedChangeMode.RenderInline : TrackedChangeMode.Accept,
+            RevisionAuthor = "Reviewer",
+        });
+        var anchor = Assert.Single(session.Grep("Alice")).EnclosingAnchor.Anchor.Id;
+        var split = session.SplitParagraph(anchor, "Approved by: ".Length);
+        Assert.True(split.Success, split.Error?.Message);
+        Assert.All(Xml(session.Save()).Descendants(W + "txbxContent"), box =>
+            Assert.Equal(new[] { "Approved by: ", "Alice Example" }, box.Elements(W + "p").Select(p => p.Value)));
+
+        // The new paragraph is editable: both copies take the text.
+        var second = split.Created![0].Id;
+        var typed = session.ReplaceTextAtSpan(second, 0, 0, "Ms ");
+        Assert.True(typed.Success, typed.Error?.Message);
+        Assert.All(Xml(session.Save()).Descendants(W + "txbxContent"), box =>
+            Assert.Equal("Ms Alice Example", box.Elements(W + "p").Last().Value));
+
+        var merged = session.MergeParagraphs(split.Modified![0].Id, second);
+        Assert.True(merged.Success, merged.Error?.Message);
+        var boxes = Xml(session.Save()).Descendants(W + "txbxContent").ToArray();
+        Assert.Equal(2, boxes.Length);
+        Assert.Equal(boxes[0].Elements(W + "p").Select(p => p.Value), boxes[1].Elements(W + "p").Select(p => p.Value));
+        // (tracked: every revision has an id of its own across both copies)
+        var ids = boxes.SelectMany(b => b.Descendants()).Where(e => e.Name == W + "ins" || e.Name == W + "del")
+            .Select(e => (string?)e.Attribute(W + "id")).ToArray();
+        Assert.Equal(ids.Length, ids.Distinct().Count());
+        Assert.True(session.ReplaceMatch(Assert.Single(session.Grep("Ms")), "Dr").Success);
+
+        while (session.Undo()) { }
+        AssertBoxes(session.Save(), "Approved by: Alice Example");
+    }
+
+    // An editor repaints a paragraph it edited by rendering that block alone: a text box's paragraph
+    // must come back as the box draws it (a block-level span), not as a paragraph of the text.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BlockRender_DrawsABoxParagraphAsItsBoxDoes(bool alternate)
+    {
+        using var session = new DocxSession(Document(alternate).DocumentByteArray);
+        var anchor = Assert.Single(session.Grep("Alice")).EnclosingAnchor.Anchor.Id;
+        var block = XElement.Parse(Docxodus.Internal.HtmlConversionOps.RenderBlockHtml(session, anchor,
+            new Docxodus.Internal.HtmlConversionOptions { FabricateCssClasses = false }));
+        Assert.Equal("span", block.Name.LocalName);
+        Assert.Equal(anchor.Split(':').Last(), (string?)block.Attribute("data-anchor"));
+        Assert.Equal("Approved by: Alice Example", block.Value);
+    }
+
+    // Typing into an empty paragraph replaces its whole text.
+    [Fact]
+    public void ReplaceText_InAnEmptyBoxParagraph_ReachesBothBranches()
+    {
+        using var session = new DocxSession(Document(true).DocumentByteArray);
+        var anchor = Assert.Single(session.Grep("Alice")).EnclosingAnchor.Anchor.Id;
+        var split = session.SplitParagraph(anchor, "Approved by: Alice Example".Length);
+        Assert.True(split.Success, split.Error?.Message);
+        var typed = session.ReplaceText(split.Created![0].Id, "Second");
+        Assert.True(typed.Success, typed.Error?.Message);
+        Assert.All(Xml(session.Save()).Descendants(W + "txbxContent"), box =>
+            Assert.Equal(new[] { "Approved by: Alice Example", "Second" }, box.Elements(W + "p").Select(p => p.Value)));
+    }
+
+    [Fact]
+    public void Split_LeavesADivergentFallbackAsItWas()
+    {
+        var fallback = Paragraph("Different text");
+        using var session = new DocxSession(Document(true, fallback: fallback).DocumentByteArray);
+        var anchor = Assert.Single(session.Grep("Alice")).EnclosingAnchor.Anchor.Id;
+        Assert.True(session.SplitParagraph(anchor, 3).Success);
+        var boxes = Xml(session.Save()).Descendants(W + "txbxContent").ToArray();
+        Assert.Equal(2, boxes[0].Elements(W + "p").Count());
+        Assert.Equal("Different text", boxes[1].Value);
+    }
+
     private static string Paragraph(string text) => "<w:p><w:r><w:t>" + text + "</w:t></w:r></w:p>";
 
     private static XDocument Xml(byte[] bytes)

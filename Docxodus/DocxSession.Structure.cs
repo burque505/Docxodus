@@ -1204,6 +1204,21 @@ public sealed partial class DocxSession
             PropertySnapshot(originalPPr, W.pPr, W.pPrChange, W.rPr, W.sectPr), stamp, W.rPr, W.sectPr);
     }
 
+    /// <summary>Whether <paramref name="target"/> is a paragraph of a text box, in the copy Word shows, whose other
+    /// copy (the VML fallback) matches it paragraph for paragraph: an edit that splits or joins paragraphs there must
+    /// then do the same to the other copy (<see cref="MirrorTextBox"/>), or every later edit in the box is refused.</summary>
+    private bool InPairedTextBox(AnchorTarget target) =>
+        target.Resolve(_doc!) is { } element && element.Ancestors(W.txbxContent).Any()
+        && WmlToMarkdownConverter.IsSelectedMarkup(element)
+        && TextboxTextRepresentations(target) is { Count: > 1 };
+
+    /// <summary>After an edit that changed the paragraphs of a text box in the copy Word shows,
+    /// give the box's other copy the same paragraphs (see <see cref="SyncTextBoxCopies"/>).</summary>
+    private void MirrorTextBox(XElement paragraph, bool paired)
+    {
+        if (paired) SyncTextBoxCopies(paragraph);
+    }
+
     public EditResult SplitParagraph(string anchorId, int characterOffset)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
@@ -1234,6 +1249,7 @@ public sealed partial class DocxSession
                 "SplitParagraph offset falls between a field's begin and end marks; split before or after the field",
                 anchorId);
 
+        var mirror = InPairedTextBox(target);
         _history.RecordPreOp(TakeSnapshot());
         try
         {
@@ -1321,6 +1337,7 @@ public sealed partial class DocxSession
 
             UnidHelper.AssignToSelfAndDescendants(second);
             element.AddAfterSelf(second);
+            MirrorTextBox(element, mirror);
 
             var secondUnid = (string)second.Attribute(PtOpenXml.Unid)!;
             InvalidateProjectionCache();
@@ -1500,6 +1517,7 @@ public sealed partial class DocxSession
         if (tracked && RefuseTrackedMerge(firstEl, secondEl, firstAnchorId) is { } trackedRefusal)
             return trackedRefusal;
 
+        var mirror = InPairedTextBox(firstTarget);
         _history.RecordPreOp(TakeSnapshot());
         try
         {
@@ -1524,6 +1542,7 @@ public sealed partial class DocxSession
                 // stay until the deletion is accepted.
                 TrackMergedProperties(firstEl.Element(W.pPr), secondEl, stamp);
                 MarkParagraphMark(firstEl, W.del, stamp.Author, stamp.Date);
+                MirrorTextBox(firstEl, mirror);
                 InvalidateProjectionCache();
                 // The second paragraph took the first's properties, so its kind can change
                 // (p → h, p → li): report the anchors as the fresh index has them.
@@ -1565,6 +1584,7 @@ public sealed partial class DocxSession
                 firstEl.Add(child);
             }
             secondEl.Remove();
+            MirrorTextBox(firstEl, mirror);
             InvalidateProjectionCache();
             return new EditResult
             {

@@ -288,6 +288,46 @@ public sealed partial class DocxSession
         return success;
     }
 
+    /// <summary>
+    /// Give the other copies of the text box holding <paramref name="paragraph"/> (the VML fallback
+    /// of an <c>mc:AlternateContent</c>, or the modern choice when the fallback is shown) the box's
+    /// paragraphs as the shown copy has them, after an edit that split, joined, added or removed
+    /// paragraphs there. The copies get their own Unids and revision ids; bookmarks and comment
+    /// ranges stay in the shown copy only, where they are read. False when there is nothing to copy
+    /// (no alternatives, or alternatives whose boxes do not pair one to one). Only for copies that
+    /// paired before the edit (see <see cref="TextboxTextRepresentations"/>): copies that already
+    /// differed are left as they are, and edits there are refused.
+    /// </summary>
+    private bool SyncTextBoxCopies(XElement paragraph)
+    {
+        var textbox = paragraph.Ancestors(W.txbxContent).FirstOrDefault();
+        var alternate = textbox?.Ancestors(MC.AlternateContent).FirstOrDefault();
+        if (alternate is null || alternate.Ancestors(MC.AlternateContent).Any() || alternate.Descendants(MC.AlternateContent).Any())
+            return false;
+        XElement[] Boxes(XElement branch) => branch.Descendants(W.txbxContent)
+            .Where(b => ReferenceEquals(b.Ancestors(MC.AlternateContent).FirstOrDefault(), alternate)).ToArray();
+        var branch = textbox!.Ancestors().First(e => ReferenceEquals(e.Parent, alternate));
+        var boxes = Boxes(branch);
+        var boxIndex = Array.IndexOf(boxes, textbox);
+        var changed = false;
+        foreach (var other in alternate.Elements().Where(e => !ReferenceEquals(e, branch)))
+        {
+            var otherBoxes = Boxes(other);
+            if (otherBoxes.Length != boxes.Length || boxIndex < 0) return false;
+            var copy = new XElement(textbox);
+            copy.Descendants().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd
+                || e.Name == W.commentRangeStart || e.Name == W.commentRangeEnd).Remove();
+            copy.Descendants(W.r).Where(r => r.Elements().Any(e => e.Name == W.commentReference)).Remove();
+            foreach (var e in copy.DescendantsAndSelf()) e.Attributes(PtOpenXml.Unid).Remove();
+            Internal.RevisionOps.RenumberCopiedRevisions(copy, NextRevisionId);
+            UnidHelper.AssignToSelfAndDescendants(copy);
+            otherBoxes[boxIndex].ReplaceNodes(copy.Nodes());
+            changed = true;
+        }
+        if (changed) InvalidateProjectionCache();
+        return changed;
+    }
+
     private IReadOnlyList<AnchorTarget>? TextboxTextRepresentations(AnchorTarget target)
     {
         var element = target.Resolve(_doc!);
@@ -1921,6 +1961,7 @@ public sealed partial class DocxSession
 
         // Snapshot before style synthesis, so undo/rollback restores the styles part too
         // (same ordering as SetParagraphStyle).
+        var mirror = InPairedTextBox(target);
         var preOp = TakeSnapshot();
         if (declaredStyle is not null)
         {
@@ -1985,6 +2026,7 @@ public sealed partial class DocxSession
             }
 
             if (target.Anchor.Scope == "cmt") CommentsVersion++;
+            MirrorTextBox(element, mirror);
             InvalidateProjectionCache();
             // A declared style or list can flip the anchor kind (p → h, p → li); report the
             // fresh identity.

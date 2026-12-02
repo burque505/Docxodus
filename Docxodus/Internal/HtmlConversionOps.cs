@@ -523,6 +523,8 @@ internal static class HtmlConversionOps
         // fn/en anchors expand to their child paragraphs; remember which unids to
         // concatenate back per note anchor.
         var noteChildUnids = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        // Paragraphs of text boxes, rendered through the paragraph that anchors their box.
+        var boxUnids = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var anchorId in anchorIds.Distinct(StringComparer.Ordinal))
         {
@@ -540,6 +542,14 @@ internal static class HtmlConversionOps
                 }
                 noteChildUnids[anchorId] = childUnids;
             }
+            else if (TextBoxHost(el) is { } host && WmlToMarkdownConverter.IsSelectedMarkup(el))
+            {
+                // A text box's paragraph is drawn inside its box, which a paragraph of the text
+                // anchors: render that paragraph, and take the box's paragraph out of it as the
+                // box shows it (a block-level span), not as a paragraph of the text.
+                targets.Add(host);
+                if ((string?)el.Attribute(PtOpenXml.Unid) is { } boxUnid) boxUnids.Add(boxUnid);
+            }
             else
             {
                 targets.Add(el);
@@ -548,7 +558,7 @@ internal static class HtmlConversionOps
 
         if (targets.Count > 0)
         {
-            var htmlByUnid = RenderTargetsFromShell(session, liveDoc, targets, options);
+            var htmlByUnid = RenderTargetsFromShell(session, liveDoc, targets, options, alsoWanted: boxUnids);
             foreach (var anchorId in anchorIds)
             {
                 if (results.ContainsKey(anchorId)) continue; // resolution failure already recorded
@@ -570,6 +580,11 @@ internal static class HtmlConversionOps
         }
         return results;
     }
+
+    /// <summary>The paragraph of the text whose drawing holds the text box (the outermost one,
+    /// for a box inside another's group) that <paramref name="el"/> is in; null outside a box.</summary>
+    private static XElement? TextBoxHost(XElement el) =>
+        el.Ancestors(W.txbxContent).LastOrDefault()?.Ancestors(W.p).FirstOrDefault();
 
     /// <summary>
     /// The body anchors among <paramref name="anchorIds"/> resolved in ONE pass over the main
@@ -656,7 +671,8 @@ internal static class HtmlConversionOps
     /// </summary>
     private static Dictionary<string, string?> RenderTargetsFromShell(
         DocxSession session, WordprocessingDocument liveDoc, List<XElement> targets, HtmlConversionOptions options,
-        bool disableDenseText = false, List<(string FirstUnid, string Html)>? topLevel = null)
+        bool disableDenseText = false, List<(string FirstUnid, string Html)>? topLevel = null,
+        IReadOnlyCollection<string>? alsoWanted = null)
     {
         // The shell also carries the comments family, so a comment mutation must rebuild it —
         // the formatting parts alone cannot see one (see DocxSession.CommentsVersion).
@@ -689,6 +705,7 @@ internal static class HtmlConversionOps
         {
             if ((string?)t.Attribute(PtOpenXml.Unid) is { } u) wantedUnids.Add(u);
         }
+        if (alsoWanted is not null) wantedUnids.UnionWith(alsoWanted);
 
         // The session's own anchor index IS the identity the caller addressed these blocks by.
         //
@@ -885,7 +902,7 @@ internal static class HtmlConversionOps
                 // A converter changed its wrapper shape. Fail back to the
                 // ordinary conversion, never expose a formatting template.
                 return RenderTargetsFromShell(session, liveDoc, targets,
-                    options, disableDenseText: true, topLevel: topLevel);
+                    options, disableDenseText: true, topLevel: topLevel, alsoWanted: alsoWanted);
             }
             // A table always renders inside a generated single-child alignment <div>
             // (see the converter's tableDiv). Return that wrapper so an incremental

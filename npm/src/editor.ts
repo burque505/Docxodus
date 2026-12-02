@@ -1065,9 +1065,27 @@ const RENDERED_TEXT_DELETION_SELECTOR = 'del[class*="-del"], del[class*="move-fr
 const DELETED_PARAGRAPH_MARK_SELECTOR = 'span[class*="para-mark-del"]';
 const RENDERED_DELETION_SELECTOR = RENDERED_TEXT_DELETION_SELECTOR + ", " + DELETED_PARAGRAPH_MARK_SELECTOR;
 
+/**
+ * A text box the renderer draws (WmlToHtmlConverter's ProcessTextBox): a story of its own, as in
+ * Word. Each of its paragraphs is a block-level span with its own anchor, edited as a block of the
+ * box; to the paragraph that anchors it the box is no text at all (the session counts none for it),
+ * so it is chrome there, like a list marker. In page view the box is lifted out into the page box.
+ */
+const TEXT_BOX_SELECTOR = "[data-docx-textbox]";
+
+/** True for a text box's own element: a block's text walk does not go into it (it is another story). */
+function isTextBox(node: Node): boolean {
+  return node.nodeType === 1 && (node as Element).matches(TEXT_BOX_SELECTOR);
+}
+
+/** The text box `block` is a paragraph of, or null for a block of the text. */
+function textBoxOf(block: Element): Element | null {
+  return block.parentElement?.closest(TEXT_BOX_SELECTOR) ?? null;
+}
+
 const GENERATED_CHROME_SELECTOR =
   '[data-list-marker], a.footnote-ref, a.endnote-ref, a[class$="-backref"], a.comment-marker, '
-  + NOTE_NUMBER_SELECTOR + ", " + RENDERED_DELETION_SELECTOR;
+  + NOTE_NUMBER_SELECTOR + ", " + RENDERED_DELETION_SELECTOR + ", " + TEXT_BOX_SELECTOR;
 
 function isGeneratedChrome(node: Node | null | undefined): boolean {
   return node?.nodeType === 1 && !!(node as Element).matches?.(GENERATED_CHROME_SELECTOR);
@@ -1422,6 +1440,9 @@ function isInMarker(node: Node | null): boolean {
   let el: Element | null = node && node.nodeType === 1 ? (node as Element) : node?.parentElement ?? null;
   while (el) {
     if (isGeneratedChrome(el)) return true;
+    // A text box's paragraph is a story's block: the box around it is chrome only to the
+    // paragraph that anchors the box.
+    if (el.hasAttribute("data-anchor") && textBoxOf(el)) return false;
     el = el.parentElement;
   }
   return false;
@@ -1464,6 +1485,7 @@ function contentOffsetOf(block: HTMLElement, container: Node, offset: number): n
   let done = false;
   const walk = (node: Node): void => {
     if (done) return;
+    if (node !== block && isTextBox(node)) return;
     // A field or tab inside a rendered deletion is deleted text: the walk below skips it like any other.
     const atom = atomText(node);
     if (atom !== null && !isInMarker(node)) {
@@ -1540,6 +1562,7 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
 function blockContentText(block: Node, shown = false): string {
   let out = "";
   const walk = (node: Node): void => {
+    if (node !== block && isTextBox(node)) return;
     // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
     const atom = shown && isField(node) ? null : atomText(node);
     if (atom !== null && !isInMarker(node)) {
@@ -1562,6 +1585,7 @@ function blockContentText(block: Node, shown = false): string {
 function blockStreamText(block: HTMLElement): string {
   let out = "";
   const walk = (node: Node): void => {
+    if (node !== block && isTextBox(node)) return;
     const atom = atomText(node);
     if (atom !== null && !isInMarker(node)) {
       if (atom === "\n" && node.nodeType === 1) {
@@ -1654,6 +1678,7 @@ function contentPositionIn(el: HTMLElement, offset: number): { node: Node; offse
   let lastText: Node | null = null;
   const walk = (node: Node): void => {
     if (result) return;
+    if (node !== el && isTextBox(node)) return;
     const atom = atomText(node);
     if (atom !== null && !isInMarker(node)) {
       // Never land inside a field or tab: an offset at its start sits before it, anything up to
@@ -4249,7 +4274,7 @@ export class DocxEditor {
   private readonly sectionStarts = new Map<string, string>();
 
   private hasSectionBreaks(): boolean {
-    const keys = new Set(this.editableList().filter((b) => !this.isBandBlock(b)).map((b) => this.sectionKeyOf(b)));
+    const keys = new Set(this.editableList().filter((b) => !this.isBandBlock(b) && !textBoxOf(b)).map((b) => this.sectionKeyOf(b)));
     return keys.size > 1;
   }
 
@@ -4257,7 +4282,7 @@ export class DocxEditor {
    *  starts (`data-section-break`): with Show ¶ it shows Word's "Section Break (…)" there. */
   private markSectionBreaks(): void {
     if (!this.options.paginated || this.closed) return;
-    const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th"));
+    const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th") && !textBoxOf(b));
     // An empty paragraph that only carries the break has no line of its own (Word draws its mark
     // after the paragraph before it): that paragraph shows the label (`data-section-break-after`).
     const after = new Map<HTMLElement, string>();
@@ -4485,6 +4510,21 @@ export class DocxEditor {
     this.pageFitLeft = DocxEditor.pageOverflow(this.editRoot);
   }
 
+  /**
+   * A paragraph of a text box that can be typed in, as a block of the box's own story. Not a box
+   * in a header or footer, a box whose text runs on into another (linked boxes), nor one inside a
+   * rendered deletion (its drawing is deleted text).
+   */
+  /** Box paragraphs already wired (a box comes with its anchoring paragraph's wiring as well as
+   *  with a whole-root wiring). */
+  private readonly wiredBoxParagraphs = new WeakSet<HTMLElement>();
+
+  private isEditableTextBoxParagraph(el: HTMLElement): boolean {
+    const box = textBoxOf(el);
+    return !!box && el.tagName === "SPAN" && !el.hasAttribute("data-docx-textbox-paragraph")
+      && !box.closest(RENDERED_DELETION_SELECTOR) && !this.region?.contains(el);
+  }
+
   private wireBlocks(root: HTMLElement): void {
     root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el));
   }
@@ -4493,8 +4533,20 @@ export class DocxEditor {
     // The paginator gives every line its font's unrounded height before it lays pages out. A block
     // rendered afresh after an edit has not had that pass; without it, it would advance at
     // Chromium's whole-pixel pitch while the rest of the page does not (issue #1151).
+    const boxParagraph = !!textBoxOf(el);
+    if (boxParagraph) {
+      if (this.wiredBoxParagraphs.has(el)) return;
+      this.wiredBoxParagraphs.add(el);
+    } else {
+      // A repaint swaps the paragraph that anchors a text box, and wires only it: the box's
+      // paragraphs come with it (in page view, lifted out of it into the page box).
+      const boxes = [...Array.from(el.querySelectorAll<HTMLElement>(TEXT_BOX_SELECTOR)),
+        ...(this.options.paginated ? this.liftedDrawingsOf(el) : [])];
+      for (const box of boxes)
+        box.querySelectorAll<HTMLElement>("[data-anchor]").forEach((b) => { if (textBoxOf(b)) this.wireBlock(b); });
+    }
     if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
-    if (!EDITABLE_TAGS.has(el.tagName)) return;
+    if (!EDITABLE_TAGS.has(el.tagName) && !this.isEditableTextBoxParagraph(el)) return;
     if (
       el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
       el.querySelector(":scope > del[class$='move-from'], :scope > del[class*='move-from ']")
@@ -4535,16 +4587,21 @@ export class DocxEditor {
       this.region?.noteFocus(el);
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
+    // In continuous view a text box sits inside the paragraph that anchors it: what is typed in
+    // the box's paragraphs bubbles up to that paragraph, whose handlers leave it to the box's.
+    const own = (ev: Event) => !(ev.target instanceof Node) || this.editableBlockOf(ev.target) === el;
     el.addEventListener("input", (ev) => {
+      if (!own(ev)) return;
       noteTypedSpace(el, ev);
       this.onTypingInput(el, ev as InputEvent);
     });
     el.addEventListener("beforeinput", (ev) => {
+      if (!own(ev)) return;
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
     });
-    el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
+    el.addEventListener("keydown", (ev) => { if (own(ev)) this.onKeydown(el, ev as KeyboardEvent); });
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
@@ -4809,7 +4866,7 @@ export class DocxEditor {
    *  remove: the one between `el` and the body paragraph before or after it when they are in
    *  different sections, or the one `el` ends when it is an empty paragraph that only holds it. */
   private sectionBreakAround(el: HTMLElement, step: -1 | 1): string | null {
-    const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th"));
+    const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th") && !textBoxOf(b));
     const i = body.indexOf(el);
     if (i < 0) return null;
     const key = this.sectionKeyOf(el);
@@ -4823,9 +4880,12 @@ export class DocxEditor {
 
   /** The editable paragraph before (`step` -1) or after (+1) `el` that Backspace or Delete may join
    *  it with: inside a table cell only one of the same cell, and never a table cell's paragraph
-   *  from outside the table. */
+   *  from outside the table; inside a text box only one of the same box. */
   private joinableNeighbour(el: HTMLElement, step: -1 | 1): HTMLElement | null {
-    const all = Array.from(this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    // (a text box's paragraphs join only each other; page view lifts the box among the text's)
+    const box = textBoxOf(el);
+    const all = Array.from(this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .filter((b) => textBoxOf(b) === box);
     const i = all.indexOf(el);
     const other = i < 0 ? null : all[i + step] ?? null;
     if (!other) return null;
@@ -5298,9 +5358,10 @@ export class DocxEditor {
 
   /** The editable block immediately before `el` within its own root, or null. */
   private previousEditable(el: HTMLElement): HTMLElement | null {
+    const box = textBoxOf(el);
     const all = Array.from(
       this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    );
+    ).filter((b) => textBoxOf(b) === box);
     const i = all.indexOf(el);
     return i > 0 ? all[i - 1] : null;
   }
@@ -5423,16 +5484,17 @@ export class DocxEditor {
     const range = sel.getRangeAt(0);
     const a = this.editableBlockOf(range.startContainer);
     const b = this.editableBlockOf(range.endContainer);
-    if (!a || !b || a === b || this.ownerRoot(a) !== this.ownerRoot(b)) return null;
+    if (!a || !b || a === b || this.ownerRoot(a) !== this.ownerRoot(b) || textBoxOf(a) !== textBoxOf(b)) return null;
     const blocks = this.selectedBlocks();
     return blocks.length > 1 ? blocks : null;
   }
 
-  /** The editable blocks of `el`'s story (the body, or one header/footer band), in order. */
+  /** The editable blocks of `el`'s story (the body, one header/footer band, or one text box), in order. */
   private storyBlocks(el: HTMLElement): HTMLElement[] {
     const root = this.ownerRoot(el);
+    const box = textBoxOf(el);
     return Array.from(root.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
-      .filter((b) => this.ownerRoot(b) === root && !(this.outlineLayer && isOutlineHidden(b)));
+      .filter((b) => this.ownerRoot(b) === root && textBoxOf(b) === box && !(this.outlineLayer && isOutlineHidden(b)));
   }
 
   /** The fixed and the moving end of the live selection. */
@@ -5793,7 +5855,8 @@ export class DocxEditor {
   /** Select the whole of the document's body (Ctrl+A when the focus is not in the document); false
    *  when there is nothing to select. */
   selectAll(): boolean {
-    const first = this.editRoot.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]');
+    const first = Array.from(this.editRoot.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((b) => !textBoxOf(b));
     if (this.closed || !first) return false;
     const body = this.storyBlocks(first).filter((b) => !this.isBandBlock(b));
     const last = body[body.length - 1];
@@ -5823,7 +5886,7 @@ export class DocxEditor {
   private pageStarts(): Array<{ point: DomSelectionPoint; box?: HTMLElement }> {
     const root = this.editRoot;
     const body = Array.from(root.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
-      .filter((b) => this.ownerRoot(b) === root && !this.isBandBlock(b));
+      .filter((b) => this.ownerRoot(b) === root && !this.isBandBlock(b) && !textBoxOf(b));
     if (body.length === 0) return [];
     const out: Array<{ point: DomSelectionPoint; box?: HTMLElement }> = [];
     if (this.options.paginated) {
@@ -5883,7 +5946,7 @@ export class DocxEditor {
       else {
         // (the last page: its end, as Word's goes no further)
         const body = Array.from(this.editRoot.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
-          .filter((b) => this.ownerRoot(b) === this.editRoot && !this.isBandBlock(b));
+          .filter((b) => this.ownerRoot(b) === this.editRoot && !this.isBandBlock(b) && !textBoxOf(b));
         const last = body[body.length - 1];
         if (last) this.moveCaretTo(DocxEditor.blockEdge(last, true));
       }
@@ -6630,9 +6693,11 @@ export class DocxEditor {
     // Enumerate the ACTIVE block's own root — a band's story container, else the body edit root —
     // so a selection can never span a band and the body (different OOXML parts).
     const root = this.activeBlock ? this.ownerRoot(this.activeBlock) : this.editRoot;
+    // (nor a text box and the text around it: each is a story of its own)
+    const box = this.activeBlock ? textBoxOf(this.activeBlock) : null;
     const all = Array.from(
       root.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    );
+    ).filter((b) => textBoxOf(b) === box);
     if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
       const range = sel.getRangeAt(0);
       const hit = all.filter((b) => {
