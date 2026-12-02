@@ -911,6 +911,12 @@ public static partial class DocxSessionBridge
         string imageBase64, string optionsJson) =>
         DocxSessionOps.InsertImage(h, anchor, characterOffset, imageBase64, optionsJson);
 
+    /// <summary>Bridge for <see cref="DocxSession.InsertTextBox"/>: Word's Insert &gt; Text Box at
+    /// <paramref name="characterOffset"/>; <c>created[0]</c> is the box's first paragraph.</summary>
+    [JSExport]
+    public static string InsertTextBox(int h, string anchor, int characterOffset, string optionsJson) =>
+        DocxSessionOps.InsertTextBox(h, anchor, characterOffset, optionsJson);
+
     [JSExport]
     public static string InsertHtml(int h, string anchor, int characterOffset, int replaceLength,
         string html, string optionsJson) =>

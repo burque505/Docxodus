@@ -1325,6 +1325,24 @@ internal static class DocxSessionJson
         };
     }
 
+    /// <summary><c>{"widthPoints":n,"heightPoints":n,"text":"...","floatingLayout":{...}}</c>, every member
+    /// optional; empty for the defaults (see <see cref="TextBoxInsertOptions"/>).</summary>
+    public static TextBoxInsertOptions ParseTextBoxInsertOptions(string json)
+    {
+        var defaults = new TextBoxInsertOptions();
+        if (string.IsNullOrEmpty(json)) return defaults;
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        RequireObject(root, "text box options");
+        return new TextBoxInsertOptions
+        {
+            WidthPoints = StrictDoubleNullable(root, "widthPoints") ?? defaults.WidthPoints,
+            HeightPoints = StrictDoubleNullable(root, "heightPoints") ?? defaults.HeightPoints,
+            Text = StrictString(root, "text", null),
+            FloatingLayout = ParseOptionalFloatingImageLayout(root),
+        };
+    }
+
     private static FloatingImageLayout? ParseOptionalFloatingImageLayout(JsonElement root)
     {
         if (!root.TryGetProperty("floatingLayout", out var layout)) return null;

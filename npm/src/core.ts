@@ -174,6 +174,7 @@ export type {
   ImageHorizontalAlignment,
   ImageHorizontalReference,
   ImageInsertOptions,
+  TextBoxInsertOptions,
   ImageMarkupCapability,
   ImageMarkupKind,
   ImageOccurrence,

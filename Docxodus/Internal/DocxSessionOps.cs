@@ -1174,6 +1174,23 @@ internal static class DocxSessionOps
         }
     }
 
+    /// <summary>Word's Insert &gt; Text Box (<see cref="DocxSession.InsertTextBox"/>); <paramref name="optionsJson"/>
+    /// as <see cref="DocxSessionJson.ParseTextBoxInsertOptions"/> reads it.</summary>
+    public static string InsertTextBox(int handle, string anchorId, int characterOffset, string optionsJson)
+    {
+        try
+        {
+            return DocxSessionJson.Serialize(SessionRegistry.Get(handle).InsertTextBox(
+                anchorId, characterOffset, DocxSessionJson.ParseTextBoxInsertOptions(optionsJson)));
+        }
+        catch (System.Exception ex) when (ex is System.Text.Json.JsonException or System.ArgumentException
+            or System.OverflowException)
+        {
+            return DocxSessionJson.Serialize(EditResult.Fail(EditErrorCode.InvalidImageLayout,
+                $"invalid text box options JSON: {ex.Message}", anchorId));
+        }
+    }
+
     /// <summary>Paste HTML at a caret (<see cref="DocxSession.InsertHtml"/>). <paramref name="optionsJson"/>:
     /// <c>{"formatting":"merge"|"keep","css":"..."}</c>, both optional; empty for the defaults.</summary>
     public static string InsertHtml(int handle, string anchorId, int characterOffset, int replaceLength,

@@ -1183,6 +1183,12 @@ export const RIBBON_HTML = `
         </div>
       </div>
       <div class="dxr-group">
+        <span class="dxr-glabel">Text</span>
+        <div class="dxr-row">
+          <button type="button" data-dxr="textbox" title="Insert a text box at the caret">&#9634; Text Box</button>
+        </div>
+      </div>
+      <div class="dxr-group">
         <span class="dxr-glabel">Links</span>
         <div class="dxr-row">
           <button type="button" data-dxr="link" title="Link the selected text to a URL (Ctrl+K)">&#128279; Link</button>

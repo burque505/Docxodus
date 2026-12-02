@@ -55,6 +55,7 @@ import type {
   DocumentRange,
   OutlineEntry,
   ImageInsertOptions,
+  TextBoxInsertOptions,
   ImageOccurrence,
   FloatingImageLayout,
   ListFormat,
@@ -292,6 +293,8 @@ export interface DocxEditorExports {
       optionsJson: string,
     ) => string;
     ListImages?: (handle: number, scopes: number) => string;
+    /** Word's Insert > Text Box (fork); `created[0]` is the box's first paragraph. */
+    InsertTextBox?: (handle: number, anchor: string, characterOffset: number, optionsJson: string) => string;
     SetImageDimensions?: (handle: number, imageId: string, dimensionsJson: string) => string;
     SetImageMetadata?: (handle: number, imageId: string, altText: string | null, title: string | null) => string;
     SetImageFloatingLayout?: (handle: number, imageId: string, layoutJson: string) => string;
@@ -10035,6 +10038,31 @@ export class DocxEditor {
     // Image parts are not in the block-render shell, so a single-block swap would drop the
     // picture; the full render is the only path that shows it.
     this.refreshAfter(block, idx, true, /* forceRemount */ true);
+    return true;
+  }
+
+  /**
+   * Word's Insert > Text Box: a floating box at the caret (square wrap, at the column's left and level
+   * with the paragraph, white with a thin border, sized to its text), the caret going into it. False
+   * (nothing changed) with no caret in the text, in a header or footer, or where the engine refuses
+   * one: in a text box, a note or a comment.
+   */
+  insertTextBox(options: TextBoxInsertOptions = {}): boolean {
+    const block = this.activeBlock;
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || !block?.isConnected || this.isBandBlock(block) || typeof bridge.InsertTextBox !== "function") return false;
+    let fullId = this.anchorIdOf(block);
+    if (!fullId) return false;
+    const raw = caretOffsetIn(block);
+    fullId = this.syncBlock(block, fullId);
+    if (!fullId) return false;
+    const offset = trimmedSplitOffset(block, raw ?? blockContentText(block).length);
+    const res = this.parseEdit(bridge.InsertTextBox(this.handle, fullId, offset, JSON.stringify(options)));
+    if (!res.success) return false;
+    // (a new drawing: the pages are laid out again, and the caret goes into the box)
+    const created = res.created?.[0];
+    this.remountAt(created?.unid ?? null, true);
+    this.options.onEdit?.({ anchorId: created?.id ?? fullId, unid: created?.unid ?? "" });
     return true;
   }
 

@@ -2558,6 +2558,18 @@ export interface ImageInsertOptions {
   floatingLayout?: FloatingImageLayout;
 }
 
+/** Word's Insert > Text Box (DocxSession.InsertTextBox). Sizes in points; the box is sized to its text. */
+export interface TextBoxInsertOptions {
+  /** Width: 180 (2.5 inches) unless given. */
+  widthPoints?: number;
+  /** Height as written (the box fits its text): one line unless given. */
+  heightPoints?: number;
+  /** First text: each line a paragraph. None: one empty paragraph. */
+  text?: string;
+  /** Position and wrap: square wrap at the column's left, level with the paragraph, unless given. */
+  floatingLayout?: FloatingImageLayout;
+}
+
 export interface ImageDimensions {
   widthPoints?: number;
   heightPoints?: number;

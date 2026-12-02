@@ -143,3 +143,35 @@ for (const paginated of [true, false]) {
     });
   });
 }
+
+// Word's Insert > Text Box: a box at the caret, the caret in it, ready to type.
+for (const paginated of [true, false]) {
+  test(`Insert > Text Box puts a box at the caret and the caret in it (${paginated ? 'page view' : 'continuous view'})`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    await page.evaluate((paginated) => {
+      const w = window as any;
+      const D = w.Docxodus;
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      w.failures = [];
+      w.editor = D.DocxEditor.open(container, D.DocxSessionBridge.CreateBlankDocx(), D,
+        { paginated, onEditFailed: (e: unknown) => w.failures.push(e) });
+    }, paginated);
+    const body = page.locator('p[data-anchor][contenteditable="true"]').first();
+    await body.waitFor({ timeout: 30000 });
+    await body.click();
+    await page.keyboard.type('Body text');
+    expect(await page.evaluate(() => (window as any).editor.insertTextBox())).toBe(true);
+    await page.waitForFunction((sel) => document.activeElement?.matches(sel) ?? false, BOX_PARAGRAPH, { timeout: 10000 });
+    await page.keyboard.type('Boxed');
+    const out = await saved(page);
+    expect(out.boxes).toEqual([['Boxed']]);
+    expect(out.host).toBe('Body text');
+    expect(out.failures).toEqual([]);
+
+    // Undo takes back the typing, then the box.
+    await page.evaluate(() => { (window as any).editor.undo(); (window as any).editor.undo(); });
+    expect((await saved(page).catch(() => null))?.boxes ?? []).toEqual([]);
+  });
+}

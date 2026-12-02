@@ -844,6 +844,16 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
         "insertPicture", "the picture goes at the caret in an editable paragraph; check the bytes");
     },
   },
+  textBox: {
+    group: "insert", description: "Insert a text box at the caret, as Word's Insert > Text Box does (it floats, square wrap); the caret goes into it. Width in points; text: its first text, a paragraph per line.",
+    args: { "text?": "string", "width?": "number" },
+    run: (e, a) => {
+      const text = a.optString("text");
+      const width = a.optNumber("width");
+      must(e.insertTextBox({ ...(text !== undefined ? { text } : {}), ...(width !== undefined ? { widthPoints: width } : {}) }),
+        "textBox", "the box goes at the caret in a paragraph of the text, not in a text box, a note, a comment, a header or a footer");
+    },
+  },
   selectPicture: {
     group: "picture", description: "Select a picture of the body, as a click on it does (index 0 = the first).",
     args: { "index?": "number" },
