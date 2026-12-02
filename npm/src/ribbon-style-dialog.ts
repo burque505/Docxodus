@@ -7,7 +7,7 @@
 import type { EditorParagraphFormat } from "./editor.js";
 import type { FormatOp, ParagraphFormatting, RunFormattingInfo, StyleDefinitionOp, StyleInfo } from "./types.js";
 import { fillFontList, type FontDialogHost } from "./ribbon-font-dialog.js";
-import { formatPoints, makeDialogMovable, restoreDialogPlace, type ParagraphDialogHost } from "./ribbon-paragraph-dialog.js";
+import { formatPoints, makeDialogMovable, PREVIEW_TEXTS, repeatedPreviewText, restoreDialogPlace, type ParagraphDialogHost } from "./ribbon-paragraph-dialog.js";
 import { RIBBON_STATUS_TEXTS } from "./ribbon-chrome.js";
 
 export const STYLE_DIALOG_CSS = `
@@ -39,8 +39,9 @@ export const STYLE_DIALOG_CSS = `
 .dxr-styledialog .dxr-sdmenu button:hover, .dxr-styledialog .dxr-sdmenu button:focus { background: var(--dxr-hover, rgba(15, 23, 42, .06)); }
 `;
 
-const OTHER = "Previous Paragraph ".repeat(12);
-const NEXT = "Following Paragraph ".repeat(12);
+// The preview's neighbours (refilled in the ribbon's language by `setLabels`).
+const OTHER = repeatedPreviewText(PREVIEW_TEXTS.previousParagraph, 12);
+const NEXT = repeatedPreviewText(PREVIEW_TEXTS.followingParagraph, 12);
 
 export const STYLE_DIALOG_HTML = `
 <dialog class="dxr-dialog dxr-styledialog" data-dxr="styledialog">
@@ -91,9 +92,9 @@ export const STYLE_DIALOG_HTML = `
       <fieldset>
         <legend>Preview</legend>
         <div class="dxr-dpreview" aria-hidden="true">
-          <p>${OTHER}</p>
+          <p ${OTHER}</p>
           <p data-sample></p>
-          <p>${NEXT}</p>
+          <p ${NEXT}</p>
         </div>
         <p class="dxr-styledesc" data-sd-desc></p>
       </fieldset>
@@ -432,7 +433,8 @@ export class StyleDialog {
     line.value = Array.from(line.options).some((o) => o.value === lineValue) ? lineValue : "";
 
     const sample = this.dialog.querySelector<HTMLElement>("[data-sample]")!;
-    sample.textContent = (this.sample || "Sample Text").repeat(1) + " " + "Sample Text ".repeat(10);
+    const sampleText = this.tr(RIBBON_STATUS_TEXTS.sampleText);
+    sample.textContent = `${this.sample || sampleText} ${`${sampleText} `.repeat(10)}`;
     sample.style.fontFamily = run.fontFamily ? `"${run.fontFamily}"` : "";
     sample.style.fontWeight = run.bold ? "700" : "400";
     sample.style.fontStyle = run.italic ? "italic" : "normal";

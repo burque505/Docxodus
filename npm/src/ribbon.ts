@@ -51,6 +51,8 @@ import {
   RIBBON_CSS,
   RIBBON_HINT_HTML,
   RIBBON_HTML,
+  RIBBON_LOADER_FEATURES,
+  RIBBON_LOADER_STAGES,
   RIBBON_STATUS_TEXTS,
   RIBBON_STYLE_ATTR,
   RIBBON_STYLE_VERSION,
@@ -512,39 +514,9 @@ export interface RibbonEditor {
   destroy(): void;
 }
 
-const DEFAULT_STAGES: RibbonLoaderStage[] = [
-  {
-    title: "Booting .NET inside your browser",
-    copy: "Streaming the trimmed WebAssembly runtime. No document bytes are sent to a server.",
-    progress: 16,
-    label: "Loading engine",
-  },
-  {
-    title: "Opening the document",
-    copy: "Parsing OOXML parts, styles, numbering, tables, notes, and tracked revisions locally.",
-    progress: 54,
-    label: "Reading document",
-  },
-  {
-    title: "Wiring lossless editing",
-    copy: "Connecting every editable block to its native WordprocessingML anchor.",
-    progress: 84,
-    label: "Mounting editor",
-  },
-  {
-    title: "Your local editor is ready",
-    copy: "Select text, use the ribbon, switch page view, and save a real DOCX.",
-    progress: 100,
-    label: "Ready",
-  },
-];
+const DEFAULT_STAGES: RibbonLoaderStage[] = RIBBON_LOADER_STAGES.map((stage) => ({ ...stage }));
 
-const DEFAULT_FEATURES: RibbonLoaderFeature[] = [
-  { number: "01", title: "Zero-upload architecture", copy: "Your source file and edits never leave this browser session." },
-  { number: "02", title: "Word-grade OOXML fidelity", copy: "Tables, numbering, footnotes, redlines, comments, and styles stay native." },
-  { number: "03", title: "Surgical editing", copy: "Formatting and text edits target real document anchors instead of flattening the file." },
-  { number: "04", title: "Lossless DOCX out", copy: "Undo, redo, edit, and save a Word document that remains a Word document." },
-];
+const DEFAULT_FEATURES: RibbonLoaderFeature[] = RIBBON_LOADER_FEATURES.map((feature) => ({ ...feature }));
 
 /** Every `data-dxr` name the template defines — the id-collision probe set. */
 const CONTROL_NAMES = [
@@ -1457,6 +1429,11 @@ class RibbonSurface implements RibbonEditor {
         this.englishAttrs.set(el, seen);
         if (now !== to) el.setAttribute(attr, to);
       }
+    }
+    // The dialogs' preview paragraphs: one phrase repeated to fill each (data-dxr-repeat="phrase|count").
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-dxr-repeat]"))) {
+      const [phrase, count] = el.dataset.dxrRepeat!.split("|");
+      el.textContent = `${this.translateText(phrase)} `.repeat(Number(count) || 1);
     }
   }
 
@@ -4378,8 +4355,8 @@ class RibbonSurface implements RibbonEditor {
     el.textContent = error
       ? this.translateText("Invalid")
       : this.findMatches.length === 0
-        ? (field.value ? "0 of 0" : "")
-        : `${this.findIndex + 1} of ${this.findMatches.length}`;
+        ? (field.value ? this.formatText(RIBBON_STATUS_TEXTS.findMatchOf, 0, 0) : "")
+        : this.formatText(RIBBON_STATUS_TEXTS.findMatchOf, this.findIndex + 1, this.findMatches.length);
     el.title = error ?? "";
     if (error) field.setAttribute("aria-invalid", "true");
     else field.removeAttribute("aria-invalid");
@@ -4414,6 +4391,11 @@ class RibbonSurface implements RibbonEditor {
   /** A text in the ribbon's language (see `setLabels`), for text the ribbon writes later. */
   private translateText(text: string): string {
     return this.labels[text] ?? text;
+  }
+
+  /** `translateText`, then {0}, {1}, ... replaced by `args` in order. */
+  private formatText(text: string, ...args: (string | number)[]): string {
+    return this.translateText(text).replace(/\{(\d+)\}/g, (whole, i: string) => (Number(i) < args.length ? String(args[Number(i)]) : whole));
   }
 
   /** The find bar's Options ▾ (Word's More >> checkboxes) and Special ▾ menus. */
@@ -5007,12 +4989,14 @@ class RibbonSurface implements RibbonEditor {
     const pageinfo = this.control("pageinfo");
     if (pageinfo) {
       const info = this.live.pageInfo();
-      pageinfo.textContent = info ? `Page ${info.page} of ${info.total}` : "Continuous";
+      pageinfo.textContent = info
+        ? this.formatText(RIBBON_STATUS_TEXTS.pageOf, info.page, info.total)
+        : this.translateText(RIBBON_STATUS_TEXTS.continuous);
     }
     const words = this.control("wordcount");
     if (words) {
       const n = this.live.wordCount();
-      words.textContent = `${n.toLocaleString()} word${n === 1 ? "" : "s"}`;
+      words.textContent = this.formatText(n === 1 ? RIBBON_STATUS_TEXTS.wordCountOne : RIBBON_STATUS_TEXTS.wordCount, n.toLocaleString());
     }
   }
 
@@ -5085,10 +5069,10 @@ class RibbonSurface implements RibbonEditor {
         overlay.removeAttribute("data-done");
         const message = error instanceof Error ? error.message : String(error);
         const title = this.control("loaderTitle");
-        if (title) title.textContent = "The local engine did not start";
+        if (title) title.textContent = this.translateText(RIBBON_STATUS_TEXTS.loaderFailedTitle);
         const copy = this.control("loaderCopy");
         if (copy) copy.textContent = message.slice(0, 220);
-        setProgress(100, "Load failed");
+        setProgress(100, this.translateText(RIBBON_STATUS_TEXTS.loaderFailedLabel));
         this.setStatus(message.slice(0, 180));
       },
     };
@@ -5098,13 +5082,13 @@ class RibbonSurface implements RibbonEditor {
     const stage = typeof step === "number" ? this.stages[Math.max(0, Math.min(this.stages.length - 1, step))] : step;
     if (!stage) return;
     const title = this.control("loaderTitle");
-    if (title && stage.title) title.textContent = stage.title;
+    if (title && stage.title) title.textContent = this.translateText(stage.title);
     const copy = this.control("loaderCopy");
-    if (copy && stage.copy) copy.textContent = stage.copy;
+    if (copy && stage.copy) copy.textContent = this.translateText(stage.copy);
     const bar = this.control("loaderBar");
     if (bar && stage.progress != null) bar.style.width = `${stage.progress}%`;
     const label = this.control("loaderLabel");
-    if (label && stage.label) label.textContent = stage.label;
+    if (label && stage.label) label.textContent = this.translateText(stage.label);
   }
 
   private showFeature(index: number): void {
@@ -5115,8 +5099,8 @@ class RibbonSurface implements RibbonEditor {
     const title = this.control("loaderAdTitle");
     const copy = this.control("loaderAdCopy");
     if (number) number.textContent = feature.number;
-    if (title) title.textContent = feature.title;
-    if (copy) copy.textContent = feature.copy;
+    if (title) title.textContent = this.translateText(feature.title);
+    if (copy) copy.textContent = this.translateText(feature.copy);
     if (card) {
       card.removeAttribute("data-swap");
       void card.offsetWidth;

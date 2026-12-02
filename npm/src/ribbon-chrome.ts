@@ -31,6 +31,7 @@ import { NAV_PANE_HTML } from "./ribbon-navpane.js";
 import { STYLES_PANE_HTML } from "./ribbon-stylespane.js";
 import { MERGE_FIELDS_PANE_HTML } from "./ribbon-mergefields-pane.js";
 import { RULES_MENU_HTML } from "./ribbon-rules-dialog.js";
+import { PREVIEW_TEXTS } from "./ribbon-paragraph-dialog.js";
 
 /** Bumped whenever RIBBON_CSS changes, so a stale injected stylesheet is replaced. */
 export const RIBBON_STYLE_VERSION = "28";
@@ -1952,7 +1953,56 @@ export const RIBBON_STATUS_TEXTS = {
   sameStyle: "(same style)",
   allFonts: "All fonts",
   recentFonts: "Recently used fonts",
+  // The status bar's page and word counts, and the find bar's match count.
+  pageOf: "Page {0} of {1}",
+  continuous: "Continuous",
+  wordCountOne: "{0} word",
+  wordCount: "{0} words",
+  findMatchOf: "{0} of {1}",
+  // The preview paragraphs of the Paragraph and Modify Style dialogs (each repeated to fill its paragraph).
+  ...PREVIEW_TEXTS,
+  // The loading overlay when the engine fails to start.
+  loaderFailedTitle: "The local engine did not start",
+  loaderFailedLabel: "Load failed",
 } as const;
+
+/**
+ * The loading overlay's default stages and rotating feature cards (`RibbonLoaderOptions` replaces
+ * them), written from code: a host's `setLabels` table translates their titles, copy and labels.
+ */
+export const RIBBON_LOADER_STAGES = [
+  {
+    title: "Booting .NET inside your browser",
+    copy: "Streaming the trimmed WebAssembly runtime. No document bytes are sent to a server.",
+    progress: 16,
+    label: "Loading engine",
+  },
+  {
+    title: "Opening the document",
+    copy: "Parsing OOXML parts, styles, numbering, tables, notes, and tracked revisions locally.",
+    progress: 54,
+    label: "Reading document",
+  },
+  {
+    title: "Wiring lossless editing",
+    copy: "Connecting every editable block to its native WordprocessingML anchor.",
+    progress: 84,
+    label: "Mounting editor",
+  },
+  {
+    title: "Your local editor is ready",
+    copy: "Select text, use the ribbon, switch page view, and save a real DOCX.",
+    progress: 100,
+    label: "Ready",
+  },
+] as const;
+
+export const RIBBON_LOADER_FEATURES = [
+  { number: "01", title: "Zero-upload architecture", copy: "Your source file and edits never leave this browser session." },
+  { number: "02", title: "Word-grade OOXML fidelity", copy: "Tables, numbering, footnotes, redlines, comments, and styles stay native." },
+  { number: "03", title: "Surgical editing", copy: "Formatting and text edits target real document anchors instead of flattening the file." },
+  { number: "04", title: "Lossless DOCX out", copy: "Undo, redo, edit, and save a Word document that remains a Word document." },
+] as const;
 
 /** The default hint copy, shown above the document in full chrome. */
 export const RIBBON_HINT_HTML =

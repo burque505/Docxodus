@@ -154,9 +154,24 @@ export const PARAGRAPH_DIALOG_CSS = `
 .dxr-glabel .dxr-launch:hover { color: var(--dxr-ink); }
 `;
 
-const SAMPLE = "Sample Text ".repeat(28);
-const OTHER = "Previous Paragraph ".repeat(14);
-const NEXT = "Following Paragraph ".repeat(14);
+/**
+ * The phrases the Paragraph and Modify Style dialogs' previews repeat (part of `RIBBON_STATUS_TEXTS`;
+ * here, not there, because ribbon-chrome imports this module through the rules dialog).
+ */
+export const PREVIEW_TEXTS = {
+  sampleText: "Sample Text",
+  previousParagraph: "Previous Paragraph",
+  followingParagraph: "Following Paragraph",
+} as const;
+
+/** A preview paragraph's attribute and text: its phrase repeated; `setLabels` refills it in the ribbon's language. */
+export function repeatedPreviewText(phrase: string, count: number): string {
+  return `data-dxr-repeat="${phrase}|${count}">${`${phrase} `.repeat(count)}`;
+}
+
+const SAMPLE = repeatedPreviewText(PREVIEW_TEXTS.sampleText, 28);
+const OTHER = repeatedPreviewText(PREVIEW_TEXTS.previousParagraph, 14);
+const NEXT = repeatedPreviewText(PREVIEW_TEXTS.followingParagraph, 14);
 
 /** The dialog's markup; the ribbon puts it after its own (ids come from `data-dxr`). */
 export const PARAGRAPH_DIALOG_HTML = `
@@ -218,9 +233,9 @@ export const PARAGRAPH_DIALOG_HTML = `
       <fieldset>
         <legend>Preview</legend>
         <div class="dxr-dpreview" aria-hidden="true">
-          <p>${OTHER}</p>
-          <p data-sample>${SAMPLE}</p>
-          <p data-next>${NEXT}</p>
+          <p ${OTHER}</p>
+          <p data-sample ${SAMPLE}</p>
+          <p data-next ${NEXT}</p>
         </div>
       </fieldset>
     </div>

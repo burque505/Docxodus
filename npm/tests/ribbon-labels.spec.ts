@@ -57,4 +57,28 @@ test.describe('ribbon labels', () => {
     await page.evaluate(() => (window as any).__hosted.setLabels({ Home: 'Accueil' }));
     await expect(tab(page, 'home')).toHaveText('Accueil');
   });
+
+  test('text the ribbon writes from code: the status bar, the find count and the dialogs\' previews', async ({ page }) => {
+    await mountHosted(page, {
+      Continuous: 'Continuo', '{0} word': '{0} palabra', '{0} words': '{0} palabras', '{0} of {1}': '{0} de {1}',
+      'Sample Text': 'Texto de ejemplo', 'Previous Paragraph': 'Párrafo anterior',
+    });
+    const hosted = (name: string) => page.locator(`#hosted [data-dxr="${name}"]`);
+    await expect(hosted('pageinfo')).toHaveText('Continuo');
+    await expect(hosted('wordcount')).toHaveText(/^[\d.,\s]+ palabras?$/);
+
+    await hosted('findtoggle').click();
+    await page.keyboard.type('zzqzz');
+    await expect(hosted('findcount')).toHaveText('0 de 0');
+
+    // Each preview paragraph is its phrase repeated, in the labels' language; one without a label stays English.
+    await expect(hosted('paradialog').locator('[data-sample]')).toHaveText(/^Texto de ejemplo Texto de ejemplo/);
+    await expect(hosted('paradialog').locator('[data-dxr-repeat^="Previous Paragraph|"]')).toHaveText(/^Párrafo anterior Párrafo anterior/);
+    await expect(hosted('paradialog').locator('[data-next]')).toHaveText(/^Following Paragraph Following Paragraph/);
+    await expect(hosted('styledialog').locator('[data-dxr-repeat^="Previous Paragraph|"]')).toHaveText(/^Párrafo anterior/);
+
+    // setLabels({}) brings the English back, the previews included.
+    await page.evaluate(() => (window as any).__hosted.setLabels({}));
+    await expect(hosted('paradialog').locator('[data-sample]')).toHaveText(/^Sample Text Sample Text/);
+  });
 });
