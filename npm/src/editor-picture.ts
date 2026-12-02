@@ -6,6 +6,10 @@
  *
  * The overlay is fixed-position in the page's own document and follows the picture through
  * scrolling and resizing, so it works the same in continuous and page view.
+ *
+ * A text box uses the same overlay with a frame: a band along each edge that moves the box (or
+ * selects it, as a click on a text box's border does in Word), dashed while the caret is in the
+ * box's text and solid while the box itself is selected. A box's corners do not keep its shape.
  */
 
 export const PICTURE_SELECTION_CSS = `
@@ -16,12 +20,19 @@ export const PICTURE_SELECTION_CSS = `
   border: 1px dotted #1a73e8; display: none; }
 .docx-picture-overlay[data-dragging] .docx-picture-ghost { display: block; }
 .docx-picture-overlay .docx-picture-handle { position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px;
-  box-sizing: border-box; background: #fff; border: 1px solid #1a73e8; pointer-events: auto; }
+  box-sizing: border-box; background: #fff; border: 1px solid #1a73e8; pointer-events: auto; z-index: 1; }
 .docx-picture-overlay .docx-picture-handle[data-h="n"], .docx-picture-overlay .docx-picture-handle[data-h="s"] { cursor: ns-resize; }
 .docx-picture-overlay .docx-picture-handle[data-h="e"], .docx-picture-overlay .docx-picture-handle[data-h="w"] { cursor: ew-resize; }
 .docx-picture-overlay .docx-picture-handle[data-h="nw"], .docx-picture-overlay .docx-picture-handle[data-h="se"] { cursor: nwse-resize; }
 .docx-picture-overlay .docx-picture-handle[data-h="ne"], .docx-picture-overlay .docx-picture-handle[data-h="sw"] { cursor: nesw-resize; }
 .docx-picture-overlay[data-readonly] .docx-picture-handle { display: none; }
+.docx-picture-overlay[data-editing] { outline-style: dashed; }
+.docx-picture-overlay .docx-picture-edge { position: absolute; display: none; pointer-events: auto; cursor: move; }
+.docx-picture-overlay[data-frame] .docx-picture-edge { display: block; }
+.docx-picture-overlay .docx-picture-edge[data-e="n"] { left: -4px; right: -4px; top: -5px; height: 7px; }
+.docx-picture-overlay .docx-picture-edge[data-e="s"] { left: -4px; right: -4px; bottom: -5px; height: 7px; }
+.docx-picture-overlay .docx-picture-edge[data-e="w"] { top: -4px; bottom: -4px; left: -5px; width: 7px; }
+.docx-picture-overlay .docx-picture-edge[data-e="e"] { top: -4px; bottom: -4px; right: -5px; width: 7px; }
 `;
 
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -36,6 +47,18 @@ export interface PictureOverlayHost {
   resize(widthRatio: number, heightRatio: number): void;
   /** The user dragged a floating picture and let go: how far it went, in screen pixels. */
   move(dxPixels: number, dyPixels: number): void;
+  /** A press on the frame's edge (a text box's border). */
+  framePress?(event: MouseEvent): void;
+}
+
+/** How {@link PictureOverlay.show} draws the overlay. */
+export interface OverlayLook {
+  /** A frame along the edges, as round a text box. */
+  frame?: boolean;
+  /** Dashed: the caret is in the box's text (else the box itself is selected). */
+  editing?: boolean;
+  /** Whether a corner handle keeps the shape (a picture's do; a text box's do not). Default true. */
+  keepShape?: boolean;
 }
 
 /** How far the pointer must go before a press on a picture becomes a move. */
@@ -49,6 +72,7 @@ export class PictureOverlay {
   private readonly ghost: HTMLDivElement;
   private target: HTMLElement | null = null;
   private frame = 0;
+  private keepShape = true;
 
   constructor(private readonly doc: Document, private readonly host: PictureOverlayHost) {
     ensureStyles(doc);
@@ -70,6 +94,17 @@ export class PictureOverlay {
       handle.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
       this.overlay.append(handle);
     }
+    for (const e of ["n", "e", "s", "w"]) {
+      const edge = doc.createElement("div");
+      edge.className = "docx-picture-edge";
+      edge.dataset.e = e;
+      edge.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.host.framePress?.(ev);
+      });
+      this.overlay.append(edge);
+    }
     (doc.body ?? doc.documentElement).append(this.overlay);
     doc.addEventListener("scroll", this.place, true);
     doc.defaultView?.addEventListener("resize", this.place);
@@ -85,8 +120,11 @@ export class PictureOverlay {
     return !!node && this.overlay.contains(node);
   }
 
-  show(picture: HTMLElement, resizable: boolean): void {
+  show(picture: HTMLElement, resizable: boolean, look: OverlayLook = {}): void {
     this.target = picture;
+    this.keepShape = look.keepShape ?? true;
+    this.overlay.toggleAttribute("data-frame", !!look.frame);
+    this.overlay.toggleAttribute("data-editing", !!look.frame && !!look.editing);
     this.overlay.toggleAttribute("data-readonly", !resizable);
     this.overlay.hidden = false;
     this.place();
@@ -206,7 +244,7 @@ export class PictureOverlay {
       const dy = (e.clientY - ev.clientY) * (fy === 0 ? -1 : 1);
       let w = horizontal ? Math.max(MIN_PIXELS, start.width + dx) : start.width;
       let h2 = vertical ? Math.max(MIN_PIXELS, start.height + dy) : start.height;
-      if (corner) {
+      if (corner && this.keepShape) {
         // A corner keeps the shape: follow whichever way the pointer moved further.
         const ratio = Math.max(w / start.width, h2 / start.height);
         w = Math.max(MIN_PIXELS, start.width * ratio);

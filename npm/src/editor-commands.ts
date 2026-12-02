@@ -12,7 +12,7 @@
  * matching ribbon control is.
  */
 import type { DocxEditor, EditorAlignment, EditorPageSetup, EditorParagraphFormat, FormatKey, PasteFormatting } from "./editor.js";
-import type { FloatingImageLayout, ListFormat, ListLevelSpec, NumberFormat, TableBorderSpec, TableOfContentsOptions, TableOfFiguresOptions, CaptionOptions, StyleDefinitionOp, TablePropertiesOp, TableRowOptions, CellPropertiesOp } from "./types.js";
+import type { FloatingImageLayout, TextBoxFormat, ListFormat, ListLevelSpec, NumberFormat, TableBorderSpec, TableOfContentsOptions, TableOfFiguresOptions, CaptionOptions, StyleDefinitionOp, TablePropertiesOp, TableRowOptions, CellPropertiesOp } from "./types.js";
 import { TrackedChangeMode } from "./types.js";
 import { FIND_OPTION_KEYS, type FindOptions } from "./find-query.js";
 import { CROSS_REFERENCE_INSERTS, CROSS_REFERENCE_TYPES, crossReferenceOptionsFor, crossReferencePart } from "./cross-reference.js";
@@ -50,7 +50,7 @@ export interface EditorCommandInfo {
   /** The name `exec` takes, e.g. `"bold"`. */
   name: string;
   /** Where it belongs, as the ribbon groups its controls: `"font"`, `"paragraph"`, `"insert"`,
-   *  `"layout"`, `"table"`, `"picture"`, `"review"`, `"edit"`, `"view"`, `"query"`. A query only reads the
+   *  `"layout"`, `"table"`, `"picture"`, `"shape"`, `"review"`, `"edit"`, `"view"`, `"query"`. A query only reads the
    *  document. */
   group: string;
   /** What it does, in a sentence. */
@@ -890,6 +890,30 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     group: "picture", description: "Delete the selected picture.", args: {},
     run: (e) => must(e.removePicture(), "deletePicture", "select a picture first"),
   },
+  selectTextBox: {
+    group: "shape", description: "Select a text box, as Esc in its text or a click on its border does: the one the caret is in, or the body's index-th (0 = the first).",
+    args: { "index?": "number" },
+    run: (e, a) => {
+      const index = a.optNumber("index");
+      must(e.selectTextBox(index === undefined ? undefined : Math.trunc(index)), "selectTextBox", "put the caret in a text box, or give the index of one");
+    },
+  },
+  textBoxFormat: {
+    group: "shape", description: "Word's Shape Format tab on the text box the caret is in (or the selected one): any of widthPoints, heightPoints, autoFit, fillColor and lineColor (RRGGBB or none), lineWidthPoints, leftInsetPoints, topInsetPoints, rightInsetPoints, bottomInsetPoints, verticalAnchor (top|center|bottom), floatingLayout (a FloatingImageLayout, offsets in EMUs).",
+    args: { format: "object" },
+    run: (e, a) => must(e.setTextBoxFormat(a.object("format") as TextBoxFormat), "textBoxFormat",
+      "put the caret in a text box or select one; check the values (sizes up to 1584 points, colors RRGGBB or none)"),
+  },
+  textBoxWrap: {
+    group: "shape", description: "Word's Wrap Text for the text box the caret is in (or the selected one); a floating box only.",
+    args: { wrap: PICTURE_WRAPS.filter((w) => w !== "inline").join("|") },
+    run: (e, a) => must(e.setTextBoxWrap(a.oneOf("wrap", PICTURE_WRAPS)), "textBoxWrap",
+      "put the caret in a floating text box or select one"),
+  },
+  deleteTextBox: {
+    group: "shape", description: "Delete the text box the caret is in (or the selected one), with its text.", args: {},
+    run: (e) => must(e.removeTextBox(), "deleteTextBox", "put the caret in a text box or select one"),
+  },
 
   // ── view ──
   zoom: { group: "view", description: "Set the zoom (1 = 100%).", args: { scale: "number" }, run: (e, a) => e.setZoom(a.number("scale")) },
@@ -951,6 +975,10 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   picture: {
     group: "query", description: "The selected picture: id, wrap, size in points, alt text, title, layout, what can change.",
     args: {}, returns: "object, or null", run: (e) => e.selectedPicture(),
+  },
+  selectedTextBox: {
+    group: "query", description: "The text box the caret is in, or the selected one: id, selected, wrap, size in points, autoFit, layout, fill and line, inner margins, verticalAnchor, what can change.",
+    args: {}, returns: "object, or null", run: (e) => e.selectedTextBox(),
   },
   outline: {
     group: "query", description: "The document's headings, as the Navigation Pane lists them: level (1-9) and text.",

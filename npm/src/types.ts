@@ -2558,6 +2558,46 @@ export interface ImageInsertOptions {
   floatingLayout?: FloatingImageLayout;
 }
 
+/** Where a text box's text sits up and down in it. */
+export type TextBoxVerticalAnchor = "top" | "center" | "bottom";
+
+/** One DrawingML text box, as `ListTextBoxes` reports it (sizes and insets in points; colors `RRGGBB`,
+ *  `none`, or absent where the shape's style decides). */
+export interface TextBoxOccurrence {
+  id: string; owningPartUri: string; scope: string;
+  /** The paragraph the box is anchored in, and where in its text. */
+  anchorId: string; span: CharSpan;
+  /** The box's own first paragraph. */
+  firstParagraphAnchorId?: string;
+  placement: ImagePlacement; canMutate: boolean; unsupportedReason?: string;
+  widthPoints?: number; heightPoints?: number; autoFit: boolean;
+  floatingLayout?: FloatingImageLayout; floatingLayoutSupported: boolean;
+  fillColor?: string; lineColor?: string; lineWidthPoints?: number;
+  leftInsetPoints: number; topInsetPoints: number; rightInsetPoints: number; bottomInsetPoints: number;
+  verticalAnchor: TextBoxVerticalAnchor;
+  /** Word also wrote the box in VML for older readers (dropped when the box is formatted). */
+  hasFallback: boolean;
+}
+
+/** Changes for `SetTextBoxFormat` (Word's Shape Format tab): what is left out stays as it is. */
+export interface TextBoxFormat {
+  widthPoints?: number;
+  heightPoints?: number;
+  /** Word's "Resize shape to fit text". */
+  autoFit?: boolean;
+  floatingLayout?: FloatingImageLayout;
+  /** `RRGGBB` or `none`. */
+  fillColor?: string;
+  /** `RRGGBB` or `none`. */
+  lineColor?: string;
+  lineWidthPoints?: number;
+  leftInsetPoints?: number;
+  topInsetPoints?: number;
+  rightInsetPoints?: number;
+  bottomInsetPoints?: number;
+  verticalAnchor?: TextBoxVerticalAnchor;
+}
+
 /** Word's Insert > Text Box (DocxSession.InsertTextBox). Sizes in points; the box is sized to its text. */
 export interface TextBoxInsertOptions {
   /** Width: 180 (2.5 inches) unless given. */

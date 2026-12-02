@@ -1014,6 +1014,7 @@ export const RIBBON_HTML = `
     <button type="button" class="dxr-tab" role="tab" data-tab="table" data-contextual aria-selected="false" hidden>Table</button>
     <button type="button" class="dxr-tab" role="tab" data-tab="headerfooter" data-contextual aria-selected="false" hidden>Header &amp; Footer</button>
     <button type="button" class="dxr-tab" role="tab" data-tab="picture" data-contextual aria-selected="false" hidden>Picture Format</button>
+    <button type="button" class="dxr-tab" role="tab" data-tab="shape" data-contextual aria-selected="false" hidden>Shape Format</button>
     <button type="button" class="dxr-tab" role="tab" data-tab="outlining" data-contextual aria-selected="false" hidden>Outlining</button>
   </div>
 
@@ -1650,6 +1651,88 @@ export const RIBBON_HTML = `
       </div>
     </div>
 
+    <!-- SHAPE FORMAT (contextual) ────────────────────────────────────────────
+         Word's Shape Format tab while the caret is in a text box or a box is selected: fill and
+         outline, wrapping, where the text sits and how far from the border, size and fit, delete. -->
+    <div class="dxr-panel" data-panel="shape">
+      <div class="dxr-group">
+        <span class="dxr-glabel">Shape Styles</span>
+        <div class="dxr-row">
+          <span class="dxr-swatch" title="Shape fill">
+            <button type="button" class="dxr-icon" data-dxr="shapefillbtn" aria-label="Shape fill">&#9632;</button>
+            <span class="dxr-swatch-bar" data-dxr="shapefillbar"></span>
+            <input type="color" data-dxr="shapefill" value="#ffffff" aria-label="Pick a shape fill" />
+          </span>
+          <button type="button" data-dxr="shapenofill" title="No fill: the page shows through the box">No Fill</button>
+        </div>
+        <div class="dxr-row">
+          <span class="dxr-swatch" title="Shape outline">
+            <button type="button" class="dxr-icon" data-dxr="shapelinebtn" aria-label="Shape outline">&#9633;</button>
+            <span class="dxr-swatch-bar" data-dxr="shapelinebar"></span>
+            <input type="color" data-dxr="shapeline" value="#000000" aria-label="Pick a shape outline" />
+          </span>
+          <select data-dxr="shapeweight" title="How thick the outline is">
+            <option value="">Weight</option>
+            <option value="0.25">&#188; pt</option>
+            <option value="0.5">&#189; pt</option>
+            <option value="0.75">&#190; pt</option>
+            <option value="1">1 pt</option>
+            <option value="1.5">1&#189; pt</option>
+            <option value="2.25">2&#188; pt</option>
+            <option value="3">3 pt</option>
+            <option value="4.5">4&#189; pt</option>
+            <option value="6">6 pt</option>
+          </select>
+          <button type="button" data-dxr="shapenoline" title="No outline round the box">No Outline</button>
+        </div>
+      </div>
+      <div class="dxr-group">
+        <span class="dxr-glabel">Arrange</span>
+        <div class="dxr-row">
+          <select data-dxr="shapewrap" title="How the text flows around the box">
+            <option value="square">Square</option>
+            <option value="tight">Tight</option>
+            <option value="through">Through</option>
+            <option value="topAndBottom">Top and Bottom</option>
+            <option value="behind">Behind Text</option>
+            <option value="inFront">In Front of Text</option>
+          </select>
+        </div>
+        <div class="dxr-row">
+          <button type="button" data-dxr="shapedelete" class="dxr-danger" title="Delete the text box and its text">Delete</button>
+        </div>
+      </div>
+      <div class="dxr-group">
+        <span class="dxr-glabel">Text</span>
+        <div class="dxr-row">
+          <select data-dxr="shapevalign" title="Where the text sits up and down in the box">
+            <option value="top">Top</option>
+            <option value="center">Middle</option>
+            <option value="bottom">Bottom</option>
+          </select>
+        </div>
+        <div class="dxr-row">
+          <select data-dxr="shapemargins" title="How far the text keeps from the box's border">
+            <option value="">Margins</option>
+            <option value="normal">Normal</option>
+            <option value="narrow">Narrow</option>
+            <option value="wide">Wide</option>
+            <option value="none">None</option>
+          </select>
+        </div>
+      </div>
+      <div class="dxr-group">
+        <span class="dxr-glabel">Size</span>
+        <div class="dxr-row">
+          <label class="dxr-toggle">Height <input data-dxr="shapeheight" type="text" autocomplete="off" title="The box's height (the box no longer fits its text)" /></label>
+          <label class="dxr-toggle">Width <input data-dxr="shapewidth" type="text" autocomplete="off" title="The box's width" /></label>
+        </div>
+        <div class="dxr-row">
+          <label class="dxr-toggle" title="The box grows and shrinks with its text"><input data-dxr="shapefit" type="checkbox" /> Resize to fit text</label>
+        </div>
+      </div>
+    </div>
+
     <!-- HEADER & FOOTER (contextual) ────────────────────────────────────────
          Word's Header & Footer Tools: the two option checkboxes, page-number fields,
          navigation between the stories, and Close. -->
@@ -1935,6 +2018,7 @@ ${RULES_MENU_HTML}
  */
 export const RIBBON_STATUS_TEXTS = {
   pictureRefused: "This picture cannot be changed that way",
+  textBoxRefused: "This text box cannot be changed that way",
   breakRefused: "A break goes in a body paragraph, not in a table, header or footer, nor while changes are tracked",
   columnsRefused: "Columns go in the body, each at least half an inch wide, and a new section cannot start while changes are tracked",
   lineNumbersPageView: "Line numbers show in page view",

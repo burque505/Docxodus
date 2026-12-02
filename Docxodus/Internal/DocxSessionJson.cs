@@ -1343,6 +1343,80 @@ internal static class DocxSessionJson
         };
     }
 
+    /// <summary><c>{"widthPoints","heightPoints","autoFit","floatingLayout","fillColor","lineColor",
+    /// "lineWidthPoints","leftInsetPoints","topInsetPoints","rightInsetPoints","bottomInsetPoints",
+    /// "verticalAnchor":"top|center|bottom"}</c>, every member optional (see <see cref="TextBoxFormat"/>).</summary>
+    public static TextBoxFormat ParseTextBoxFormat(string json)
+    {
+        using var document = JsonDocument.Parse(string.IsNullOrEmpty(json) ? "{}" : json);
+        var root = document.RootElement;
+        RequireObject(root, "text box format");
+        bool? autoFit = root.TryGetProperty("autoFit", out var fit) && fit.ValueKind != JsonValueKind.Null
+            ? StrictBool(root, "autoFit", false) : null;
+        var anchor = StrictString(root, "verticalAnchor", null);
+        return new TextBoxFormat
+        {
+            WidthPoints = StrictDoubleNullable(root, "widthPoints"),
+            HeightPoints = StrictDoubleNullable(root, "heightPoints"),
+            AutoFit = autoFit,
+            FloatingLayout = ParseOptionalFloatingImageLayout(root),
+            FillColor = StrictString(root, "fillColor", null),
+            LineColor = StrictString(root, "lineColor", null),
+            LineWidthPoints = StrictDoubleNullable(root, "lineWidthPoints"),
+            LeftInsetPoints = StrictDoubleNullable(root, "leftInsetPoints"),
+            TopInsetPoints = StrictDoubleNullable(root, "topInsetPoints"),
+            RightInsetPoints = StrictDoubleNullable(root, "rightInsetPoints"),
+            BottomInsetPoints = StrictDoubleNullable(root, "bottomInsetPoints"),
+            VerticalAnchor = anchor switch
+            {
+                null => null,
+                "top" => TextBoxVerticalAnchor.Top,
+                "center" => TextBoxVerticalAnchor.Center,
+                "bottom" => TextBoxVerticalAnchor.Bottom,
+                _ => throw new System.ArgumentException("verticalAnchor must be top, center or bottom"),
+            },
+        };
+    }
+
+    public static string SerializeTextBoxes(IReadOnlyList<TextBoxOccurrence> boxes)
+    {
+        var sb = new StringBuilder(boxes.Count * 600 + 2).Append('[');
+        for (int i = 0; i < boxes.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var box = boxes[i];
+            sb.Append("{\"id\":").Append(JsonString(box.Id))
+              .Append(",\"owningPartUri\":").Append(JsonString(box.OwningPartUri))
+              .Append(",\"scope\":").Append(JsonString(box.Scope))
+              .Append(",\"anchorId\":").Append(JsonString(box.AnchorId))
+              .Append(",\"span\":{\"start\":").Append(box.Span.Start)
+              .Append(",\"length\":").Append(box.Span.Length).Append('}');
+            AppendString(sb, "firstParagraphAnchorId", box.FirstParagraphAnchorId);
+            sb.Append(",\"placement\":").Append(JsonString(ToSnake(box.Placement.ToString())))
+              .Append(",\"canMutate\":").Append(box.CanMutate ? "true" : "false");
+            AppendString(sb, "unsupportedReason", box.UnsupportedReason);
+            AppendNullableDouble(sb, "widthPoints", box.WidthPoints);
+            AppendNullableDouble(sb, "heightPoints", box.HeightPoints);
+            sb.Append(",\"autoFit\":").Append(box.AutoFit ? "true" : "false");
+            if (box.FloatingLayout is not null)
+            {
+                sb.Append(",\"floatingLayout\":");
+                AppendFloatingLayout(sb, box.FloatingLayout);
+            }
+            sb.Append(",\"floatingLayoutSupported\":").Append(box.FloatingLayoutSupported ? "true" : "false");
+            AppendString(sb, "fillColor", box.FillColor);
+            AppendString(sb, "lineColor", box.LineColor);
+            AppendNullableDouble(sb, "lineWidthPoints", box.LineWidthPoints);
+            AppendNullableDouble(sb, "leftInsetPoints", box.LeftInsetPoints);
+            AppendNullableDouble(sb, "topInsetPoints", box.TopInsetPoints);
+            AppendNullableDouble(sb, "rightInsetPoints", box.RightInsetPoints);
+            AppendNullableDouble(sb, "bottomInsetPoints", box.BottomInsetPoints);
+            sb.Append(",\"verticalAnchor\":").Append(JsonString(box.VerticalAnchor.ToString().ToLowerInvariant()))
+              .Append(",\"hasFallback\":").Append(box.HasFallback ? "true" : "false").Append('}');
+        }
+        return sb.Append(']').ToString();
+    }
+
     private static FloatingImageLayout? ParseOptionalFloatingImageLayout(JsonElement root)
     {
         if (!root.TryGetProperty("floatingLayout", out var layout)) return null;

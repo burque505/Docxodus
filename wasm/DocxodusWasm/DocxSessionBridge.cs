@@ -917,6 +917,19 @@ public static partial class DocxSessionBridge
     public static string InsertTextBox(int h, string anchor, int characterOffset, string optionsJson) =>
         DocxSessionOps.InsertTextBox(h, anchor, characterOffset, optionsJson);
 
+    /// <summary>Bridge for <see cref="DocxSession.ListTextBoxes"/> (all stories).</summary>
+    [JSExport]
+    public static string ListTextBoxes(int h) => DocxSessionOps.ListTextBoxes(h);
+
+    /// <summary>Bridge for <see cref="DocxSession.SetTextBoxFormat"/>: Word's Shape Format tab on a text box.</summary>
+    [JSExport]
+    public static string SetTextBoxFormat(int h, string textBoxId, string formatJson) =>
+        DocxSessionOps.SetTextBoxFormat(h, textBoxId, formatJson);
+
+    /// <summary>Bridge for <see cref="DocxSession.RemoveTextBox"/>.</summary>
+    [JSExport]
+    public static string RemoveTextBox(int h, string textBoxId) => DocxSessionOps.RemoveTextBox(h, textBoxId);
+
     [JSExport]
     public static string InsertHtml(int h, string anchor, int characterOffset, int replaceLength,
         string html, string optionsJson) =>

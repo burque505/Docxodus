@@ -85,7 +85,8 @@ import { Ruler, RULER_CSS } from "./ruler.js";
 import { TABLE_DIALOG_CSS, TABLE_DIALOG_HTML, TableDialog, type TableDialogResult, type TableDialogTab } from "./ribbon-table-dialog.js";
 import { PICTURE_DIALOG_CSS, PICTURE_DIALOG_HTML, PICTURE_MENU_HTML, PictureDialog, type PictureDialogResult, type PictureDialogTab } from "./ribbon-picture-dialog.js";
 import { formatLength, parseLength } from "./ribbon-paragraph-dialog.js";
-import type { PictureInfo, PictureWrap } from "./editor.js";
+import type { PictureInfo, PictureWrap, TextBoxInfo } from "./editor.js";
+import type { TextBoxFormat, TextBoxVerticalAnchor } from "./types.js";
 export type { MeasurementUnit } from "./ribbon-paragraph-dialog.js";
 
 // Re-exported so the IIFE bundle built from this module (window.DocxodusEditor)
@@ -1323,6 +1324,7 @@ class RibbonSurface implements RibbonEditor {
       showFormattingMarks: this.showMarks,
       onFormattingMarksChange: (on) => this.marksChanged(on),
       onPictureChange: (picture) => this.pictureChanged(picture),
+      onTextBoxChange: (box) => this.textBoxChanged(box),
       commentInitials: this.initials,
     };
   }
@@ -1936,6 +1938,141 @@ class RibbonSurface implements RibbonEditor {
       const { altText, title } = result.altText;
       this.pictureCommand("alt text", (l) => l.setPictureAltText(altText, title), cmd("pictureAltText", { altText, title }));
     }
+  }
+
+  // ── Shape Format (contextual), for text boxes ─────────────────
+
+  /** Word's inner margins for a box, left/right and top/bottom, in points. */
+  private static readonly BOX_MARGINS: Record<string, [number, number]> = {
+    normal: [7.2, 3.6], narrow: [3.6, 1.8], wide: [14.4, 7.2], none: [0, 0],
+  };
+
+  /** The caret went into a text box or left it, a box was selected, or the box changed. */
+  private textBoxChanged(info: TextBoxInfo | null): void {
+    const tab = this.element.querySelector<HTMLElement>('.dxr-tab[data-tab="shape"]');
+    if (tab) {
+      tab.hidden = !info;
+      if (!info && tab.getAttribute("aria-selected") === "true") this.selectTab("home");
+    }
+    if (!info) return;
+    const doc = this.element.ownerDocument;
+    const can = info.can.format;
+    const hex = (color: string | null): string | null => color && color !== "none" ? `#${color.toLowerCase()}` : null;
+    for (const [name, bar, color] of [["shapefill", "shapefillbar", info.fillColor], ["shapeline", "shapelinebar", info.lineColor]] as const) {
+      const input = this.require<HTMLInputElement>(name);
+      const value = hex(color);
+      if (value) input.value = value;
+      this.require(bar).style.setProperty("--dxr-swatch", value ?? "transparent");
+      input.disabled = !can;
+    }
+    const weight = this.require<HTMLSelectElement>("shapeweight");
+    const points = info.lineColor === "none" ? null : info.lineWidthPoints;
+    weight.value = Array.from(weight.options).find((o) => o.value && points !== null && Math.abs(Number(o.value) - points) < 0.01)?.value ?? "";
+    const wrap = this.require<HTMLSelectElement>("shapewrap");
+    wrap.value = info.wrap ?? "";
+    wrap.disabled = !info.can.layout;
+    this.require<HTMLSelectElement>("shapevalign").value = info.verticalAnchor;
+    const margins = this.require<HTMLSelectElement>("shapemargins");
+    margins.value = Object.entries(RibbonSurface.BOX_MARGINS).find(([, [side, edge]]) =>
+      Math.abs(info.insets.left - side) < 0.05 && Math.abs(info.insets.right - side) < 0.05
+      && Math.abs(info.insets.top - edge) < 0.05 && Math.abs(info.insets.bottom - edge) < 0.05)?.[0] ?? "";
+    for (const [name, value] of [["shapeheight", info.heightPoints], ["shapewidth", info.widthPoints]] as const) {
+      const input = this.require<HTMLInputElement>(name);
+      if (doc.activeElement !== input) input.value = value === null ? "" : formatLength(value * 20, this.pictureUnit);
+      input.disabled = !can;
+    }
+    const fit = this.require<HTMLInputElement>("shapefit");
+    fit.checked = info.autoFit;
+    for (const name of ["shapefillbtn", "shapenofill", "shapelinebtn", "shapenoline", "shapevalign", "shapemargins", "shapefit"])
+      this.require<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>(name).disabled = !can;
+    weight.disabled = !can;
+    this.require<HTMLButtonElement>("shapedelete").disabled = !info.can.remove;
+  }
+
+  /** Run one text box change as a ribbon command; a refusal says so on the status line. */
+  private textBoxCommand(label: string, change: (live: DocxEditor) => boolean, command: RibbonCommand): void {
+    const live = this.live;
+    if (!live) return;
+    let refused = false;
+    this.run(label, () => {
+      refused = !change(live);
+      if (refused) this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.textBoxRefused));
+    }, () => refused ? undefined : command);
+  }
+
+  private textBoxFormat(label: string, format: TextBoxFormat): void {
+    this.textBoxCommand(label, (l) => l.setTextBoxFormat(format), cmd("textBoxFormat", { format: { ...format } as Record<string, unknown> }));
+  }
+
+  private wireTextBox(): void {
+    // Colour pickers: the native input takes the focus, so the box the editor is on is what changes.
+    for (const [name, bar, button, key, label] of [
+      ["shapefill", "shapefillbar", "shapefillbtn", "fillColor", "shape fill"],
+      ["shapeline", "shapelinebar", "shapelinebtn", "lineColor", "shape outline"],
+    ] as const) {
+      const input = this.require<HTMLInputElement>(name);
+      const apply = (): void => this.textBoxFormat(label, { [key]: input.value.replace("#", "").toUpperCase() });
+      input.addEventListener("input", () => this.require(bar).style.setProperty("--dxr-swatch", input.value));
+      input.addEventListener("change", () => {
+        this.require(bar).style.setProperty("--dxr-swatch", input.value);
+        apply();
+      });
+      const swatch = this.require(button);
+      this.keepSelection(swatch);
+      swatch.addEventListener("click", apply);
+    }
+    for (const [name, key, label] of [["shapenofill", "fillColor", "no fill"], ["shapenoline", "lineColor", "no outline"]] as const) {
+      const button = this.require(name);
+      this.keepSelection(button);
+      button.addEventListener("click", () => this.textBoxFormat(label, { [key]: "none" }));
+    }
+    const weight = this.require<HTMLSelectElement>("shapeweight");
+    weight.addEventListener("change", () => {
+      const points = Number(weight.value);
+      if (!weight.value || !(points > 0)) return;
+      // (a weight for a box with no outline gives it the colour on the swatch)
+      const info = this.live?.selectedTextBox();
+      const color = info?.lineColor === "none" || !info?.lineColor
+        ? { lineColor: this.require<HTMLInputElement>("shapeline").value.replace("#", "").toUpperCase() } : {};
+      this.textBoxFormat("outline weight", { lineWidthPoints: points, ...color });
+    });
+    const wrap = this.require<HTMLSelectElement>("shapewrap");
+    wrap.addEventListener("change", () => {
+      const value = wrap.value as PictureWrap;
+      if (value) this.textBoxCommand("text box wrap", (l) => l.setTextBoxWrap(value), cmd("textBoxWrap", { wrap: value }));
+    });
+    const valign = this.require<HTMLSelectElement>("shapevalign");
+    valign.addEventListener("change", () =>
+      this.textBoxFormat("align text", { verticalAnchor: valign.value as TextBoxVerticalAnchor }));
+    const margins = this.require<HTMLSelectElement>("shapemargins");
+    margins.addEventListener("change", () => {
+      const preset = RibbonSurface.BOX_MARGINS[margins.value];
+      if (!preset) return;
+      const [side, edge] = preset;
+      this.textBoxFormat("text box margins", { leftInsetPoints: side, rightInsetPoints: side, topInsetPoints: edge, bottomInsetPoints: edge });
+    });
+    for (const [name, side] of [["shapeheight", "height"], ["shapewidth", "width"]] as const) {
+      const input = this.require<HTMLInputElement>(name);
+      input.addEventListener("change", () => {
+        const twips = parseLength(input.value, this.pictureUnit);
+        if (twips === null || twips <= 0) {
+          this.textBoxChanged(this.live?.selectedTextBox() ?? null);
+          return;
+        }
+        const points = Math.round((twips / 20) * 100) / 100;
+        // A height of its own: the box no longer grows with its text (as in Word).
+        this.textBoxFormat("text box size", side === "height" ? { heightPoints: points, autoFit: false } : { widthPoints: points });
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") { event.preventDefault(); input.dispatchEvent(new Event("change")); }
+      });
+    }
+    const fit = this.require<HTMLInputElement>("shapefit");
+    fit.addEventListener("change", () => this.textBoxFormat("resize to fit text", { autoFit: fit.checked }));
+    const remove = this.require("shapedelete");
+    this.keepSelection(remove);
+    remove.addEventListener("click", () =>
+      this.textBoxCommand("delete text box", (l) => l.removeTextBox(), cmd("deleteTextBox")));
   }
 
   openPictureDialog(tab: "size" | "layout" | "alt" = "size"): boolean {
@@ -3386,6 +3523,7 @@ class RibbonSurface implements RibbonEditor {
     this.scheduleRuler();
     this.pictureUnit = unit;
     this.pictureChanged(this.live?.selectedPicture() ?? null);
+    this.textBoxChanged(this.live?.selectedTextBox() ?? null);
   }
 
   private wire(): void {
@@ -3394,6 +3532,7 @@ class RibbonSurface implements RibbonEditor {
     this.wireListDialog();
     this.wireColumns();
     this.wirePicture();
+    this.wireTextBox();
     this.wireTable();
     this.wireLineNumbers();
     this.wireBookmarks();

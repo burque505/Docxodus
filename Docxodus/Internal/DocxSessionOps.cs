@@ -1303,6 +1303,27 @@ internal static class DocxSessionOps
         }
     }
 
+    public static string ListTextBoxes(int handle, ProjectionScopes scopes = ProjectionScopes.All) =>
+        DocxSessionJson.SerializeTextBoxes(SessionRegistry.Get(handle).ListTextBoxes(scopes));
+
+    public static string SetTextBoxFormat(int handle, string textBoxId, string formatJson)
+    {
+        try
+        {
+            return DocxSessionJson.Serialize(SessionRegistry.Get(handle).SetTextBoxFormat(
+                textBoxId, DocxSessionJson.ParseTextBoxFormat(formatJson)));
+        }
+        catch (System.Exception ex) when (ex is System.Text.Json.JsonException or System.ArgumentException
+            or System.OverflowException)
+        {
+            return DocxSessionJson.Serialize(EditResult.Fail(EditErrorCode.InvalidImageLayout,
+                $"invalid text box format JSON: {ex.Message}"));
+        }
+    }
+
+    public static string RemoveTextBox(int handle, string textBoxId) =>
+        DocxSessionJson.Serialize(SessionRegistry.Get(handle).RemoveTextBox(textBoxId));
+
     public static string RemoveImage(int handle, string imageId) =>
         DocxSessionJson.Serialize(SessionRegistry.Get(handle).RemoveImage(imageId));
 

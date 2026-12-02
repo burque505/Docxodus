@@ -56,6 +56,9 @@ import type {
   OutlineEntry,
   ImageInsertOptions,
   TextBoxInsertOptions,
+  TextBoxOccurrence,
+  TextBoxFormat,
+  TextBoxVerticalAnchor,
   ImageOccurrence,
   FloatingImageLayout,
   ListFormat,
@@ -295,6 +298,9 @@ export interface DocxEditorExports {
     ListImages?: (handle: number, scopes: number) => string;
     /** Word's Insert > Text Box (fork); `created[0]` is the box's first paragraph. */
     InsertTextBox?: (handle: number, anchor: string, characterOffset: number, optionsJson: string) => string;
+    ListTextBoxes?: (handle: number) => string;
+    SetTextBoxFormat?: (handle: number, textBoxId: string, formatJson: string) => string;
+    RemoveTextBox?: (handle: number, textBoxId: string) => string;
     SetImageDimensions?: (handle: number, imageId: string, dimensionsJson: string) => string;
     SetImageMetadata?: (handle: number, imageId: string, altText: string | null, title: string | null) => string;
     SetImageFloatingLayout?: (handle: number, imageId: string, layoutJson: string) => string;
@@ -483,6 +489,9 @@ export interface DocxEditorOptions {
   onFormattingMarksChange?: (on: boolean) => void;
   /** Called when a picture is selected or deselected, and after the selected picture changes. */
   onPictureChange?: (picture: PictureInfo | null) => void;
+  /** Called when the caret goes into a text box or leaves it, when a box is selected or deselected,
+   *  and after the box changes (Word's Shape Format tab). */
+  onTextBoxChange?: (box: TextBoxInfo | null) => void;
   /**
    * Find the bytes of a pasted picture the page cannot fetch itself, such as Word's
    * `file:///…/clip_image001.png`: a `data:` URL, or null to leave the picture out. Pictures on
@@ -973,6 +982,79 @@ function pictureInfoOf(occurrence: ImageOccurrence): PictureInfo {
   };
 }
 
+/** The text box the caret is in, or the selected one, as the Shape Format tab shows it. */
+export interface TextBoxInfo {
+  /** The engine's text box id. */
+  id: string;
+  /** The box itself is selected (Esc, or a click on its border); false while the caret is in its text. */
+  selected: boolean;
+  /** How text wraps it; null for an inline box or a wrapping the editor cannot change. */
+  wrap: PictureWrap | null;
+  /** Its size in points (the height as drawn when the box fits its text). */
+  widthPoints: number | null;
+  heightPoints: number | null;
+  /** Word's "Resize shape to fit text". */
+  autoFit: boolean;
+  /** Where a floating box sits and how text wraps round it; null for an inline one. */
+  layout: FloatingImageLayout | null;
+  /** `RRGGBB`, `none`, or null where the shape's style decides. */
+  fillColor: string | null;
+  lineColor: string | null;
+  lineWidthPoints: number | null;
+  /** Inner margins, in points. */
+  insets: { left: number; top: number; right: number; bottom: number };
+  verticalAnchor: TextBoxVerticalAnchor;
+  /** What can be changed. */
+  can: { format: boolean; layout: boolean; remove: boolean };
+}
+
+function textBoxInfoOf(box: TextBoxOccurrence, selected: boolean, drawnHeight: number | null): TextBoxInfo {
+  const floating = box.placement === "floating";
+  return {
+    id: box.id,
+    selected,
+    wrap: floating ? wrapOf({ placement: box.placement, floatingLayout: box.floatingLayout } as ImageOccurrence) : null,
+    widthPoints: box.widthPoints ?? null,
+    heightPoints: box.autoFit && drawnHeight ? drawnHeight : box.heightPoints ?? null,
+    autoFit: box.autoFit,
+    layout: floating ? box.floatingLayout ?? null : null,
+    fillColor: box.fillColor ?? null,
+    lineColor: box.lineColor ?? null,
+    lineWidthPoints: box.lineWidthPoints ?? null,
+    insets: { left: box.leftInsetPoints, top: box.topInsetPoints, right: box.rightInsetPoints, bottom: box.bottomInsetPoints },
+    verticalAnchor: box.verticalAnchor,
+    can: {
+      format: box.canMutate,
+      layout: box.canMutate && floating && box.floatingLayoutSupported,
+      // (a linked box can be deleted, though not formatted)
+      remove: box.canMutate || (box.unsupportedReason ?? "").startsWith("linked"),
+    },
+  };
+}
+
+/**
+ * Where a floating drawing (a picture, a text box) dragged `dxPixels`, `dyPixels` from `rect` goes: across
+ * from the page's edge, and down from its own paragraph (so it still travels with its text), as Word keeps it.
+ */
+function draggedLayout(rect: DOMRect, where: { page: HTMLElement; paragraph: HTMLElement }, base: FloatingImageLayout,
+  pixelsPerPoint: number, dxPixels: number, dyPixels: number): FloatingImageLayout {
+  // Across from the page's edge; down from the same paragraph box page view measures from.
+  const left = (rect.left + dxPixels - where.page.getBoundingClientRect().left) / pixelsPerPoint;
+  const top = (rect.top + dyPixels - where.paragraph.getBoundingClientRect().top) / pixelsPerPoint;
+  const emu = (points: number): number => Math.round(points * 12700);
+  // Text wraps round a square, tight or through drawing as round a float at a column edge,
+  // so across the page it goes to whichever edge it was dropped nearer; down, it goes where it was dropped.
+  const pageRect = where.page.getBoundingClientRect();
+  const across: Partial<FloatingImageLayout> = base.wrapMode === "square" || base.wrapMode === "tight" || base.wrapMode === "through"
+    ? { horizontalRelativeFrom: "column", horizontalOffsetEmu: null,
+        horizontalAlignment: rect.left + dxPixels + rect.width / 2 <= pageRect.left + pageRect.width / 2 ? "left" : "right" }
+    : { horizontalRelativeFrom: "page", horizontalOffsetEmu: emu(left), horizontalAlignment: null };
+  return {
+    ...base, ...across,
+    verticalRelativeFrom: "paragraph", verticalOffsetEmu: emu(top), verticalAlignment: null,
+  };
+}
+
 /** A layout as the engine takes it back: the read-only raw tokens left out. */
 function writableLayout(layout: FloatingImageLayout): FloatingImageLayout {
   const copy: Record<string, unknown> = { ...layout };
@@ -1082,8 +1164,8 @@ function isTextBox(node: Node): boolean {
 }
 
 /** The text box `block` is a paragraph of, or null for a block of the text. */
-function textBoxOf(block: Element): Element | null {
-  return block.parentElement?.closest(TEXT_BOX_SELECTOR) ?? null;
+function textBoxOf(block: Element): HTMLElement | null {
+  return block.parentElement?.closest<HTMLElement>(TEXT_BOX_SELECTOR) ?? null;
 }
 
 const GENERATED_CHROME_SELECTOR =
@@ -2348,9 +2430,9 @@ export class DocxEditor {
   private container: HTMLElement;
   private readonly handle: number;
   private readonly options: Required<
-    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange">
+    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange">
   > &
-    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange">;
+    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange">;
   /** Map a block's current bare unid → its full kind:scope:unid (DocxSession anchor). */
   private readonly unidToFullId = new Map<string, string>();
   /** The element whose [data-anchor] descendants are the editable blocks (container or page container). */
@@ -2503,6 +2585,7 @@ export class DocxEditor {
       document.addEventListener("mousemove", this.onTableHover, true);
       document.addEventListener("mouseup", this.onMouseUp, true);
       document.addEventListener("keydown", this.onPictureKey, true);
+      document.addEventListener("keydown", this.onTextBoxKey, true);
     }
   }
 
@@ -2677,6 +2760,7 @@ export class DocxEditor {
     const startBlock = this.editableBlockOf(range.startContainer);
     const endBlock = this.editableBlockOf(range.endContainer);
     const block = startBlock ?? endBlock;
+    this.followTextBox(block);
     this.shadeReferenceFields(block ? range : null);
     if (startBlock && endBlock) this.snapshotSelection(range, startBlock, endBlock);
     if (!block) return; // selection is outside the editor (e.g. a toolbar field) — keep the cache
@@ -2749,6 +2833,7 @@ export class DocxEditor {
   /** Start tracking a normal primary-button text drag inside one editable block. */
   private readonly onMouseDown = (event: MouseEvent): void => {
     if (this.closed || !this.options.editable) return;
+    if (this.textBoxMouseDown(event)) return;
     if (this.pictureMouseDown(event)) return;
     if (event.button !== 0) return;
     // (a click ends a cell selection; Shift+click in the same table takes it to that cell)
@@ -3021,6 +3106,7 @@ export class DocxEditor {
       onFormatPainterChange: options.onFormatPainterChange,
       onFormattingMarksChange: options.onFormattingMarksChange,
       onPictureChange: options.onPictureChange,
+      onTextBoxChange: options.onTextBoxChange,
     };
   }
 
@@ -3234,8 +3320,11 @@ export class DocxEditor {
       document.removeEventListener("mousemove", this.onTableHover, true);
       document.removeEventListener("mouseup", this.onMouseUp, true);
       document.removeEventListener("keydown", this.onPictureKey, true);
+      document.removeEventListener("keydown", this.onTextBoxKey, true);
     }
     this.pictureOverlay?.destroy();
+    this.boxOverlay?.destroy();
+    this.boxOverlay = null;
     this.pictureOverlay = null;
     clearTimeout(this.hoverTimer);
     this.tableHandle?.destroy();
@@ -10254,22 +10343,7 @@ export class DocxEditor {
     const rect = picture.getBoundingClientRect();
     const pixelsPerPoint = info.widthPoints && rect.width > 0 ? rect.width / info.widthPoints : 0;
     if (!(pixelsPerPoint > 0)) return false;
-    // Across from the page's edge; down from the same paragraph box page view measures from.
-    const left = (rect.left + dxPixels - where.page.getBoundingClientRect().left) / pixelsPerPoint;
-    const top = (rect.top + dyPixels - where.paragraph.getBoundingClientRect().top) / pixelsPerPoint;
-    const emu = (points: number): number => Math.round(points * 12700);
-    const base = writableLayout(occurrence.floatingLayout);
-    // Text wraps round a square, tight or through picture as round a float at a column edge,
-    // so across the page it goes to whichever edge it was dropped nearer; down, it goes where it was dropped.
-    const pageRect = where.page.getBoundingClientRect();
-    const across: Partial<FloatingImageLayout> = base.wrapMode === "square" || base.wrapMode === "tight" || base.wrapMode === "through"
-      ? { horizontalRelativeFrom: "column", horizontalOffsetEmu: null,
-          horizontalAlignment: rect.left + dxPixels + rect.width / 2 <= pageRect.left + pageRect.width / 2 ? "left" : "right" }
-      : { horizontalRelativeFrom: "page", horizontalOffsetEmu: emu(left), horizontalAlignment: null };
-    const layout: FloatingImageLayout = {
-      ...base, ...across,
-      verticalRelativeFrom: "paragraph", verticalOffsetEmu: emu(top), verticalAlignment: null,
-    };
+    const layout = draggedLayout(rect, where, writableLayout(occurrence.floatingLayout), pixelsPerPoint, dxPixels, dyPixels);
     return this.changePicture((bridge, imageId) => bridge.SetImageFloatingLayout?.(this.handle, imageId, JSON.stringify(layout)));
   }
 
@@ -10512,6 +10586,343 @@ export class DocxEditor {
       const block = this.blockForAnchorId(occurrence.anchorId);
       if (block) {
         this.activeBlock = block;
+        placeCaretAtOffset(block, occurrence.span.start);
+      }
+    }
+    return ok;
+  }
+
+  // ─── Text boxes: the frame, moving and sizing, Shape Format ─────────
+
+  private boxOverlay: PictureOverlay | null = null;
+  /** The box the frame is on (its `[data-docx-textbox]` element), and the engine's id for it. */
+  private boxElement: HTMLElement | null = null;
+  private boxId: string | null = null;
+  /** The box itself is selected (Esc, a click on its border), not the text in it. */
+  private boxSelected = false;
+
+  private textBoxOverlay(): PictureOverlay {
+    if (!this.boxOverlay) {
+      this.boxOverlay = new PictureOverlay(this.container.ownerDocument, {
+        resize: (wr, hr) => this.resizeTextBoxBy(wr, hr),
+        move: (dx, dy) => this.moveTextBoxBy(dx, dy),
+        framePress: (ev) => this.textBoxFramePress(ev),
+      });
+    }
+    return this.boxOverlay;
+  }
+
+  /** Every DrawingML text box the engine knows, in document order. */
+  private listTextBoxes(): TextBoxOccurrence[] {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.ListTextBoxes !== "function") return [];
+    try {
+      return JSON.parse(bridge.ListTextBoxes(this.handle)) as TextBoxOccurrence[];
+    } catch {
+      return [];
+    }
+  }
+
+  /** The engine's text box for a rendered one, found by its first paragraph. */
+  private textBoxOccurrenceOf(box: HTMLElement): TextBoxOccurrence | null {
+    const first = box.querySelector<HTMLElement>("[data-anchor]");
+    const id = first && textBoxOf(first) === box ? this.anchorIdOf(first) : undefined;
+    if (!id) return null;
+    return this.listTextBoxes().find((b) => b.firstParagraphAnchorId === id) ?? null;
+  }
+
+  /** The rendered box the engine calls `id`, or null. */
+  private textBoxElementFor(id: string): HTMLElement | null {
+    const occurrence = this.listTextBoxes().find((b) => b.id === id);
+    const first = occurrence?.firstParagraphAnchorId ? this.blockForAnchorId(occurrence.firstParagraphAnchorId) : null;
+    return first ? textBoxOf(first) : null;
+  }
+
+  /** The paragraph a box is anchored in (page view lifts the box out of it). */
+  private textBoxHost(box: HTMLElement): HTMLElement | null {
+    const home = this.pictureHome(box)?.parent ?? box.parentElement;
+    return home ? this.editableBlockOf(home) : null;
+  }
+
+  /** The caret moved: the frame goes round the box it is in, and away when it leaves (unless the box
+   *  itself is selected, when the caret waits in the box's paragraph). */
+  private followTextBox(block: HTMLElement | null): void {
+    if (!block) return;
+    const box = textBoxOf(block);
+    if (box) {
+      if (box !== this.boxElement || this.boxSelected || !this.boxOverlay?.picture) this.showTextBox(box, false);
+      else this.boxOverlay.place();
+      return;
+    }
+    if (!this.boxSelected) this.hideTextBox();
+  }
+
+  /** After a render replaced the box's element: the frame goes round the new one, or away. */
+  private refollowTextBox(): void {
+    const id = this.boxId;
+    const box = id ? this.textBoxElementFor(id) : null;
+    if (!box) { this.hideTextBox(); return; }
+    if (this.boxSelected) this.selectTextBoxElement(box);
+    else this.showTextBox(box, false);
+  }
+
+  private showTextBox(box: HTMLElement, selected: boolean): void {
+    const occurrence = this.textBoxOccurrenceOf(box);
+    if (!occurrence) { this.hideTextBox(); return; }
+    this.boxElement = box;
+    this.boxId = occurrence.id;
+    this.boxSelected = selected;
+    const overlay = this.textBoxOverlay();
+    overlay.show(box, occurrence.canMutate, { frame: true, editing: !selected, keepShape: false });
+    overlay.follow();
+    this.options.onTextBoxChange?.(textBoxInfoOf(occurrence, selected, this.drawnHeight(box, occurrence)));
+  }
+
+  /** A box's height as drawn, in points (a box that fits its text is as tall as its text). */
+  private drawnHeight(box: HTMLElement, occurrence: TextBoxOccurrence): number | null {
+    const rect = box.getBoundingClientRect();
+    if (!occurrence.widthPoints || rect.width <= 0) return null;
+    return Math.round((rect.height * occurrence.widthPoints) / rect.width * 100) / 100;
+  }
+
+  private hideTextBox(): void {
+    const had = !!this.boxElement;
+    this.boxElement = null;
+    this.boxId = null;
+    this.boxSelected = false;
+    this.boxOverlay?.hide();
+    if (had) this.options.onTextBoxChange?.(null);
+  }
+
+  /** Select the box itself, as Esc in its text or a click on its border does in Word: the caret waits
+   *  at the box's place in its paragraph, where Delete deletes the box. */
+  private selectTextBoxElement(box: HTMLElement): boolean {
+    // Commit the box's typing first: what follows renders from the session.
+    const active = this.activeBlock;
+    if (active?.isConnected && textBoxOf(active) === box) {
+      const id = this.anchorIdOf(active);
+      if (id && !this.syncBlock(active, id)) return false;
+      if (!box.isConnected) {
+        const again = this.boxId ? this.textBoxElementFor(this.boxId) : null;
+        if (!again) return false;
+        box = again;
+      }
+    }
+    const host = this.textBoxHost(box);
+    if (!host) return false;
+    this.activeBlock = host;
+    if (document.activeElement !== host) host.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(this.rangeAtPicture(box, false));
+    }
+    this.showTextBox(box, true);
+    return this.boxSelected;
+  }
+
+  /** A press on the box's border selects the box; in page view a drag from there moves it. */
+  private textBoxFramePress(event: MouseEvent): void {
+    const box = this.boxElement;
+    if (!box || this.closed) return;
+    if (!this.boxSelected && !this.selectTextBoxElement(box)) return;
+    const shown = this.boxOverlay?.picture;
+    if (event.button === 0 && shown && this.movableTextBox(shown)) this.boxOverlay!.startMove(event);
+  }
+
+  /** A click in the document while a box is selected drops the selection (a click in the box's text
+   *  puts the frame back round it, dashed). True when the click was on the frame. */
+  private textBoxMouseDown(event: MouseEvent): boolean {
+    const target = event.target instanceof Element ? event.target : null;
+    if (this.boxOverlay?.owns(target)) return true;
+    if (this.boxSelected && target && this.container.contains(target)) this.hideTextBox();
+    return false;
+  }
+
+  private readonly onTextBoxKey = (ev: KeyboardEvent): void => {
+    if (this.closed || !this.boxElement) return;
+    const box = this.boxElement;
+    if (!box.isConnected) { this.hideTextBox(); return; }
+    const active = document.activeElement;
+    if (!active || !this.container.contains(active)) return;
+    if (!this.boxSelected) {
+      // Esc in a box's text selects the box.
+      if (ev.key === "Escape" && !ev.ctrlKey && !ev.altKey && !ev.metaKey && textBoxOf(active as HTMLElement) === box) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.selectTextBoxElement(box);
+      }
+      return;
+    }
+    switch (ev.key) {
+      case "Delete":
+      case "Backspace":
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.removeTextBox();
+        return;
+      case "Escape":
+        ev.preventDefault();
+        this.hideTextBox();
+        return;
+      case "Enter": {
+        // Enter on a selected box goes into its text, at the end.
+        ev.preventDefault();
+        ev.stopPropagation();
+        const paragraphs = Array.from(box.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+          .filter((p) => textBoxOf(p) === box);
+        const last = paragraphs[paragraphs.length - 1];
+        if (!last) return;
+        this.boxSelected = false;
+        this.activeBlock = last;
+        last.focus({ preventScroll: true });
+        placeCaretAtOffset(last, (last.textContent ?? "").length);
+        return;
+      }
+      case "Shift": case "Control": case "Alt": case "Meta": case "ContextMenu":
+        return;
+      default:
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        // Arrows and typing go on in the paragraph, from the box's place.
+        this.hideTextBox();
+    }
+  };
+
+  /** Where a floating box in page view stands (its page box and the paragraph it is anchored in), when
+   *  it can be moved by dragging; null otherwise (continuous view places floating boxes by CSS float). */
+  private movableTextBox(box: HTMLElement): { page: HTMLElement; paragraph: HTMLElement } | null {
+    const page = box.closest<HTMLElement>("[data-page-number][data-section-index]");
+    if (!page || !this.container.contains(page)) return null;
+    const occurrence = this.boxId ? this.listTextBoxes().find((b) => b.id === this.boxId) : undefined;
+    if (!occurrence || !textBoxInfoOf(occurrence, true, null).can.layout) return null;
+    const mode = occurrence.floatingLayout?.wrapMode;
+    if (mode === "top_and_bottom" || mode === "unknown") return null;
+    const homeParent = this.pictureHome(box)?.parent;
+    const at = homeParent ? (homeParent instanceof Element ? homeParent : homeParent.parentElement) : box.parentElement;
+    const paragraph = at?.closest<HTMLElement>("p, h1, h2, h3, h4, h5, h6, [data-anchor]");
+    return paragraph ? { page, paragraph } : null;
+  }
+
+  private moveTextBoxBy(dxPixels: number, dyPixels: number): boolean {
+    const box = this.boxOverlay?.picture;
+    const occurrence = this.boxId ? this.listTextBoxes().find((b) => b.id === this.boxId) : undefined;
+    const where = box ? this.movableTextBox(box) : null;
+    if (!box || !occurrence?.floatingLayout || !occurrence.widthPoints || !where) return false;
+    const rect = box.getBoundingClientRect();
+    const pixelsPerPoint = rect.width > 0 ? rect.width / occurrence.widthPoints : 0;
+    if (!(pixelsPerPoint > 0)) return false;
+    return this.setTextBoxFormat({
+      floatingLayout: draggedLayout(rect, where, writableLayout(occurrence.floatingLayout), pixelsPerPoint, dxPixels, dyPixels),
+    });
+  }
+
+  /** A handle let go: the width follows a side or corner; a new height stops the box fitting its text. */
+  private resizeTextBoxBy(widthRatio: number, heightRatio: number): void {
+    const box = this.boxOverlay?.picture;
+    const occurrence = this.boxId ? this.listTextBoxes().find((b) => b.id === this.boxId) : undefined;
+    if (!box || !occurrence?.widthPoints) return;
+    const round = (n: number): number => Math.round(n * 100) / 100;
+    const format: TextBoxFormat = {};
+    if (Math.abs(widthRatio - 1) >= 0.002) format.widthPoints = round(occurrence.widthPoints * widthRatio);
+    if (Math.abs(heightRatio - 1) >= 0.002) {
+      const height = this.drawnHeight(box, occurrence) ?? occurrence.heightPoints;
+      if (height) {
+        format.heightPoints = round(height * heightRatio);
+        format.autoFit = false;
+      }
+    }
+    if (Object.keys(format).length > 0) this.setTextBoxFormat(format);
+  }
+
+  /** Run one engine change on the box the caret is in (or the selected one), re-render, and keep the box selected. */
+  private changeTextBox(
+    call: (bridge: DocxEditorExports["DocxSessionBridge"], id: string, occurrence: TextBoxOccurrence) => string | undefined,
+    keepSelected = true,
+  ): boolean {
+    if (this.closed || !this.boxId || !this.boxElement) return false;
+    // Commit the box's typing first: the change renders from the session.
+    const active = this.activeBlock;
+    if (active?.isConnected && textBoxOf(active) === this.boxElement) {
+      const id = this.anchorIdOf(active);
+      if (id && !this.syncBlock(active, id)) return false;
+    }
+    const id = this.boxId;
+    const occurrence = this.listTextBoxes().find((b) => b.id === id);
+    if (!occurrence) return false;
+    const json = call(this.exports.DocxSessionBridge, id, occurrence);
+    if (json === undefined) return false;
+    const res = this.parseEdit(json);
+    if (!res.success) return false;
+    const host = this.blockForAnchorId(occurrence.anchorId);
+    // Drawings are not in the block-render shell: only the full render shows them. The frame is held
+    // quietly across it, then put round the box again.
+    this.boxElement = null;
+    this.boxOverlay?.hide();
+    this.remount(host ? this.blockIndex(host) : -1, false);
+    const box = keepSelected ? this.textBoxElementFor(id) : null;
+    if (box) this.selectTextBoxElement(box);
+    else {
+      this.boxId = null;
+      this.boxSelected = false;
+      this.options.onTextBoxChange?.(null);
+    }
+    return true;
+  }
+
+  /** The text box the caret is in, or the selected one; null when there is none. */
+  selectedTextBox(): TextBoxInfo | null {
+    const box = this.boxElement;
+    if (!box?.isConnected) return null;
+    const occurrence = this.boxId ? this.listTextBoxes().find((b) => b.id === this.boxId) : undefined;
+    return occurrence ? textBoxInfoOf(occurrence, this.boxSelected, this.drawnHeight(box, occurrence)) : null;
+  }
+
+  /** Select the text box the caret is in, as Esc does there; or, given `index`, the body's `index`th box. */
+  selectTextBox(index?: number): boolean {
+    this.assertOpen();
+    if (index === undefined) {
+      const box = this.boxElement ?? (this.activeBlock ? textBoxOf(this.activeBlock) : null);
+      return !!box && this.selectTextBoxElement(box);
+    }
+    const boxes = Array.from(this.editRoot.querySelectorAll<HTMLElement>(TEXT_BOX_SELECTOR))
+      .filter((b) => !b.closest("[data-hf-band]") && this.textBoxOccurrenceOf(b));
+    const box = boxes[index];
+    return !!box && this.selectTextBoxElement(box);
+  }
+
+  /** Drop the text box selection (the caret stays where it is). */
+  deselectTextBox(): void {
+    if (this.boxSelected) this.hideTextBox();
+  }
+
+  /** Word's Shape Format tab on the text box the caret is in, or the selected one. One undo step. */
+  setTextBoxFormat(format: TextBoxFormat): boolean {
+    return this.changeTextBox((bridge, id) => bridge.SetTextBoxFormat?.(this.handle, id, JSON.stringify(format)));
+  }
+
+  /** Word's Wrap Text for a floating text box (an inline box stays inline). */
+  setTextBoxWrap(wrap: PictureWrap): boolean {
+    if (wrap === "inline") return false;
+    return this.changeTextBox((bridge, id, occurrence) => {
+      if (occurrence.placement !== "floating" || !occurrence.floatingLayout) return undefined;
+      const mode = ({ square: "square", tight: "tight", through: "through", topAndBottom: "top_and_bottom",
+        behind: "none", inFront: "none" } as const)[wrap];
+      const layout: FloatingImageLayout = { ...writableLayout(occurrence.floatingLayout), wrapMode: mode, behindDocument: wrap === "behind" };
+      if (layout.wrapSide === "unknown") layout.wrapSide = "both_sides";
+      return bridge.SetTextBoxFormat?.(this.handle, id, JSON.stringify({ floatingLayout: layout }));
+    });
+  }
+
+  /** Delete the text box the caret is in, or the selected one, with its text. */
+  removeTextBox(): boolean {
+    const id = this.boxId;
+    const occurrence = id ? this.listTextBoxes().find((b) => b.id === id) : undefined;
+    const ok = this.changeTextBox((bridge, boxId) => bridge.RemoveTextBox?.(this.handle, boxId), false);
+    if (ok && occurrence) {
+      const block = this.blockForAnchorId(occurrence.anchorId);
+      if (block) {
+        this.activeBlock = block;
+        block.focus({ preventScroll: true });
         placeCaretAtOffset(block, occurrence.span.start);
       }
     }
@@ -13081,6 +13492,7 @@ export class DocxEditor {
     this.setupBlockDrag();
     this.gutter?.schedule();
     if (this.selectedPictureId && !this.pictureOverlay?.picture?.isConnected) this.deselectPicture();
+    if (this.boxElement && !this.boxElement.isConnected) this.refollowTextBox();
   }
 
   /** Re-append the gutter after a mount emptied the container (mounts replace `innerHTML`). */
