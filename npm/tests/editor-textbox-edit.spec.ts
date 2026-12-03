@@ -264,6 +264,18 @@ for (const paginated of [true, false]) {
   });
 }
 
+test('textBoxFormat takes AutoHotkey\'s 1 and 0 for its booleans, in the box and in its layout', async ({ page }) => {
+  await blankWithBox(page, true);
+  await page.evaluate(() => (window as any).editor.exec('textBoxFormat', { format: { autoFit: 0, heightPoints: 60 } }));
+  expect(await box(page)).toMatchObject({ autoFit: false, heightPoints: 60 });
+  const layout = (await box(page)).layout;
+  await page.evaluate((l) => (window as any).editor.exec('textBoxFormat', { format: { autoFit: 1, floatingLayout: { ...l, allowOverlap: 0 } } }), layout);
+  const after = await box(page);
+  expect(after).toMatchObject({ autoFit: true });
+  expect(after.layout.allowOverlap).toBe(false);
+  expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});
+
 test('in page view the border moves a box: across from the page edge, down from its paragraph', async ({ page }) => {
   await blankWithBox(page, true);
   await page.evaluate(() => (window as any).editor.exec('textBoxWrap', { wrap: 'inFront' }));

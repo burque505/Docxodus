@@ -136,6 +136,22 @@ class Args {
     return this.value(name) === undefined ? undefined : this.object(name);
   }
 
+  /** An object whose named members are booleans, AutoHotkey's 1 and 0 taken as true and false (the engine wants
+   *  JSON true/false there); `nested` does the same one level down (a member that is itself an object). */
+  objectWithBools(name: string, keys: readonly string[], nested: Record<string, readonly string[]> = {}): Record<string, unknown> {
+    const fix = (o: Record<string, unknown>, k: readonly string[]): Record<string, unknown> => {
+      const copy = { ...o };
+      for (const key of k) if (copy[key] === 1 || copy[key] === 0) copy[key] = copy[key] === 1;
+      return copy;
+    };
+    const copy = fix(this.object(name), keys);
+    for (const [member, k] of Object.entries(nested)) {
+      const inner = copy[member];
+      if (inner && typeof inner === "object" && !Array.isArray(inner)) copy[member] = fix(inner as Record<string, unknown>, k);
+    }
+    return copy;
+  }
+
   /** An array of objects. */
   objects(name: string): Record<string, unknown>[] {
     const v = this.value(name);
@@ -176,6 +192,8 @@ function headingArg(e: DocxEditor, a: Args, command: string, name = "heading"): 
 
 const COLUMN_SCOPES = ["section", "document", "forward", "selection"] as const;
 const PICTURE_WRAPS = ["inline", "square", "tight", "through", "topAndBottom", "behind", "inFront"] as const;
+/** The boolean members of a FloatingImageLayout. */
+const LAYOUT_BOOLS = ["behindDocument", "locked", "layoutInCell", "allowOverlap"] as const;
 const ALIGNMENTS: readonly EditorAlignment[] = ["left", "center", "right", "justify"];
 const PASTE_FORMATTINGS: readonly PasteFormatting[] = ["merge", "keep", "text"];
 const LIST_FORMATS: readonly ListFormat[] = [
@@ -878,7 +896,7 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   pictureLayout: {
     group: "picture", description: "Position and wrap the selected picture (floating): a FloatingImageLayout object, offsets in EMUs.",
     args: { layout: "object" },
-    run: (e, a) => must(e.setPictureLayout(a.object("layout") as FloatingImageLayout), "pictureLayout",
+    run: (e, a) => must(e.setPictureLayout(a.objectWithBools("layout", LAYOUT_BOOLS) as FloatingImageLayout), "pictureLayout",
       "select a picture whose position can be changed; check the layout"),
   },
   pictureAltText: {
@@ -901,7 +919,7 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   textBoxFormat: {
     group: "shape", description: "Word's Shape Format tab on the text box the caret is in (or the selected one): any of widthPoints, heightPoints, autoFit, fillColor and lineColor (RRGGBB or none), lineWidthPoints, leftInsetPoints, topInsetPoints, rightInsetPoints, bottomInsetPoints, verticalAnchor (top|center|bottom), floatingLayout (a FloatingImageLayout, offsets in EMUs).",
     args: { format: "object" },
-    run: (e, a) => must(e.setTextBoxFormat(a.object("format") as TextBoxFormat), "textBoxFormat",
+    run: (e, a) => must(e.setTextBoxFormat(a.objectWithBools("format", ["autoFit"], { floatingLayout: LAYOUT_BOOLS }) as TextBoxFormat), "textBoxFormat",
       "put the caret in a text box or select one; check the values (sizes up to 1584 points, colors RRGGBB or none)"),
   },
   textBoxWrap: {
