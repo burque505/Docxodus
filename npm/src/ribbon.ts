@@ -121,6 +121,19 @@ export interface RibbonLoaderFeature {
   copy: string;
 }
 
+/** Options of the ribbon's openAsync. */
+export interface RibbonOpenAsyncOptions {
+  /** Called after each window of body units lands (see `DocxEditor.openAsync`). */
+  onProgress?: (mounted: number, total: number) => void;
+  /** Body units per window. */
+  windowSize?: number;
+  /** In page view, show the document's first pages (read-only) while the rest renders and is laid
+   *  out. Implied by `onPreview`. */
+  preview?: boolean;
+  /** Called once those first pages show — e.g. to put away a loading screen. */
+  onPreview?: () => void;
+}
+
 export interface RibbonLoaderOptions {
   /** Replace the four default stages. */
   stages?: RibbonLoaderStage[];
@@ -384,7 +397,7 @@ export interface RibbonEditor {
   open(bytes: Uint8Array, name?: string): DocxEditor;
   /** {@link open} window by window (`DocxEditor.openAsync`): a long document mounts while the page
    *  keeps painting, `onProgress` telling how far it has got. */
-  openAsync(bytes: Uint8Array, name?: string, options?: { onProgress?: (mounted: number, total: number) => void; windowSize?: number }): Promise<DocxEditor>;
+  openAsync(bytes: Uint8Array, name?: string, options?: RibbonOpenAsyncOptions): Promise<DocxEditor>;
   /** Open a fresh blank document. */
   openBlank(name?: string): DocxEditor;
   /** Lossless DOCX bytes, or null when nothing is open. */
@@ -1225,15 +1238,61 @@ class RibbonSurface implements RibbonEditor {
   async openAsync(
     bytes: Uint8Array,
     name?: string,
-    { onProgress, windowSize }: { onProgress?: (mounted: number, total: number) => void; windowSize?: number } = {},
+    { onProgress, windowSize, preview, onPreview }: RibbonOpenAsyncOptions = {},
   ): Promise<DocxEditor> {
     const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
+    // Page view with a preview: the first pages show, read-only, in place of the current document
+    // while the rest renders and the whole is laid out off screen; the editor then takes their place.
+    const shown: { surface: HTMLElement | null; stop: (() => void) | null } = { surface: null, stop: null };
+    const surfaceDisplay = this.surface.style.display;
+    const ribbonBar = this.require("ribbon");
+    const ribbonDisabled = ribbonBar.getAttribute("aria-disabled");
+    const endPreview = (): void => {
+      if (!shown.surface) return;
+      shown.stop?.();
+      shown.surface.remove();
+      shown.surface = shown.stop = null;
+      this.surface.style.display = surfaceDisplay;
+      if (ribbonDisabled === null) ribbonBar.removeAttribute("aria-disabled");
+      else ribbonBar.setAttribute("aria-disabled", ribbonDisabled);
+    };
+    const showPreview = paginated && (preview || onPreview) ? (html: string): void => {
+      const surface = this.surface.cloneNode(false) as HTMLElement;
+      // (keeps data-dxr-surface, which the document's CSS is confined to; not a second "editor" control)
+      surface.removeAttribute("data-dxr");
+      surface.removeAttribute("id");
+      surface.dataset.view = "paginated";
+      surface.dataset.dxrPreview = "";
+      surface.setAttribute("aria-busy", "true");
+      this.surface.before(surface);
+      this.surface.style.display = "none";
+      shown.surface = surface;
+      // (the commands would act on the hidden document until the new one is in)
+      ribbonBar.setAttribute("aria-disabled", "true");
+      try {
+        shown.stop = DocxEditor.mountPreview(surface, html, {
+          scale: this.options.scale, fitToWidth: this.options.fitToWidth, zoomLike: this.live,
+        });
+      } catch (error) {
+        // (a preview that cannot be laid out is no reason to fail the open)
+        console.warn("Docxodus ribbon: preview failed", error);
+        endPreview();
+        return;
+      }
+      onPreview?.();
+    } : undefined;
     try {
       const candidate = await DocxEditor.openAsync(candidateSurface, bytes, this.exports!, {
-        ...this.editorOptions(paginated), windowSize, onProgress,
+        ...this.editorOptions(paginated), windowSize, onProgress, onPreview: showPreview,
       });
-      return this.finishOpen(candidate, paginated, started, name);
+      // Where the reader has scrolled to in the preview stays in view: its pages are the editor's.
+      const restoreScroll = shown.surface ? keepScrollOffsets(shown.surface) : null;
+      endPreview();
+      const editor = this.finishOpen(candidate, paginated, started, name);
+      restoreScroll?.();
+      return editor;
     } finally {
+      endPreview();
       endOpen();
     }
   }

@@ -41,4 +41,5 @@ export type {
   RibbonLoaderOptions,
   RibbonLoaderStage,
   RibbonLoaderFeature,
+  RibbonOpenAsyncOptions,
 } from "./ribbon.js";

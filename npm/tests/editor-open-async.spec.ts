@@ -31,7 +31,7 @@ const DIFF_AT = `
 
 /** Mount both ways into fresh containers and hand back what the comparison needs. */
 const MOUNT_BOTH = `
-  async ({ bytes, options, windowSize }) => {
+  async ({ bytes, options, windowSize, preview }) => {
     const D = window.Docxodus;
     const exports = D.getWasmExports ? D.getWasmExports() : D;
     const make = () => { const c = document.createElement('div'); document.body.appendChild(c); return c; };
@@ -44,11 +44,14 @@ const MOUNT_BOTH = `
     let ticks = 0;
     const ticker = setInterval(() => ticks++, 0);
     const started = performance.now();
+    // (page view mounts window by window only for a host that shows a preview: preview: true)
+    const previews = [];
     const editor = await D.DocxEditor.openAsync(b, new Uint8Array(bytes), exports, {
       ...options, windowSize, onProgress: (done, total) => progress.push([done, total]),
+      ...(preview ? { onPreview: (html) => previews.push({ html, mounted: progress.length ? progress[progress.length - 1][0] : 0 }) } : {}),
     });
     clearInterval(ticker);
-    return { editor, container: b, syncHtml, asyncHtml: b.innerHTML, progress, ticks, elapsed: performance.now() - started };
+    return { editor, container: b, syncHtml, asyncHtml: b.innerHTML, progress, ticks, elapsed: performance.now() - started, previews };
   }`;
 
 interface Diff { at: number; a: string; b: string }
@@ -98,22 +101,37 @@ test.describe('DocxEditor.openAsync: windowed, yielding mount (#776)', () => {
   });
 
   test('a paginated mount lands the same pages as open()', async ({ page }) => {
-    const outcome = (await page.evaluate(`(${MOUNT_BOTH})(${JSON.stringify({ bytes: Array.from(fixture), options: { paginated: true }, windowSize: 40 })})
+    const outcome = (await page.evaluate(`(${MOUNT_BOTH})(${JSON.stringify({ bytes: Array.from(fixture), options: { paginated: true }, windowSize: 40, preview: true })})
       .then((r) => {
         const pages = r.container.querySelectorAll('.page-box').length;
         r.editor.close();
-        return { diff: (${DIFF_AT})(r.syncHtml, r.asyncHtml), pages, progress: r.progress.length, ticks: r.ticks };
-      })`)) as PagedOutcome;
+        // The preview: once, after the first window, laid out as read-only pages.
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const stop = window.Docxodus.DocxEditor.mountPreview(host, r.previews[0]?.html ?? '');
+        const previewPages = host.querySelectorAll('.page-box').length;
+        const previewEditable = host.querySelectorAll('[contenteditable="true"]').length;
+        stop(); host.remove();
+        return { diff: (${DIFF_AT})(r.syncHtml, r.asyncHtml), pages, progress: r.progress.length, ticks: r.ticks,
+          previews: r.previews.length, previewMounted: r.previews[0]?.mounted ?? -1, previewPages, previewEditable,
+          previewEndnotes: host.querySelectorAll('section.endnotes').length > 0 };
+      })`)) as PagedOutcome & { previews: number; previewMounted: number; previewPages: number; previewEditable: number; previewEndnotes: boolean };
     expect(outcome.diff, `open():      …${outcome.diff?.a}…\nopenAsync(): …${outcome.diff?.b}…`).toBeNull();
     expect(outcome.pages).toBeGreaterThan(1);
     expect(outcome.progress).toBeGreaterThanOrEqual(3);
     expect(outcome.ticks).toBeGreaterThanOrEqual(outcome.progress - 1);
+    expect(outcome.previews).toBe(1);
+    expect(outcome.previewMounted).toBeGreaterThanOrEqual(40);
+    expect(outcome.previewPages).toBeGreaterThan(0);
+    expect(outcome.previewPages).toBeLessThan(outcome.pages);
+    expect(outcome.previewEditable).toBe(0);
+    expect(outcome.previewEndnotes).toBe(false);
   });
 
   for (const kind of ['own', 'end', 'mid', 'leading'] as const) {
     test(`page-break ${kind} retains every fragment through windowed mounting`, async ({ page }) => {
       const result = await page.evaluate<{ texts: string[]; diff: Diff | null }>(`(${MOUNT_BOTH})(${JSON.stringify({
-        bytes: Array.from(pageBreakDocx(kind)), options: { paginated: true }, windowSize: 1,
+        bytes: Array.from(pageBreakDocx(kind)), options: { paginated: true }, windowSize: 1, preview: true,
       })}).then(r => {
         const pages = Array.from(r.container.querySelectorAll('.page-box'));
         const texts = pages.map(p => p.querySelector('.page-content').textContent.replace(/\\s/g, ''));

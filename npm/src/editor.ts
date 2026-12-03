@@ -518,6 +518,23 @@ export interface DocxEditorOpenAsyncOptions extends DocxEditorOptions {
   windowSize?: number;
   /** Called after each window lands with the count of body units mounted so far. */
   onProgress?: (mounted: number, total: number) => void;
+  /**
+   * Page view only. Given, page view mounts window by window too (without it, it renders the
+   * document in one go): after the first window this is called once with the document so far —
+   * head content and the body's first units, in the form {@link DocxEditor.mountPreview} takes —
+   * so a host can show its first pages while the rest renders and the whole is laid out.
+   */
+  onPreview?: (html: string) => void;
+}
+
+/** Options of {@link DocxEditor.mountPreview}. */
+export interface DocxEditorPreviewOptions {
+  /** The pages' scale, as the editor's own `scale` option. Default 1. */
+  scale?: number;
+  fitToWidth?: boolean;
+  /** An editor whose zoom the preview takes (Page Width, One Page or its zoom), e.g. the
+   *  document the new one is about to replace. */
+  zoomLike?: DocxEditor | null;
 }
 
 /**
@@ -700,6 +717,22 @@ function ensureBlockDragStyles(doc: Document): void {
  *  (`HtmlConversionOps.ChromeCarrierAnchor`); a windowed mount removes them before it fills
  *  the sections. */
 const CHROME_CARRIER_ANCHOR = "chrome-carrier";
+
+/**
+ * A windowed page-view mount's document so far, for a preview: the section wrappers no unit has
+ * reached yet would lay out as blank pages, and the endnotes come at the end of the whole, so
+ * both are left out of the copy. (The first wrapper always stays.)
+ */
+function previewFlowHtml(flow: HTMLElement): string {
+  const copy = flow.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll("section.endnotes").forEach((el) => el.remove());
+  const wrappers = Array.from(copy.querySelectorAll<HTMLElement>("[data-section-index]"))
+    .filter((el) => !el.parentElement?.closest("[data-section-index]"));
+  wrappers.slice(1).forEach((el) => {
+    if (!el.querySelector(":scope > :not(section)")) el.remove();
+  });
+  return copy.innerHTML;
+}
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => {
@@ -3088,8 +3121,9 @@ export class DocxEditor {
   ): Promise<DocxEditor> {
     const bridge = exports.DocxSessionBridge;
     if (
-      // Page view lays every page out at once: there are no windows to mount.
-      options.paginated
+      // Page view lays every page out at once, so without a preview to show there is nothing to
+      // gain from windows: the one whole-document render is the faster way there.
+      (options.paginated && !options.onPreview)
       || typeof bridge.RenderEditorChromeHtml !== "function"
       || typeof bridge.RenderEditorRangeHtml !== "function"
       || typeof bridge.ListRenderedBlocks !== "function"
@@ -3104,6 +3138,7 @@ export class DocxEditor {
       await editor.mountWindowed(
         Math.max(1, Math.floor(options.windowSize ?? 24)),
         options.onProgress,
+        options.paginated ? options.onPreview : undefined,
       );
       editor.finishMount();
       return editor;
@@ -3111,6 +3146,39 @@ export class DocxEditor {
       editor.close();
       throw error;
     }
+  }
+
+  /**
+   * Lay out `html` (from {@link DocxEditorOpenAsyncOptions.onPreview}) as read-only pages in
+   * `container`, as page view lays them out, at the zoom of `zoomLike` when given. Nothing in it
+   * is wired for editing; the host removes it (the returned function stops its zoom from
+   * following the container's size) once the editor itself is mounted.
+   */
+  static mountPreview(container: HTMLElement, html: string, options: DocxEditorPreviewOptions = {}): () => void {
+    container.innerHTML = "";
+    const target = document.createElement("div");
+    target.className = "docx-body-flow";
+    container.appendChild(target);
+    // (the same paginator settings as mountPaginated, so the pages match the editor's)
+    paginateHtml(html, target, {
+      scale: options.scale ?? 1,
+      cssPrefix: "page-",
+      fragmentParagraphs: false,
+      commentColumnPlacement: "margin",
+      alignBaselinesToWord: false,
+    });
+    container.querySelector("#pagination-staging, .page-staging")?.remove();
+    const pageRoot = target.querySelector<HTMLElement>("#pagination-container") ?? target;
+    pageRoot.querySelectorAll("[contenteditable]").forEach((el) => el.setAttribute("contenteditable", "false"));
+    const viewport = new DocumentViewport(container, { fitToWidth: options.fitToWidth, scale: options.scale });
+    viewport.attach(pageRoot, false);
+    const like = options.zoomLike;
+    if (like && !like.closed) {
+      if (like.fitsPageWidth) viewport.fitPageWidth();
+      else if (like.fitsOnePage) viewport.fitOnePage();
+      else viewport.setScale(like.requestedZoom);
+    }
+    return () => viewport.dispose();
   }
 
   private static resolveOptions(options: DocxEditorOptions): DocxEditor["options"] {
@@ -3186,6 +3254,7 @@ export class DocxEditor {
   private async mountWindowed(
     windowSize: number,
     onProgress?: (mounted: number, total: number) => void,
+    onPreview?: (html: string) => void,
   ): Promise<void> {
     const bridge = this.exports.DocxSessionBridge;
     // The full render stamps source anchor ids on every unit; the windows must too, or the DOM
@@ -3236,6 +3305,7 @@ export class DocxEditor {
     const units = plan.body;
     const sectionOf = new Map(units.map((u) => [unidOf(u.id), u.section ?? 0]));
     const mounted = new Set<string>();
+    let previewShown = false;
     const place = (el: HTMLElement, sameHostAs?: HTMLElement): HTMLElement => {
       // Per-block converter output carries the XHTML xmlns; a full render only has it on the
       // document root, and open()'s DOM is the contract.
@@ -3281,6 +3351,13 @@ export class DocxEditor {
       }
       start = end;
       onProgress?.(start, units.length);
+      if (onPreview && !attachNow && start < units.length) {
+        // (once: the first window is the preview; the rest is laid out with the whole)
+        const preview = onPreview;
+        onPreview = undefined;
+        previewShown = true;
+        preview(parsed.head.innerHTML + previewFlowHtml(flow));
+      }
       if (start < units.length) await yieldToEventLoop();
     }
 
@@ -3290,6 +3367,8 @@ export class DocxEditor {
       if (this.region) this.dockBands(flow);
       this.viewport.attach(flow, true);
     } else {
+      // (with a preview showing, the host's last progress word paints before the layout holds the page)
+      if (previewShown) await yieldToEventLoop();
       // Pagination is a one-shot flow over the whole document: hand it the assembled document
       // the way open() hands it the full render — head content (the meta tags, the title and
       // the stylesheet, which the paginator keeps in the flow) followed by the body.
