@@ -4661,6 +4661,22 @@ export class DocxEditor {
     // a citation marker can't be deleted directly (which would orphan its note definition).
     el.querySelectorAll<HTMLElement>(GENERATED_CHROME_SELECTOR)
       .forEach((m) => m.setAttribute("contenteditable", "false"));
+    // A Word horizontal line is an empty box, which a click could otherwise put the caret in: what was then typed
+    // went into the 1.5pt line, out of sight. Like a picture, it is an object the caret passes, not text.
+    el.querySelectorAll<HTMLElement>("[data-docx-hr]").forEach((m) => m.setAttribute("contenteditable", "false"));
+    // (a click on one puts the caret just after it, as Word does: a non-editable box would otherwise take no caret)
+    el.addEventListener("mousedown", (e) => {
+      const line = e.button === 0 ? (e.target as Element | null)?.closest?.("[data-docx-hr]") : null;
+      if (!line || !el.contains(line)) return;
+      e.preventDefault();
+      el.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.setStartAfter(line);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
     const noteNumber = el.querySelector<HTMLElement>(NOTE_NUMBER_SELECTOR);
     if (noteNumber) this.noteNumbers.set(el, noteNumber.cloneNode(true) as HTMLElement);
     // Page-number fields are atomic, and remember their cached result so per-page substitution
