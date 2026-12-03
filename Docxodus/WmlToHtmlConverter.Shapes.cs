@@ -401,6 +401,8 @@ namespace Docxodus
             var shapes = element.DescendantsAndSelf().Where(IsVmlShape).ToList();
             var shape = shapes.FirstOrDefault();
             if (shape == null) return null;
+            if (shapes.Count == 1 && (shape == element || shape.Parent == element) && TryWordHorizontalLine(shape) is { } rule)
+                return rule;
             if (shapes.Count == 1 && (shape == element || shape.Parent == element) &&
                 TryVmlPrimitive(shape, allowInlineLine) is { } primitive)
                 return primitive;
@@ -417,6 +419,44 @@ namespace Docxodus
                 CreateVmlDrawingAnchor(shape) is XElement anchor)
                 return PlaceDrawingShape(placeholder, anchor, settings);
             return placeholder;
+        }
+
+        /// <summary>
+        /// Word's horizontal line (Insert > Horizontal Line, Borders > Horizontal Line, and the line an HTML
+        /// <c>&lt;hr&gt;</c> becomes): a VML rectangle marked <c>o:hr</c>, as wide as <c>o:hrpct</c> says (tenths of a
+        /// percent of the column; none or 0: all of it), as high as its style's height, shaded (a thin sunken
+        /// outline in its fill colour, as Word draws it) unless <c>o:hrnoshade</c> asks for a solid bar. Drawn as an
+        /// inline box marked <c>data-docx-hr</c>: a tracked insertion or deletion colours it as Word does.
+        /// </summary>
+        private static XElement? TryWordHorizontalLine(XElement shape)
+        {
+            if (shape.Name.LocalName != "rect" || !IsVmlTrue((string?)shape.Attribute(O.hr))) return null;
+            var tokens = ((string?)shape.Attribute("style") ?? "").Split(';')
+                .Select(token => token.Trim()).Where(token => token.Length > 0).ToList();
+            var height = HeightInPoints(tokens) is { } h && h > 0 && float.IsFinite(h) ? h : 1.5f;
+            var percent = int.TryParse((string?)shape.Attribute(O.o + "hrpct"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var tenths)
+                && tenths is > 0 and < 1000 ? tenths / 10.0 : 100.0;
+            var color = NormalizeVmlCssColor((string?)shape.Attribute("fillcolor") ?? "#a0a0a0") ?? "#a0a0a0";
+            var style = new Dictionary<string, string>
+            {
+                { "display", "inline-block" },
+                { "box-sizing", "border-box" },
+                { "width", percent.ToString("0.#", CultureInfo.InvariantCulture) + "%" },
+                { "height", Format(height) + "pt" },
+                { "vertical-align", "middle" },
+            };
+            if (IsVmlTrue((string?)shape.Attribute(O.o + "hrnoshade")))
+                style["background-color"] = color;
+            else
+            {
+                style["border"] = "1px inset " + color;
+                style["background-color"] = "transparent";
+            }
+            var rule = new XElement(Xhtml.span, new XAttribute("data-docx-hr", ""), new XAttribute("role", "separator"));
+            rule.AddAnnotation(style);
+            return rule;
+
+            static bool IsVmlTrue(string? value) => value?.ToLowerInvariant() is "t" or "true" or "1" or "on";
         }
 
         private static XElement? TryVmlPrimitive(XElement shape, bool allowInlineLine)

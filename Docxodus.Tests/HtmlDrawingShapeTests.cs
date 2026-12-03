@@ -681,6 +681,52 @@ public class HtmlDrawingShapeTests
         Assert.Contains(paragraph.Descendants(), e => e.Name.LocalName == "svg" || e.Attribute("data-content-type") != null);
     }
 
+    // Word's horizontal line, as Word writes it (Insert > Horizontal Line; an HTML <hr> pasted into Word).
+    private const string HorizontalLine = "<w:r><w:pict><v:rect xmlns:v=\"urn:schemas-microsoft-com:vml\" " +
+        "xmlns:o=\"urn:schemas-microsoft-com:office:office\" id=\"_x0000_i1025\" style=\"width:0;height:1.5pt\" " +
+        "o:hralign=\"center\" o:hrstd=\"t\" o:hr=\"t\" fillcolor=\"#a0a0a0\" stroked=\"f\"/></w:pict></w:r>";
+
+    [Theory]
+    [InlineData(PaginationMode.None)]
+    [InlineData(PaginationMode.Paginated)]
+    public void Words_horizontal_line_is_drawn_across_the_column(PaginationMode mode)
+    {
+        var paragraph = MiddleParagraph(Docx(HorizontalLine), mode);
+
+        var rule = paragraph.Descendants().Single(e => e.Attribute("data-docx-hr") != null);
+        var style = (string?)rule.Attribute("style") ?? "";
+        Assert.Contains("width: 100%", style);
+        Assert.Contains("height: 1.5pt", style);
+        Assert.Contains("border: 1px inset #a0a0a0", style);
+        Assert.DoesNotContain(paragraph.Descendants(), e => (string?)e.Attribute("data-docx-shape") == "unrendered");
+    }
+
+    [Fact]
+    public void A_horizontal_line_without_shading_is_a_solid_bar_of_its_width()
+    {
+        var paragraph = MiddleParagraph(Docx(HorizontalLine.Replace("o:hrstd=\"t\"", "o:hrpct=\"500\" o:hrnoshade=\"t\"")));
+
+        var style = (string?)paragraph.Descendants().Single(e => e.Attribute("data-docx-hr") != null).Attribute("style") ?? "";
+        Assert.Contains("width: 50%", style);
+        Assert.Contains("background-color: #a0a0a0", style);
+        Assert.DoesNotContain("border:", style);
+    }
+
+    [Fact]
+    public void A_deleted_horizontal_line_takes_the_deletions_colour()
+    {
+        var html = HtmlConversionOps.ConvertToHtml(Docx(Deleted(HorizontalLine)), new HtmlConversionOptions
+        {
+            FabricateCssClasses = false,
+            RenderTrackedChanges = true,
+        });
+
+        var del = XElement.Parse(html).Descendants().Single(e => e.Name.LocalName == "del");
+        Assert.Single(del.Descendants(), e => e.Attribute("data-docx-hr") != null);
+        Assert.Contains("del.rev-del [data-docx-hr]", html);
+        Assert.Contains("background-color: currentColor !important", html);
+    }
+
     private static void AssertSchemaValid(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);

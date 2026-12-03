@@ -2482,6 +2482,7 @@ namespace Docxodus
             sb.AppendLf($"del.{prefix}del {{ text-decoration: line-through; }}");
             sb.AppendLf($"ins.{prefix}move-to {{ text-decoration: underline double; color: #00B050; }}");
             sb.AppendLf($"del.{prefix}move-from {{ text-decoration: line-through double; color: #00B050; }}");
+            sb.AppendLf(HorizontalLineRevisionCss(prefix));
             sb.AppendLf($"span.{prefix}del-marker, span.{prefix}move-from-marker {{");
             sb.AppendLf("    display: inline-block;");
             sb.AppendLf("    width: 2px;");
@@ -2517,6 +2518,15 @@ namespace Docxodus
             return sb.ToString();
         }
 
+        /// <summary>
+        /// A Word horizontal line (<c>data-docx-hr</c>) inserted or deleted takes the revision's colour, as Word
+        /// draws it, its strikethrough or underline having nothing to cross. (Important: the line's own colour
+        /// may be inline.)
+        /// </summary>
+        private static string HorizontalLineRevisionCss(string prefix) =>
+            $"ins.{prefix}ins [data-docx-hr], del.{prefix}del [data-docx-hr], ins.{prefix}move-to [data-docx-hr], " +
+            $"del.{prefix}move-from [data-docx-hr] {{ border-color: currentColor !important; background-color: currentColor !important; }}";
+
         private static string GenerateRevisionCss(WmlToHtmlConverterSettings settings, WordprocessingDocument wordDoc)
         {
             if (!settings.RenderTrackedChanges)
@@ -2542,6 +2552,8 @@ namespace Docxodus
             sb.AppendLf("    color: #8b0000;");
             sb.AppendLf("    background-color: #ffe6e6;");
             sb.AppendLf("}");
+
+            sb.AppendLf(HorizontalLineRevisionCss(prefix));
 
             // Deletion marker (when content is hidden)
             sb.AppendLf($"span.{prefix}del-marker {{");
