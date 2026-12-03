@@ -1888,6 +1888,9 @@ export interface DocxodusWasmExports {
     RenderEditorBlocksHtml?: (handle: number, anchorIdsJson: string, optionsJson: string) => string;
     RenderEditorChromeHtml?: (handle: number, optionsJson: string) => string;
     RenderEditorRangeHtml?: (handle: number, anchorIdsJson: string, optionsJson: string) => string;
+    /** Optional, a host's: render these windows ahead of the RenderEditorRangeHtml calls that ask
+     *  for them (see the editor's DocxEditorExports). */
+    PrefetchEditorRanges?: (handle: number, windowsJson: string, optionsJson: string) => void;
     /** Single-block render with the editor profile — `RenderBlockHtml` plus comment markup. */
     RenderEditorBlockHtml?: (handle: number, anchorId: string, optionsJson: string) => string;
     ReplaceText: (handle: number, anchor: string, md: string) => string;

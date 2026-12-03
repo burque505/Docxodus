@@ -254,6 +254,10 @@ export interface DocxEditorExports {
     RenderEditorBlocksHtml?: (handle: number, anchorIdsJson: string, optionsJson: string) => string;
     RenderEditorChromeHtml?: (handle: number, optionsJson: string) => string;
     RenderEditorRangeHtml?: (handle: number, anchorIdsJson: string, optionsJson: string) => string;
+    /** Optional, a host's: start rendering these windows (each the exact anchorIdsJson a later
+     *  RenderEditorRangeHtml call will pass, in order) ahead of those calls, e.g. on another
+     *  thread while the page places the windows before. The calls still answer as without it. */
+    PrefetchEditorRanges?: (handle: number, windowsJson: string, optionsJson: string) => void;
     /** Review-mode controls (optional). */
     SetTrackedChanges?: (handle: number, mode: number) => void;
     SetRevisionAuthor?: (handle: number, author: string) => void;
@@ -3331,14 +3335,23 @@ export class DocxEditor {
       el.querySelectorAll("[data-anchor]").forEach((n) => mounted.add(n.getAttribute("data-anchor")!));
       return host;
     };
+    // The windows, cut up front so a host can render the later ones ahead (PrefetchEditorRanges).
+    const windows: { start: number; end: number; idsJson: string }[] = [];
     for (let start = 0; start < units.length;) {
       let end = Math.min(start + (start === 0 ? firstWindowSize : windowSize), units.length);
       // Never cut through a border box: extend to the end of the group the window stopped in.
       while (end < units.length && units[end].group !== undefined && units[end].group === units[end - 1].group) end++;
+      windows.push({ start, end, idsJson: JSON.stringify(units.slice(start, end).map((u) => u.id)) });
+      start = end;
+    }
+    for (const [index, { start: from, end, idsJson }] of windows.entries()) {
+      let start = from;
       const window = units.slice(start, end);
-      const rendered = JSON.parse(bridge.RenderEditorRangeHtml!(
-        this.handle, JSON.stringify(window.map((u) => u.id)), profile,
-      )) as string[] | { error?: string };
+      const rendered = JSON.parse(bridge.RenderEditorRangeHtml!(this.handle, idsJson, profile)) as string[] | { error?: string };
+      // (after the first window, which the page waited for alone: the host renders the rest meanwhile)
+      if (index === 0 && windows.length > 1) {
+        bridge.PrefetchEditorRanges?.(this.handle, JSON.stringify(windows.slice(1).map((w) => w.idsJson)), profile);
+      }
       if (!Array.isArray(rendered)) throw new Error(rendered.error ?? "window render failed");
       for (const html of rendered) {
         // One rendered node can parse into several elements: the HTML parser closes a paragraph
