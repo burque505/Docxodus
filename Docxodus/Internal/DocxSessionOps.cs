@@ -1324,6 +1324,9 @@ internal static class DocxSessionOps
     public static string RemoveTextBox(int handle, string textBoxId) =>
         DocxSessionJson.Serialize(SessionRegistry.Get(handle).RemoveTextBox(textBoxId));
 
+    public static string RemoveHorizontalLine(int handle, string anchorId, int index) =>
+        DocxSessionJson.Serialize(SessionRegistry.Get(handle).RemoveHorizontalLine(anchorId, index));
+
     public static string RemoveImage(int handle, string imageId) =>
         DocxSessionJson.Serialize(SessionRegistry.Get(handle).RemoveImage(imageId));
 

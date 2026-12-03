@@ -301,6 +301,7 @@ export interface DocxEditorExports {
     ListTextBoxes?: (handle: number) => string;
     SetTextBoxFormat?: (handle: number, textBoxId: string, formatJson: string) => string;
     RemoveTextBox?: (handle: number, textBoxId: string) => string;
+    RemoveHorizontalLine?: (handle: number, anchor: string, index: number) => string;
     SetImageDimensions?: (handle: number, imageId: string, dimensionsJson: string) => string;
     SetImageMetadata?: (handle: number, imageId: string, altText: string | null, title: string | null) => string;
     SetImageFloatingLayout?: (handle: number, imageId: string, layoutJson: string) => string;
@@ -1235,6 +1236,44 @@ function objectBesideCaret(block: HTMLElement, side: "before" | "after"): boolea
     const order = caret.comparePoint(object, 0);
     return side === "after" ? order >= 0 : order < 0;
   });
+}
+
+/** The block's own Word horizontal lines (`[data-docx-hr]`), in document order, without those already deleted
+ *  (tracked) or moved away, or inside a text box's paragraph: the engine's index for RemoveHorizontalLine. */
+function liveHorizontalLines(block: HTMLElement): HTMLElement[] {
+  return Array.from(block.querySelectorAll<HTMLElement>("[data-docx-hr]")).filter((line) => {
+    const deleted = line.closest("del");
+    return !(deleted && block.contains(deleted)) && line.parentElement?.closest("[data-anchor]") === block;
+  });
+}
+
+/** The horizontal line just before (`"before"`, Backspace) or just after (`"after"`, Delete) the collapsed caret,
+ *  with no text or other object between them; null when there is none. A line already deleted (tracked) between
+ *  is passed over, so the key deletes the lines one after another. */
+function horizontalLineBesideCaret(block: HTMLElement, side: "before" | "after"): HTMLElement | null {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return null;
+  const caret = selection.getRangeAt(0);
+  if (!block.contains(caret.startContainer)) return null;
+  const lines = liveHorizontalLines(block);
+  for (const line of side === "before" ? lines.reverse() : lines) {
+    // -1: the line starts before the caret; 0 or 1: at it, or after it.
+    const order = caret.comparePoint(line, 0);
+    if (side === "before" ? order >= 0 : order < 0) continue;
+    const gap = block.ownerDocument.createRange();
+    if (side === "before") {
+      gap.setStartAfter(line);
+      gap.setEnd(caret.startContainer, caret.startOffset);
+    } else {
+      gap.setStart(caret.startContainer, caret.startOffset);
+      gap.setEndBefore(line);
+    }
+    const between = gap.cloneContents();
+    if ((between.textContent ?? "").replace(/[​-‏⁠﻿]/g, "") !== "") return null;
+    if (between.querySelector(EMBEDDED_OBJECT_SELECTOR)) return null;
+    return line;
+  }
+  return null;
 }
 
 /**
@@ -4837,6 +4876,17 @@ export class DocxEditor {
       ev.preventDefault();
       this.changeCase("cycle");
       return;
+    }
+    // Backspace just after a Word horizontal line, or Delete just before one, deletes the line, as in Word: it has
+    // no text, so the text path cannot reach it.
+    if ((ev.key === "Backspace" || ev.key === "Delete") && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey
+      && !ev.isComposing) {
+      const line = horizontalLineBesideCaret(el, ev.key === "Backspace" ? "before" : "after");
+      if (line) {
+        ev.preventDefault();
+        this.removeHorizontalLine(el, line);
+        return;
+      }
     }
     // Ctrl+Alt+Shift+V: paste the text only.
     if ((ev.ctrlKey || ev.metaKey) && ev.altKey && ev.shiftKey && (ev.key ?? "").toLowerCase() === "v") {
@@ -10606,6 +10656,33 @@ export class DocxEditor {
       }
     }
     return ok;
+  }
+
+  /** Delete the Word horizontal line `line` in `el` (Backspace after it, Delete before it); the caret stays where
+   *  it was, the line taking no offset in the text. Tracked as a deletion when Track Changes is on. */
+  private removeHorizontalLine(el: HTMLElement, line: HTMLElement): boolean {
+    if (this.closed) return false;
+    const index = liveHorizontalLines(el).indexOf(line);
+    const offset = caretOffsetIn(el) ?? 0;
+    const fullId = this.anchorIdOf(el);
+    if (index < 0 || !fullId) return false;
+    // Commit the paragraph's typing first: the change renders from the session.
+    const id = this.syncBlock(el, fullId);
+    if (!id) return false;
+    const json = this.exports.DocxSessionBridge.RemoveHorizontalLine?.(this.handle, id, index);
+    if (json === undefined) return false;
+    const res = this.parseEdit(json);
+    if (!res.success) return false;
+    const blockAt = this.blockIndex(el);
+    // (the line is VML, which the block-render shell leaves out: only the full render draws the paragraph again)
+    this.remount(blockAt, false);
+    const block = this.blockForAnchorId(res.modified?.[0]?.id ?? id);
+    if (block) {
+      this.activeBlock = block;
+      block.focus({ preventScroll: true });
+      placeCaretAtOffset(block, offset);
+    }
+    return true;
   }
 
   // ─── Text boxes: the frame, moving and sizing, Shape Format ─────────

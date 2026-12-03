@@ -36,4 +36,24 @@ for (const paginated of [false, true]) {
     expect(await lines.evaluateAll((all) => all.map((l) => l.textContent))).toEqual(['', '']);
     expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
   });
+
+  test(`Backspace after a horizontal line and Delete before one delete it (${paginated ? 'page view' : 'continuous view'})`, async ({ page }) => {
+    await open(page, paginated);
+    const lines = page.locator('[data-docx-hr]');
+    const text = () => page.evaluate(() => (window as any).editor.documentText());
+    // (a click on the first line puts the caret after it, so before the second: Delete takes the second)
+    await lines.first().click();
+    await page.keyboard.press('Delete');
+    await expect(lines).toHaveCount(1);
+    expect(await text()).toBe('Parties named above.\nClosing paragraph.');
+    // the caret stayed where the line was, after the first: Backspace takes that one; one more does nothing
+    await page.keyboard.press('Backspace');
+    await expect(lines).toHaveCount(0);
+    expect(await text()).toBe('Parties named above.\nClosing paragraph.');
+    await page.keyboard.press('Backspace');
+    expect(await text()).toBe('Parties named above.\nClosing paragraph.');
+    await page.evaluate(() => (window as any).editor.undo());
+    await expect(lines).toHaveCount(1);
+    expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+  });
 }

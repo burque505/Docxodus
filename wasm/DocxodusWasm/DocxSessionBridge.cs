@@ -930,6 +930,11 @@ public static partial class DocxSessionBridge
     [JSExport]
     public static string RemoveTextBox(int h, string textBoxId) => DocxSessionOps.RemoveTextBox(h, textBoxId);
 
+    /// <summary>Bridge for <see cref="DocxSession.RemoveHorizontalLine"/>.</summary>
+    [JSExport]
+    public static string RemoveHorizontalLine(int h, string anchorId, int index) =>
+        DocxSessionOps.RemoveHorizontalLine(h, anchorId, index);
+
     [JSExport]
     public static string InsertHtml(int h, string anchor, int characterOffset, int replaceLength,
         string html, string optionsJson) =>
