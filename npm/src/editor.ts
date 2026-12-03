@@ -516,6 +516,9 @@ export interface DocxEditorOpenAsyncOptions extends DocxEditorOptions {
    * paragraphs into.
    */
   windowSize?: number;
+  /** Body units in the FIRST window only (default: `windowSize`): a small first window puts the
+   *  document's start in front of the reader sooner, larger ones after it keep the total down. */
+  firstWindowSize?: number;
   /** Called after each window lands with the count of body units mounted so far. */
   onProgress?: (mounted: number, total: number) => void;
   /**
@@ -523,8 +526,10 @@ export interface DocxEditorOpenAsyncOptions extends DocxEditorOptions {
    * document in one go): after the first window this is called once with the document so far —
    * head content and the body's first units, in the form {@link DocxEditor.mountPreview} takes —
    * so a host can show its first pages while the rest renders and the whole is laid out.
+   * In the continuous view it is called with null instead: the container itself already holds
+   * the first window, laid out at the section's width, and a host may show it while the rest lands.
    */
-  onPreview?: (html: string) => void;
+  onPreview?: (html: string | null) => void;
 }
 
 /** Options of {@link DocxEditor.mountPreview}. */
@@ -3138,7 +3143,8 @@ export class DocxEditor {
       await editor.mountWindowed(
         Math.max(1, Math.floor(options.windowSize ?? 24)),
         options.onProgress,
-        options.paginated ? options.onPreview : undefined,
+        options.onPreview,
+        Math.max(1, Math.floor(options.firstWindowSize ?? options.windowSize ?? 24)),
       );
       editor.finishMount();
       return editor;
@@ -3254,7 +3260,8 @@ export class DocxEditor {
   private async mountWindowed(
     windowSize: number,
     onProgress?: (mounted: number, total: number) => void,
-    onPreview?: (html: string) => void,
+    onPreview?: (html: string | null) => void,
+    firstWindowSize = windowSize,
   ): Promise<void> {
     const bridge = this.exports.DocxSessionBridge;
     // The full render stamps source anchor ids on every unit; the windows must too, or the DOM
@@ -3325,7 +3332,7 @@ export class DocxEditor {
       return host;
     };
     for (let start = 0; start < units.length;) {
-      let end = Math.min(start + windowSize, units.length);
+      let end = Math.min(start + (start === 0 ? firstWindowSize : windowSize), units.length);
       // Never cut through a border box: extend to the end of the group the window stopped in.
       while (end < units.length && units[end].group !== undefined && units[end].group === units[end - 1].group) end++;
       const window = units.slice(start, end);
@@ -3351,12 +3358,16 @@ export class DocxEditor {
       }
       start = end;
       onProgress?.(start, units.length);
-      if (onPreview && !attachNow && start < units.length) {
+      if (onPreview && start < units.length) {
         // (once: the first window is the preview; the rest is laid out with the whole)
         const preview = onPreview;
         onPreview = undefined;
         previewShown = true;
-        preview(parsed.head.innerHTML + previewFlowHtml(flow));
+        if (attachNow) {
+          // (the section geometry for what has landed; attached again for the whole at the end)
+          this.viewport.attach(flow, true);
+          preview(null);
+        } else preview(parsed.head.innerHTML + previewFlowHtml(flow));
       }
       if (start < units.length) await yieldToEventLoop();
     }

@@ -100,6 +100,14 @@ test.describe('DocxEditor.openAsync: windowed, yielding mount (#776)', () => {
     expect(outcome.saved).toBeGreaterThan(0);
   });
 
+  test('a flow mount with a preview: called once with null after a small first window, same DOM as open()', async ({ page }) => {
+    const outcome = await page.evaluate(`(${MOUNT_BOTH})(${JSON.stringify({ bytes: Array.from(fixture), options: { firstWindowSize: 5 }, windowSize: 40, preview: true })})
+      .then((r) => { r.editor.close(); return { diff: (${DIFF_AT})(r.syncHtml, r.asyncHtml), previews: r.previews.map((p) => [p.html, p.mounted]), first: r.progress[0][0] }; })`) as { diff: Diff | null; previews: [string | null, number][]; first: number };
+    expect(outcome.diff).toBeNull();
+    expect(outcome.first).toBeLessThan(40);
+    expect(outcome.previews).toEqual([[null, outcome.first]]);
+  });
+
   test('a paginated mount lands the same pages as open()', async ({ page }) => {
     const outcome = (await page.evaluate(`(${MOUNT_BOTH})(${JSON.stringify({ bytes: Array.from(fixture), options: { paginated: true }, windowSize: 40, preview: true })})
       .then((r) => {

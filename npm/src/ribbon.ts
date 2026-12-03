@@ -127,8 +127,10 @@ export interface RibbonOpenAsyncOptions {
   onProgress?: (mounted: number, total: number) => void;
   /** Body units per window. */
   windowSize?: number;
-  /** In page view, show the document's first pages (read-only) while the rest renders and is laid
-   *  out. Implied by `onPreview`. */
+  /** Body units in the first window (default: windowSize). */
+  firstWindowSize?: number;
+  /** Show the document's start (read-only) while the rest renders: in page view its first pages,
+   *  laid out; in the continuous view the paragraphs as they land. Implied by `onPreview`. */
   preview?: boolean;
   /** Called once those first pages show — e.g. to put away a loading screen. */
   onPreview?: () => void;
@@ -1238,7 +1240,7 @@ class RibbonSurface implements RibbonEditor {
   async openAsync(
     bytes: Uint8Array,
     name?: string,
-    { onProgress, windowSize, preview, onPreview }: RibbonOpenAsyncOptions = {},
+    { onProgress, windowSize, firstWindowSize, preview, onPreview }: RibbonOpenAsyncOptions = {},
   ): Promise<DocxEditor> {
     const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
     // Page view with a preview: the first pages show, read-only, in place of the current document
@@ -1250,13 +1252,27 @@ class RibbonSurface implements RibbonEditor {
     const endPreview = (): void => {
       if (!shown.surface) return;
       shown.stop?.();
-      shown.surface.remove();
+      // (the continuous view's preview is the candidate itself: endOpen removes it, finishOpen
+      // having moved its document into the live surface)
+      if (shown.surface === candidateSurface) candidateSurface.removeAttribute("inert");
+      else shown.surface.remove();
       shown.surface = shown.stop = null;
       this.surface.style.display = surfaceDisplay;
       if (ribbonDisabled === null) ribbonBar.removeAttribute("aria-disabled");
       else ribbonBar.setAttribute("aria-disabled", ribbonDisabled);
     };
-    const showPreview = paginated && (preview || onPreview) ? (html: string): void => {
+    const showPreview = preview || onPreview ? (html: string | null): void => {
+      if (html === null) {
+        // Continuous view: the candidate holds the paragraphs landed so far. It shows in place of
+        // the current document, inert (it scrolls, but takes no edits) until the rest is in.
+        candidateSurface.setAttribute("inert", "");
+        this.surface.before(candidateSurface);
+        this.surface.style.display = "none";
+        shown.surface = candidateSurface;
+        ribbonBar.setAttribute("aria-disabled", "true");
+        onPreview?.();
+        return;
+      }
       const surface = this.surface.cloneNode(false) as HTMLElement;
       // (keeps data-dxr-surface, which the document's CSS is confined to; not a second "editor" control)
       surface.removeAttribute("data-dxr");
@@ -1283,7 +1299,7 @@ class RibbonSurface implements RibbonEditor {
     } : undefined;
     try {
       const candidate = await DocxEditor.openAsync(candidateSurface, bytes, this.exports!, {
-        ...this.editorOptions(paginated), windowSize, onProgress, onPreview: showPreview,
+        ...this.editorOptions(paginated), windowSize, firstWindowSize, onProgress, onPreview: showPreview,
       });
       // Where the reader has scrolled to in the preview stays in view: its pages are the editor's.
       const restoreScroll = shown.surface ? keepScrollOffsets(shown.surface) : null;
