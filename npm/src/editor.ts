@@ -4466,7 +4466,11 @@ export class DocxEditor {
     this.container.querySelector("#pagination-staging, .page-staging")?.remove();
     const pageRoot = target.querySelector<HTMLElement>("#pagination-container") ?? target;
     this.editRoot = pageRoot;
-    if (this.options.editable) timed("mount:wire", () => this.wireBlocks(pageRoot));
+    if (this.options.editable) {
+      this.linesAlreadyMeasured = true;
+      try { timed("mount:wire", () => this.wireBlocks(pageRoot)); }
+      finally { this.linesAlreadyMeasured = false; }
+    }
     timed("mount:line-numbers", () => this.watchLineNumbers(pageRoot));
     timed("mount:page-fit", () => this.watchPageFit(pageRoot));
     timed("mount:plan-state", () => this.stampPlanState());
@@ -4765,6 +4769,12 @@ export class DocxEditor {
       && !box.closest(RENDERED_DELETION_SELECTOR) && !this.region?.contains(el);
   }
 
+  /** Set while the page clones a whole pagination just made are wired: the paginator already gave
+   *  their lines the unrounded heights (on the staging tree they were cloned from), so wiring does
+   *  not measure each block again. Each block's style reads after the previous block's attribute
+   *  writes recalculated styles per block: ~600 ms on a 3,800-paragraph document. */
+  private linesAlreadyMeasured = false;
+
   private wireBlocks(root: HTMLElement): void {
     root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el));
   }
@@ -4785,7 +4795,8 @@ export class DocxEditor {
       for (const box of boxes)
         box.querySelectorAll<HTMLElement>("[data-anchor]").forEach((b) => { if (textBoxOf(b)) this.wireBlock(b); });
     }
-    if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
+    if (this.options.paginated && el.isConnected && !this.linesAlreadyMeasured)
+      timed("wire:line-heights", () => applyUnroundedNormalLineHeights(el));
     if (!EDITABLE_TAGS.has(el.tagName) && !this.isEditableTextBoxParagraph(el)) return;
     if (
       el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
