@@ -688,6 +688,8 @@ internal static class HtmlConversionOps
             session.RenderShellDoc = WordprocessingDocument.Open(shellStream, true);
             // Built from the session's own package, which the door and the edit watch bound (issue #1389).
             PartDepthGuard.MarkMeasured(session.RenderShellDoc);
+            // A scratch package, never saved: the converter's passes keep its parts as cached XML only.
+            session.RenderShellDoc.AddAnnotation(PtOpenXmlExtensions.CachedPartsOnly.Instance);
             session.RenderShellSignature = sig;
         }
 
@@ -910,8 +912,8 @@ internal static class HtmlConversionOps
             // <table> would lose alignment and leave wrapper husks on replace. Only
             // tables and explicitly owned split paragraphs: border divs can GROUP several
             // blocks, so they are the client's remount-fallback territory, not extraction chrome.
-            var outer = BlockRenderRoot(e);
-            htmlByUnid[u] = outer.ToXmlString(SaveOptions.DisableFormatting);
+            // (a windowed render answers with topLevel only: its callers never read this map's HTML)
+            htmlByUnid[u] = topLevel is null ? BlockRenderRoot(e).ToXmlString(SaveOptions.DisableFormatting) : null;
         }
         return htmlByUnid;
     }

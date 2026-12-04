@@ -250,9 +250,26 @@ namespace Docxodus
             return settings;
         }
 
+        /// <summary>
+        /// Marks a package whose parts are only ever read back through <see cref="GetXDocument"/>
+        /// and never saved: a scratch package such as the session's render shell. On such a package
+        /// <see cref="PutXDocument(OpenXmlPart)"/> and its overloads keep the cached XML only, as
+        /// <see cref="SetXDocumentCache"/> does, instead of serializing every part to its stream
+        /// after every converter pass (six full writes of the body per windowed render, ~11% of it).
+        /// </summary>
+        public sealed class CachedPartsOnly
+        {
+            public static readonly CachedPartsOnly Instance = new();
+            private CachedPartsOnly() { }
+        }
+
+        private static bool IsCachedPartsOnly(OpenXmlPart part) =>
+            part.OpenXmlPackage.Annotation<CachedPartsOnly>() is not null;
+
         public static void PutXDocument(this OpenXmlPart? part)
         {
             if (part == null) throw new ArgumentNullException("part");
+            if (IsCachedPartsOnly(part)) return;
 
             XDocument partXDocument = part.GetXDocument();
             if (partXDocument != null)
@@ -267,6 +284,7 @@ namespace Docxodus
         public static void PutXDocumentWithFormatting(this OpenXmlPart? part)
         {
             if (part == null) throw new ArgumentNullException("part");
+            if (IsCachedPartsOnly(part)) return;
 
             XDocument partXDocument = part.GetXDocument();
             if (partXDocument != null)
@@ -288,6 +306,7 @@ namespace Docxodus
         {
             if (part == null) throw new ArgumentNullException("part");
             if (document == null) throw new ArgumentNullException("document");
+            if (IsCachedPartsOnly(part)) { SetXDocumentCache(part, document); return; }
 
             XmlWriterSettings settings = PreservingWriterSettings(part);
             using (Stream partStream = part.GetStream(FileMode.Create, FileAccess.Write))

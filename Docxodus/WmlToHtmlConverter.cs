@@ -10638,6 +10638,11 @@ namespace Docxodus
         /// mis-position the page number, it paints it on top of the date (issue #688). Paginated
         /// mode renders those stories, so their tabs have to resolve like the body's.
         /// </summary>
+        // Tab stop lists by (default interval, left indent, the paragraph's own w:tabs): per thread,
+        // as sessions render on several threads at once (CalculateSpanWidthTransform).
+        [ThreadStatic]
+        private static Dictionary<(int, int, string?), XElement>? tabStopListCache;
+
         private static void CalculateSpanWidthForTabs(WordprocessingDocument wordDoc, bool includeDeletedText)
         {
             // w:defaultTabStop in settings. Settings is optional in OOXML — Word opens
@@ -10673,18 +10678,55 @@ namespace Docxodus
                 int? partLineWidth = part is HeaderPart or FooterPart or FootnotesPart or EndnotesPart
                     ? finalSectionWidth
                     : null;
-                var newRoot = (XElement)CalculateSpanWidthTransform(root, defaultTabStop, partLineWidth, includeDeletedText);
-                // Measurement rebuilds the tree; rendering still needs the same font-table context.
-                if (root.Annotation<FontTableFallbacks>() is { } fallbacks)
-                    newRoot.AddAnnotation(fallbacks);
-                root.ReplaceWith(newRoot);
+                // Only the paragraphs that hold a tab change: each is replaced by its measured copy, and
+                // the rest of the tree stays as it is (rebuilding all of it was most of this pass's cost).
+                CalculateSpanWidthInPlace(root, defaultTabStop, partLineWidth, includeDeletedText);
                 part.PutXDocument();
             }
         }
 
+        /// <summary>
+        /// <see cref="CalculateSpanWidthTransform"/> applied where it changes something: walks the
+        /// tree with the same line widths (a body's sections, a cell's, a text box's) and replaces
+        /// each paragraph holding a tab with the transform's result, leaving every other node in place.
+        /// </summary>
+        private static void CalculateSpanWidthInPlace(XElement element, int defaultTabStop, int? lineWidthTwips, bool includeDeletedText)
+        {
+            if (element.Name == W.body)
+            {
+                var children = element.Elements().ToList();
+                int? width = SectionTextWidthTwips(element.Element(W.sectPr));
+                var widths = new int?[children.Count];
+                for (var i = children.Count - 1; i >= 0; i--)
+                {
+                    if (children[i].Name == W.p &&
+                        (children[i].Elements(W.pPr).Elements(W.sectPr).FirstOrDefault()
+                         ?? children[i].Elements(PtOpenXml.pPr).Elements(W.sectPr).FirstOrDefault()) is { } sectPr)
+                        width = SectionTextWidthTwips(sectPr);
+                    widths[i] = width;
+                }
+                for (var i = 0; i < children.Count; i++)
+                    CalculateSpanWidthInPlace(children[i], defaultTabStop, widths[i], includeDeletedText);
+                return;
+            }
+            if (element.Name == W.tc)
+                lineWidthTwips = CellTextWidthTwips(element) ?? lineWidthTwips;
+            else if (element.Name == W.txbxContent)
+                lineWidthTwips = TextBoxTextWidthTwips(element);
+
+            if (element.Name == W.p &&
+                element.DescendantsTrimmed(W.txbxContent).Where(d => d.Name == W.r).Elements(W.tab).Any())
+            {
+                CalculateSpanWidthTransform(element, defaultTabStop, lineWidthTwips, includeDeletedText, rebuild: false);
+            }
+            foreach (var child in element.Elements().ToList())
+                CalculateSpanWidthInPlace(child, defaultTabStop, lineWidthTwips, includeDeletedText);
+        }
+
         // TODO: Refactor. This method is way too long.
         [SuppressMessage("ReSharper", "FunctionComplexityOverflow")]
-        private static object CalculateSpanWidthTransform(XNode node, int defaultTabStop, int? lineWidthTwips, bool includeDeletedText)
+        private static object CalculateSpanWidthTransform(XNode node, int defaultTabStop, int? lineWidthTwips, bool includeDeletedText,
+            bool rebuild = true)
         {
             var element = node as XElement;
             if (element == null) return node;
@@ -10707,7 +10749,8 @@ namespace Docxodus
                     element.Nodes().Select(n => CalculateSpanWidthTransform(n, defaultTabStop, lineWidthTwips, includeDeletedText)));
             }
 
-            var clonedPara = new XElement(element);
+            // (read only: indent and stops; the measuring below annotates the paragraph itself)
+            var clonedPara = element;
 
             var leftInTwips = 0;
             var firstInTwips = 0;
@@ -10749,7 +10792,14 @@ namespace Docxodus
                     .Elements(W.tabs)
                     .FirstOrDefault();
 
-            if (tabs == null)
+            // The stops depend only on these three; building them (100 automatic stops, sorted) for
+            // every paragraph was most of this pass on a document whose paragraphs open with a tab.
+            // Read only from here on, so one list serves every paragraph with the same key.
+            var tabsKey = (defaultTabStop, leftInTwips, TabStopsKey(tabs));
+            var tabStopCache = tabStopListCache ??= new Dictionary<(int, int, string?), XElement>();
+            if (tabStopCache.TryGetValue(tabsKey, out var cachedTabs))
+                tabs = cachedTabs;
+            else if (tabs == null)
             {
                 if (leftInTwips == 0)
                 {
@@ -10768,12 +10818,18 @@ namespace Docxodus
             {
                 if (leftInTwips != 0)
                 {
+                    tabs = new XElement(tabs);    // (the paragraph's own stops stay as they are)
                     tabs.Add(
                         new XElement(W.tab,
                             new XAttribute(W.val, "left"),
                             new XAttribute(W.pos, leftInTwips)));
                 }
                 tabs = AddDefaultTabsAfterLastTab(tabs, defaultTabStop);
+            }
+            if (cachedTabs == null)
+            {
+                if (tabStopCache.Count >= 256) tabStopCache.Clear();
+                tabStopCache[tabsKey] = tabs;
             }
 
             var proportionalTabPrefixes = !IsBidi(element);
@@ -11098,6 +11154,8 @@ namespace Docxodus
                 rightStopReached > paragraphEnd && twipCounter > columnEnd)
                 lastTab.SetAttributeValue(TabFollowingTextWrapsAttribute, true);
 
+            // (the in-place walk goes on into the paragraph's children itself)
+            if (!rebuild) return element;
             return new XElement(element.Name,
                 element.Attributes(),
                 element.Nodes().Select(n => CalculateSpanWidthTransform(n, defaultTabStop, lineWidthTwips, includeDeletedText)));
@@ -11327,6 +11385,19 @@ namespace Docxodus
             if (string.IsNullOrEmpty(leader) || leader == "none")
                 return null;
             return new XAttribute(PtOpenXml.Leader, leader);
+        }
+
+        // A paragraph's own stops as the tab pass reads them (each child's name, w:val, w:pos and
+        // w:leader, in order), for the stop-list cache: other attributes and namespace
+        // declarations do not change the list.
+        private static string? TabStopsKey(XElement? tabs)
+        {
+            if (tabs == null) return null;
+            var key = new StringBuilder();
+            foreach (var t in tabs.Elements())
+                key.Append(t.Name.ToString()).Append('|').Append((string?)t.Attribute(W.val)).Append('|')
+                    .Append((string?)t.Attribute(W.pos)).Append('|').Append((string?)t.Attribute(W.leader)).Append(';');
+            return key.ToString();
         }
 
         private static XElement AddDefaultTabsAfterLastTab(XElement tabs, int defaultTabStop)

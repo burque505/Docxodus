@@ -2004,6 +2004,8 @@ namespace Docxodus
             W.numPr,
         };
 
+        private static readonly HashSet<XName> SpecialCaseChildPropertySet = new(SpecialCaseChildProperties);
+
         private static XName[] MergeChildProperties =
         {
             W.tblCellMar,
@@ -2082,9 +2084,23 @@ namespace Docxodus
             if (higherPriorityElement == null)
                 return lowerPriorityElement;
 
+            // One pass over each side's children (this runs for every paragraph's and run's properties:
+            // a fifth of a render went to repeated Element(name) scans and linear name lookups). The
+            // first child of each name stands for Element(name), as before; the output is unchanged.
+            static Dictionary<XName, XElement> FirstByName(XElement parent)
+            {
+                var first = new Dictionary<XName, XElement>();
+                foreach (var child in parent.Elements()) first.TryAdd(child.Name, child);
+                return first;
+            }
+            var hFirst = FirstByName(higherPriorityElement);
+            var lFirst = FirstByName(lowerPriorityElement);
+            XElement? H(XName name) => hFirst.TryGetValue(name, out var e) ? e : null;
+            XElement? L(XName name) => lFirst.TryGetValue(name, out var e) ? e : null;
+
             var hpe = higherPriorityElement
                 .Elements()
-                .Where(e => !SpecialCaseChildProperties.Contains(e.Name))
+                .Where(e => !SpecialCaseChildPropertySet.Contains(e.Name))
                 .ToArray();
             if (highPriIsDirectFormatting == true)
             {
@@ -2096,26 +2112,31 @@ namespace Docxodus
                             e.Elements()))
                     .ToArray();
             }
+            var hpeNames = new HashSet<XName>(hpe.Select(z => z.Name));
             var lpe = lowerPriorityElement
                 .Elements()
-                .Where(e => !SpecialCaseChildProperties.Contains(e.Name) && (!hpe.Select(z => z.Name).Contains(e.Name) || e.Attribute(PtOpenXml.pt + "fromDirect") != null))
+                .Where(e => !SpecialCaseChildPropertySet.Contains(e.Name) && (!hpeNames.Contains(e.Name) || e.Attribute(PtOpenXml.pt + "fromDirect") != null))
                 .ToArray();
             // now filter out any hpe where lpe contains the value, since it was from direct formatting
-            hpe = hpe
-                .Where(e => !lpe.Any(z => z.Name == e.Name))
-                .ToArray();
-            var ma = AttributeMerge(higherPriorityElement.Element(W.spacing), lowerPriorityElement.Element(W.spacing));
-            var framePr = FramePrMerge(higherPriorityElement.Element(W.framePr), lowerPriorityElement.Element(W.framePr));
-            var rFonts = FontMerge(higherPriorityElement.Element(W.rFonts), lowerPriorityElement.Element(W.rFonts));
-            var tabs = TabsMerge(higherPriorityElement.Element(W.tabs), lowerPriorityElement.Element(W.tabs));
-            var ind = IndMerge(higherPriorityElement.Element(W.ind), lowerPriorityElement.Element(W.ind));
-            var lang = LangMerge(higherPriorityElement.Element(W.lang), lowerPriorityElement.Element(W.lang));
+            if (lpe.Length > 0)
+            {
+                var lpeNames = new HashSet<XName>(lpe.Select(z => z.Name));
+                hpe = hpe
+                    .Where(e => !lpeNames.Contains(e.Name))
+                    .ToArray();
+            }
+            var ma = AttributeMerge(H(W.spacing), L(W.spacing));
+            var framePr = FramePrMerge(H(W.framePr), L(W.framePr));
+            var rFonts = FontMerge(H(W.rFonts), L(W.rFonts));
+            var tabs = TabsMerge(H(W.tabs), L(W.tabs));
+            var ind = IndMerge(H(W.ind), L(W.ind));
+            var lang = LangMerge(H(W.lang), L(W.lang));
             var mcp = MergeChildProperties
                 .Select(e =>
                 {
                     // test is here to prevent unnecessary recursion to make debugging easier
-                    var h = higherPriorityElement.Element(e);
-                    var l = lowerPriorityElement.Element(e);
+                    var h = H(e);
+                    var l = L(e);
                     if (h == null && l == null)
                         return null;
                     if (h == null && l != null)
@@ -2132,7 +2153,10 @@ namespace Docxodus
                 })
                 .Where(m => m != null)
                 .ToArray();
-            var tsor = TableStyleOverrideTypes
+            // (only a table style has overrides: skip the twelve lookups for everything else)
+            var tsor = !hFirst.ContainsKey(W.tblStylePr) && !lFirst.ContainsKey(W.tblStylePr)
+                ? Array.Empty<XElement>()
+                : TableStyleOverrideTypes
                 .Select(e =>
                 {
                     // test is here to prevent unnecessary recursion to make debugging easier
