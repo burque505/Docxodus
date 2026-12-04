@@ -2396,6 +2396,7 @@ export class PaginationEngine {
    */
   private substitutePageNumberFields(totalPages: number): void {
     const boxes = this.containerElement.querySelectorAll<HTMLElement>(`.${this.cssPrefix}box`);
+    const all: HTMLElement[] = [];
     for (const box of Array.from(boxes)) {
       const markers = box.querySelectorAll<HTMLElement>(
         `.${this.cssPrefix}header [data-field], .${this.cssPrefix}footer [data-field], ` +
@@ -2407,8 +2408,10 @@ export class PaginationEngine {
       const pageNumber = parseInt(box.dataset.pageNumber || "1", 10);
       const displayed = parseInt(box.dataset.displayedPageNumber || String(pageNumber), 10);
       this.substituteStoryPageNumbers(box, sectionIndex, displayed, totalPages, markers);
-      this.fitPageNumberTabs(markers);
+      all.push(...Array.from(markers));
     }
+    // (every page's at once: fitted page by page, each page's reads laid the whole document out again)
+    this.fitPageNumberTabs(all);
   }
 
   /**
@@ -2417,18 +2420,22 @@ export class PaginationEngine {
    * footer like "Name <tab> <tab> 3 of 105" would overrun its stop and wrap. Word measures the tab
    * after the field is filled in: the text after a right tab ends on the stop, and the text after a
    * center tab stays centred on it. Each tab gives back (or takes) the width the fields gained.
+   *
+   * The reads and writes are batched over all the markers given (every page's): all shown widths,
+   * then all cached widths with the cached text in, then the tabs; three layouts in all, where one
+   * page at a time took three per page (~0.5 s of a 440-page document on a slow PC).
    */
-  private fitPageNumberTabs(markers: NodeListOf<HTMLElement>): void {
+  private fitPageNumberTabs(markers: Iterable<HTMLElement>): void {
     const paragraphs = new Set<HTMLElement>();
-    for (const marker of Array.from(markers)) {
+    for (const marker of markers) {
       if (marker.dataset.field !== "PAGE" && marker.dataset.field !== "NUMPAGES") continue;
       if (marker.dataset.fieldCached === undefined || marker.dataset.fieldCached === marker.textContent) continue;
       const paragraph = marker.closest<HTMLElement>("p");
       if (paragraph) paragraphs.add(paragraph);
     }
+    // Each field belongs to the nearest tab before it in its paragraph.
+    const fields: Array<{ element: HTMLElement; tab: HTMLElement; center: boolean; shown: string; cached: string; shownWidth: number }> = [];
     for (const paragraph of paragraphs) {
-      // Each field belongs to the nearest tab before it in the paragraph.
-      const growth = new Map<HTMLElement, number>();
       let tab: HTMLElement | null = null;
       for (const element of Array.from(paragraph.querySelectorAll<HTMLElement>(
         '[data-docx-tab], [data-field="PAGE"], [data-field="NUMPAGES"]'))) {
@@ -2437,27 +2444,34 @@ export class PaginationEngine {
         if (!tab || cached === undefined || cached === element.textContent) continue;
         const alignment = tab.dataset.docxTab;
         if (alignment !== "right" && alignment !== "center") continue;
-        const shown = element.textContent ?? "";
-        const shownWidth = element.getBoundingClientRect().width;
-        element.textContent = cached;
-        const cachedWidth = element.getBoundingClientRect().width;
-        element.textContent = shown;
-        growth.set(tab, (growth.get(tab) ?? 0) + (shownWidth - cachedWidth) * (alignment === "center" ? 0.5 : 1));
+        fields.push({ element, tab, center: alignment === "center", shown: element.textContent ?? "", cached, shownWidth: 0 });
       }
-      for (const [tab, grown] of growth) {
-        if (grown === 0) continue;
-        // Screen pixels to CSS pixels: the page box may be zoomed or scaled.
-        const screenWidth = tab.getBoundingClientRect().width;
-        const cssWidth = parseFloat(this.view.getComputedStyle(tab).width);
-        if (!(screenWidth > 0) || !(cssWidth > 0)) continue;
-        // Fit from the converter's width, so fitting the same box again does not shrink it twice.
-        tab.dataset.pageNumberTabWidth ??= String(cssWidth);
-        const base = parseFloat(tab.dataset.pageNumberTabWidth);
-        // The converter rounds tab widths to thousandths of an inch, so a segment that ends on the
-        // line end can come out a hair too long and wrap its last character; half a pixel spares it.
-        const slack = 0.5;
-        tab.style.setProperty("width", `${Math.max(0, base - grown * cssWidth / screenWidth - slack)}px`, "important");
-      }
+    }
+    if (fields.length === 0) return;
+    for (const field of fields) field.shownWidth = field.element.getBoundingClientRect().width;
+    for (const field of fields) field.element.textContent = field.cached;
+    const growth = new Map<HTMLElement, number>();
+    for (const { element, tab, center, shownWidth } of fields) {
+      const cachedWidth = element.getBoundingClientRect().width;
+      growth.set(tab, (growth.get(tab) ?? 0) + (shownWidth - cachedWidth) * (center ? 0.5 : 1));
+    }
+    for (const field of fields) field.element.textContent = field.shown;
+    // (the tabs' own widths are fixed: read them all before any is changed)
+    const sizes = new Map<HTMLElement, { screenWidth: number; cssWidth: number }>();
+    for (const [tab, grown] of growth) {
+      if (grown === 0) continue;
+      sizes.set(tab, { screenWidth: tab.getBoundingClientRect().width, cssWidth: parseFloat(this.view.getComputedStyle(tab).width) });
+    }
+    for (const [tab, { screenWidth, cssWidth }] of sizes) {
+      // Screen pixels to CSS pixels: the page box may be zoomed or scaled.
+      if (!(screenWidth > 0) || !(cssWidth > 0)) continue;
+      // Fit from the converter's width, so fitting the same box again does not shrink it twice.
+      tab.dataset.pageNumberTabWidth ??= String(cssWidth);
+      const base = parseFloat(tab.dataset.pageNumberTabWidth);
+      // The converter rounds tab widths to thousandths of an inch, so a segment that ends on the
+      // line end can come out a hair too long and wrap its last character; half a pixel spares it.
+      const slack = 0.5;
+      tab.style.setProperty("width", `${Math.max(0, base - growth.get(tab)! * cssWidth / screenWidth - slack)}px`, "important");
     }
   }
 

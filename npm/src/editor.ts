@@ -3415,7 +3415,9 @@ export class DocxEditor {
       // the way open() hands it the full render — head content (the meta tags, the title and
       // the stylesheet, which the paginator keeps in the flow) followed by the body.
       const whole = timed("open:assemble-html", () => parsed.head.innerHTML + flow.innerHTML);
-      timed("open:mount-paginated", () => this.mountPaginated(whole));
+      // (the plan read at the start, when nothing has committed since: not a second whole-document plan)
+      const unchanged = planVersion !== null && bridge.GetVersion?.(this.handle) === planVersion;
+      timed("open:mount-paginated", () => this.mountPaginated(whole, unchanged ? planJson : undefined));
     }
   }
 
@@ -4449,7 +4451,7 @@ export class DocxEditor {
   }
 
   /** Paginated mount: flow blocks into page boxes via pagination.ts, wire the page clones. */
-  private mountPaginated(fullHtml: string): void {
+  private mountPaginated(fullHtml: string, planJson?: string): void {
     this.region?.detachPages();
     // Pagination writes into its own wrapper so the container can also hold the comment gutter
     // (and so pagination's innerHTML reset can never eat it).
@@ -4486,7 +4488,7 @@ export class DocxEditor {
     }
     timed("mount:line-numbers", () => this.watchLineNumbers(pageRoot));
     timed("mount:page-fit", () => this.watchPageFit(pageRoot));
-    timed("mount:plan-state", () => this.stampPlanState());
+    timed("mount:plan-state", () => this.stampPlanState(planJson));
     // The page boxes render their own header/footer margins as inert clones; the region turns
     // the clicked one into the live story in place (Word's edit-in-the-margin), so there is
     // still exactly one addressable node per story paragraph at any time.
