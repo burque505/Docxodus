@@ -4775,8 +4775,19 @@ export class DocxEditor {
    *  writes recalculated styles per block: ~600 ms on a 3,800-paragraph document. */
   private linesAlreadyMeasured = false;
 
+  /** While wireBlocks runs in page view: the page's lifted drawings, read once. Wiring moves no
+   *  drawing, and each block searching the whole container for them cost ~450 ms (1.8 s on a
+   *  slow PC) on a 3,800-paragraph document. */
+  private liftedDrawingsDuringWiring: HTMLElement[] | null = null;
+
   private wireBlocks(root: HTMLElement): void {
-    root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el));
+    const outer = this.liftedDrawingsDuringWiring;
+    if (this.options.paginated && !outer) {
+      this.liftedDrawingsDuringWiring = Array.from(this.container.querySelectorAll<HTMLElement>("[data-docx-drawing-anchor]"))
+        .filter((el) => liftedDrawingHomes.has(el));
+    }
+    try { root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el)); }
+    finally { this.liftedDrawingsDuringWiring = outer; }
   }
 
   private wireBlock(el: HTMLElement): void {
@@ -12863,7 +12874,8 @@ export class DocxEditor {
       r.setStart(home.parent, Math.min(home.index, home.parent.childNodes.length));
       return r;
     };
-    return Array.from(this.container.querySelectorAll<HTMLElement>("[data-docx-drawing-anchor]"))
+    return (this.liftedDrawingsDuringWiring
+      ?? Array.from(this.container.querySelectorAll<HTMLElement>("[data-docx-drawing-anchor]")))
       .filter((el) => { const home = liftedDrawingHomes.get(el); return !!home && block.contains(home.parent) && !block.contains(el); })
       .sort((a, b) => point(a).compareBoundaryPoints(Range.START_TO_START, point(b)));
   }
