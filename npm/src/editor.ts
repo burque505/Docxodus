@@ -414,6 +414,12 @@ export interface DocxEditorOptions {
    */
   fitToWidth?: boolean;
   /**
+   * Start in Word's Page Width ("width") or One Page ("page") zoom instead of the `scale`: the
+   * pages are attached at that zoom, so no second layout follows the mount (a zoom changed after
+   * it lays a long document out again: ~1 s on a 440-page one on a slow PC).
+   */
+  fit?: "width" | "page";
+  /**
    * Render docked Header/Footer editing bands around the body flow. Default FALSE — with it off
    * the editor's DOM is unchanged, so existing consumers are unaffected. When on, the body flow
    * is wrapped in a `.docx-body-flow` element that becomes the edit root, keeping band blocks out
@@ -545,6 +551,8 @@ export interface DocxEditorPreviewOptions {
   /** An editor whose zoom the preview takes (Page Width, One Page or its zoom), e.g. the
    *  document the new one is about to replace. */
   zoomLike?: DocxEditor | null;
+  /** Page Width or One Page, when there is no `zoomLike` (see the editor's `fit` option). */
+  fit?: "width" | "page";
 }
 
 /**
@@ -2512,9 +2520,9 @@ export class DocxEditor {
   private container: HTMLElement;
   private readonly handle: number;
   private readonly options: Required<
-    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange">
+    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
   > &
-    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange">;
+    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
   /** Map a block's current bare unid → its full kind:scope:unid (DocxSession anchor). */
   private readonly unidToFullId = new Map<string, string>();
   /** The element whose [data-anchor] descendants are the editable blocks (container or page container). */
@@ -2657,6 +2665,9 @@ export class DocxEditor {
       fitToWidth: options.fitToWidth,
       scale: options.scale,
     });
+    // (before any mount: the pages are attached at the fitted zoom)
+    if (options.fit === "width") this.viewport.fitPageWidth();
+    else if (options.fit === "page") this.viewport.fitOnePage();
     if (typeof document !== "undefined") {
       document.addEventListener("selectionchange", this.onSelectionChange);
       // (selectionchange comes later than the focus does: a dialog beside the document must find the
@@ -3188,7 +3199,8 @@ export class DocxEditor {
       if (like.fitsPageWidth) viewport.fitPageWidth();
       else if (like.fitsOnePage) viewport.fitOnePage();
       else viewport.setScale(like.requestedZoom);
-    }
+    } else if (options.fit === "width") viewport.fitPageWidth();
+    else if (options.fit === "page") viewport.fitOnePage();
     return () => viewport.dispose();
   }
 
@@ -3203,6 +3215,7 @@ export class DocxEditor {
       scale: options.scale ?? 1,
       columnWidth: options.columnWidth ?? "section",
       fitToWidth: options.fitToWidth ?? true,
+      fit: options.fit,
       headerFooter: options.headerFooter ?? false,
       blockDrag: options.blockDrag ?? false,
       trackedChanges: options.trackedChanges ?? TrackedChangeMode.Accept,
@@ -4593,6 +4606,10 @@ export class DocxEditor {
     const fitted = new Set<HTMLElement>();
     const labelled = root.querySelectorAll<HTMLElement>(".page-box :is([data-section-break]:not([data-section-break-moved]), " +
       "[data-section-break-after], [data-docx-page-break-after])");
+    // Everything is measured first, then written: a write between two reads would lay the whole
+    // document out again at the next read, once per label (~600 ms on a 440-page document on a slow
+    // PC). Only horizontal room inside each paragraph is read, which another's label cannot change.
+    const fits: Array<{ el: HTMLElement; text: string; pad: number; max: number | null }> = [];
     for (const el of Array.from(labelled)) {
       const after = el.getAttribute("data-section-break-after");
       const pageBreak = el.getAttribute("data-docx-page-break-after");
@@ -4615,11 +4632,13 @@ export class DocxEditor {
       const label = pageBreak !== null
         ? fitBreakLabel(room, name("page"), "·", "", pageBreak === "mark" ? " ¶" : "", width)
         : fitBreakLabel(room, name(section ?? "nextPage"), ":", after !== null ? "¶ " : "", "", width);
-      const text = cssString(label.text);
+      fits.push({ el, text: cssString(label.text), pad, max: label.overflows ? null : Math.max(0, Math.floor(room)) });
+    }
+    for (const { el, text, pad, max } of fits) {
       if (el.style.getPropertyValue("--docx-mark-label") !== text) el.style.setProperty("--docx-mark-label", text);
       el.style.setProperty("--docx-mark-pad", `${pad}px`);
-      if (label.overflows) el.style.removeProperty("--docx-mark-max");
-      else el.style.setProperty("--docx-mark-max", `${Math.max(0, Math.floor(room))}px`);
+      if (max === null) el.style.removeProperty("--docx-mark-max");
+      else el.style.setProperty("--docx-mark-max", `${max}px`);
       if (!el.hasAttribute("data-docx-mark-fit")) el.setAttribute("data-docx-mark-fit", "");
       fitted.add(el);
     }

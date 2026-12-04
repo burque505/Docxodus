@@ -134,6 +134,9 @@ export interface RibbonOpenAsyncOptions {
   preview?: boolean;
   /** Called once those first pages show — e.g. to put away a loading screen. */
   onPreview?: () => void;
+  /** Open in Page Width or One Page zoom (the editor's `fit` option): no relayout after the open
+   *  to set it. Without it, the zoom is the ribbon's `scale` option. */
+  fit?: "width" | "page";
 }
 
 export interface RibbonLoaderOptions {
@@ -1240,7 +1243,7 @@ class RibbonSurface implements RibbonEditor {
   async openAsync(
     bytes: Uint8Array,
     name?: string,
-    { onProgress, windowSize, firstWindowSize, preview, onPreview }: RibbonOpenAsyncOptions = {},
+    { onProgress, windowSize, firstWindowSize, preview, onPreview, fit }: RibbonOpenAsyncOptions = {},
   ): Promise<DocxEditor> {
     const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
     // Page view with a preview: the first pages show, read-only, in place of the current document
@@ -1287,7 +1290,7 @@ class RibbonSurface implements RibbonEditor {
       ribbonBar.setAttribute("aria-disabled", "true");
       try {
         shown.stop = DocxEditor.mountPreview(surface, html, {
-          scale: this.options.scale, fitToWidth: this.options.fitToWidth, zoomLike: this.live,
+          scale: this.options.scale, fitToWidth: this.options.fitToWidth, zoomLike: fit ? null : this.live, fit,
         });
       } catch (error) {
         // (a preview that cannot be laid out is no reason to fail the open)
@@ -1299,7 +1302,7 @@ class RibbonSurface implements RibbonEditor {
     } : undefined;
     try {
       const candidate = await DocxEditor.openAsync(candidateSurface, bytes, this.exports!, {
-        ...this.editorOptions(paginated), windowSize, firstWindowSize, onProgress, onPreview: showPreview,
+        ...this.editorOptions(paginated), fit, windowSize, firstWindowSize, onProgress, onPreview: showPreview,
       });
       // Where the reader has scrolled to in the preview stays in view: its pages are the editor's.
       const restoreScroll = shown.surface ? keepScrollOffsets(shown.surface) : null;
