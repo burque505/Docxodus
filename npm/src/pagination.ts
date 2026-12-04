@@ -33,6 +33,7 @@ import {
 import { BalloonAppendix } from "./balloon-appendix.js";
 import type { MarkupTexts } from "./markup-texts.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
+import { startSpan, timed } from "./timing.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -1158,7 +1159,7 @@ export class PaginationEngine {
           this.stagingElement.style.cssText = pristine.style.cssText;
           this.stagingElement.replaceChildren(...Array.from(pristine.childNodes, node => node.cloneNode(true)));
         }
-        pages = this.paginatePass();
+        pages = timed("paginate:pass", () => this.paginatePass());
         if (!pristine) break;
         const signature = this.updateRunningStyleContexts(pages);
         if (signature === previous) break;
@@ -1171,6 +1172,7 @@ export class PaginationEngine {
 
       // Only running-story variants selected by a real page are expected to materialize. Read IDs
       // from registry sources, not presentation clones, so a failed clone remains detectable.
+      let endSpan = startSpan("paginate:story-anchors");
       for (const page of pages) {
         this.checkpoint();
         if (page.element.dataset.sectionFiller === "true") continue;
@@ -1194,20 +1196,24 @@ export class PaginationEngine {
 
       // Establish one active editor anchor and page-qualify every presentation fragment.
       // Full canonical source identities remain on all clones, including table cells.
-      this.qualifyPageFragments(pages);
-      this.transferVisibleFragmentTargets();
-      if (!this.deferFragmentIdentities) this.normalizeVisiblePageFragments(pages);
+      endSpan();
+      timed("paginate:qualify-fragments", () => this.qualifyPageFragments(pages));
+      timed("paginate:transfer-targets", () => this.transferVisibleFragmentTargets());
+      if (!this.deferFragmentIdentities) timed("paginate:normalize-fragments", () => this.normalizeVisiblePageFragments(pages));
       // Glyph placement only: run once every page and running story is final.
-      if (this.alignBaselines) alignBaselinesToWord(this.containerElement);
+      if (this.alignBaselines) timed("paginate:baselines", () => alignBaselinesToWord(this.containerElement));
       // Word's line numbers, from the lines as laid out on each page.
+      endSpan = startSpan("paginate:line-numbers");
       setSectionLineNumbers(this.containerElement, this.sectionLineNumbers);
       if (hasLineNumbers(this.containerElement)) drawLineNumbers(this.containerElement);
-      this.activateCommentReturnLinks(pages);
+      endSpan();
+      timed("paginate:comment-links", () => this.activateCommentReturnLinks(pages));
       // A copy: pages the balloon appendix adds join this list, not the caller's result.
       this.lastPages = [...pages];
-      if (!this.deferMarkupBalloons) pages.push(...(this.layoutMarkupBalloons()?.appendedPages ?? []));
-      if (!this.edgeExclusionsMatch(this.containerElement))
+      if (!this.deferMarkupBalloons) timed("paginate:balloons", () => pages.push(...(this.layoutMarkupBalloons()?.appendedPages ?? [])));
+      if (!timed("paginate:edge-check", () => this.edgeExclusionsMatch(this.containerElement)))
         throw new Error('A wrapping picture does not match its destination exclusion');
+      endSpan = startSpan("paginate:page-map");
 
       const result = {
         totalPages: pages.length,
@@ -1219,6 +1225,7 @@ export class PaginationEngine {
             )
           : undefined,
       };
+      endSpan();
       this.state = "complete";
       return result;
     } catch (error) {
@@ -1257,12 +1264,14 @@ export class PaginationEngine {
     // accumulated down every page (issues #850, #1151). Resolve each line height before
     // anything here is measured.
     const stagingStyle = this.stagingElement.style.cssText;
+    let endSpan = startSpan("pass:line-heights");
     try {
       Object.assign(this.stagingElement.style, { display: 'block', visibility: 'hidden', position: 'absolute', left: '-9999px' });
       prepareSectionTextWidths(this.stagingElement);
       prepareMixedLineHeights(this.stagingElement, () => this.checkpoint());
       applyUnroundedNormalLineHeights(this.stagingElement);
-    } finally { this.stagingElement.style.cssText = stagingStyle; }
+    } finally { this.stagingElement.style.cssText = stagingStyle; endSpan(); }
+    endSpan = startSpan("pass:registries-inventory");
 
     this.sourceClipBoxes = new WeakSet();
     this.inspectedSourceText = new WeakSet();
@@ -1367,6 +1376,7 @@ export class PaginationEngine {
       sectionDimensions: Map<number, PageDimensions>;
     }
     const runs: PageRun[] = [];
+    endSpan();
     for (const section of sectionsToProcess) {
       this.checkpoint();
       const dims = parseSectionDimensions(section);
@@ -1448,6 +1458,7 @@ export class PaginationEngine {
 
       const blocks: MeasuredBlock[] = [];
       let pictureBodyHeight = 0;
+      endSpan = startSpan("pass:measure");
       for (const section of run.sections) {
         this.checkpoint();
         const sectionIndex = parseInt(section.dataset.sectionIndex || "0", 10);
@@ -1481,7 +1492,9 @@ export class PaginationEngine {
           [blocks[b - 1], blocks[b]] = [blocks[b], blocks[b - 1]];
       }
 
+      endSpan();
       // Flow blocks into pages
+      endSpan = startSpan("pass:flow");
       for (const block of blocks) block.element.dataset.paginationSection = String(block.sectionIndex);
       const sectionPages = this.flowToPages(
         blocks,
@@ -1491,16 +1504,17 @@ export class PaginationEngine {
         run.sectionDimensions,
       );
       this.checkpoint();
+      endSpan();
       pages.push(...sectionPages);
       pageNumber += sectionPages.length;
     }
 
-    this.flowLinkedTextBoxes();
+    timed("pass:linked-text-boxes", () => this.flowLinkedTextBoxes());
 
     if (this.commentColumnPlacement === "margin" && this.commentOverflow === "appendix") {
       const bodyFragmentation = this.fragmentParagraphs;
       this.fragmentParagraphs = true;
-      try { this.appendCommentOverflow(pages); }
+      try { timed("pass:comment-overflow", () => this.appendCommentOverflow(pages)); }
       finally { this.fragmentParagraphs = bodyFragmentation; }
     }
 
@@ -1508,7 +1522,7 @@ export class PaginationEngine {
     this.stagingElement.style.display = "none";
 
     // Every page box exists now, so NUMPAGES has an answer and each PAGE marker knows its page.
-    this.substitutePageNumberFields(pages.length);
+    timed("pass:page-fields", () => this.substitutePageNumberFields(pages.length));
 
     return pages;
   }
@@ -8838,7 +8852,7 @@ export function paginateHtml(
 
   const restoreScroll = keepScrollOffsets(containerEl);
   try {
-    containerEl.innerHTML = html;
+    timed("paginate:parse-html", () => { containerEl.innerHTML = html; });
 
     // Find staging and page container
     const cssPrefix = options.cssPrefix ?? "page-";
@@ -8868,6 +8882,6 @@ export function paginateHtml(
     });
     return engine.paginate();
   } finally {
-    restoreScroll();
+    timed("paginate:restore-scroll", restoreScroll);
   }
 }

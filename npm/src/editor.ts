@@ -18,6 +18,7 @@
  */
 
 import { liftedDrawingHomes, paginateHtml } from "./pagination.js";
+import { startSpan, timed } from "./timing.js";
 import { drawLineNumbers, hasLineNumbers } from "./line-numbers.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
@@ -3271,10 +3272,11 @@ export class DocxEditor {
     // The full render stamps source anchor ids on every unit; the windows must too, or the DOM
     // would differ from open()'s by exactly that attribute.
     const profile = JSON.stringify({ ...JSON.parse(this.editorRenderProfile()), stampAnchors: true });
-    const chrome = bridge.RenderEditorChromeHtml!(this.handle, profile);
+    const chrome = timed("open:chrome-render", () => bridge.RenderEditorChromeHtml!(this.handle, profile));
     if (chrome.trimStart().startsWith("{")) {
       throw new Error((JSON.parse(chrome) as { error?: string }).error ?? "chrome render failed");
     }
+    let endSpan = startSpan("open:chrome-mount");
     const parsed = new DOMParser().parseFromString(chrome, "text/html");
     // The chrome renders an empty carrier paragraph where each section break and note reference
     // was; those are not units and go before anything lands. Everything else inside a section
@@ -3306,7 +3308,8 @@ export class DocxEditor {
       this.outlineLayer?.attach(flow);
     }
 
-    const planJson = this.renderPlanJson();
+    endSpan();
+    const planJson = timed("open:plan", () => this.renderPlanJson());
     // The session version the plan was read at: if nothing has committed by the end of the
     // mount, stampPlanState reuses this plan instead of asking the engine for it again (a
     // second whole-document plan, ~300 ms under WASM on a 9,500-paragraph document).
@@ -3347,12 +3350,13 @@ export class DocxEditor {
     for (const [index, { start: from, end, idsJson }] of windows.entries()) {
       let start = from;
       const window = units.slice(start, end);
-      const rendered = JSON.parse(bridge.RenderEditorRangeHtml!(this.handle, idsJson, profile)) as string[] | { error?: string };
+      const rendered = JSON.parse(timed("open:window-render", () => bridge.RenderEditorRangeHtml!(this.handle, idsJson, profile))) as string[] | { error?: string };
       // (after the first window, which the page waited for alone: the host renders the rest meanwhile)
       if (index === 0 && windows.length > 1) {
         bridge.PrefetchEditorRanges?.(this.handle, JSON.stringify(windows.slice(1).map((w) => w.idsJson)), profile);
       }
       if (!Array.isArray(rendered)) throw new Error(rendered.error ?? "window render failed");
+      endSpan = startSpan("open:window-place");
       for (const html of rendered) {
         // One rendered node can parse into several elements: the HTML parser closes a paragraph
         // at a block-level child (page view's page-break marker div), exactly as it does for the
@@ -3369,6 +3373,7 @@ export class DocxEditor {
         const el = this.renderInto(unit.id);
         if (el) place(el);
       }
+      endSpan();
       start = end;
       onProgress?.(start, units.length);
       if (onPreview && start < units.length) {
@@ -3380,7 +3385,7 @@ export class DocxEditor {
           // (the section geometry for what has landed; attached again for the whole at the end)
           this.viewport.attach(flow, true);
           preview(null);
-        } else preview(parsed.head.innerHTML + previewFlowHtml(flow));
+        } else timed("open:preview", () => preview(parsed.head.innerHTML + previewFlowHtml(flow)));
       }
       if (start < units.length) await yieldToEventLoop();
     }
@@ -3396,7 +3401,8 @@ export class DocxEditor {
       // Pagination is a one-shot flow over the whole document: hand it the assembled document
       // the way open() hands it the full render — head content (the meta tags, the title and
       // the stylesheet, which the paginator keeps in the flow) followed by the body.
-      this.mountPaginated(parsed.head.innerHTML + flow.innerHTML);
+      const whole = timed("open:assemble-html", () => parsed.head.innerHTML + flow.innerHTML);
+      timed("open:mount-paginated", () => this.mountPaginated(whole));
     }
   }
 
@@ -4441,7 +4447,7 @@ export class DocxEditor {
     this.container.appendChild(target);
     // Fragmented paragraphs intentionally have only one addressable head and
     // are therefore unsuitable for the editor's one-block editing model.
-    paginateHtml(fullHtml, target, {
+    timed("mount:paginate", () => paginateHtml(fullHtml, target, {
       scale: this.options.scale,
       cssPrefix: "page-",
       fragmentParagraphs: false,
@@ -4449,7 +4455,7 @@ export class DocxEditor {
       commentColumnPlacement: "margin",
       // Moved glyph boxes would part from text typed into them.
       alignBaselinesToWord: false,
-    });
+    }));
     // pagination.ts measures the hidden #pagination-staging subtree ONCE, then flows CLONES of its
     // blocks into the visible page boxes. Leaving staging in the live DOM is a trap: every
     // data-anchor exists twice (staging + page-box copy), so document.querySelector('[data-anchor]')
@@ -4460,17 +4466,17 @@ export class DocxEditor {
     this.container.querySelector("#pagination-staging, .page-staging")?.remove();
     const pageRoot = target.querySelector<HTMLElement>("#pagination-container") ?? target;
     this.editRoot = pageRoot;
-    if (this.options.editable) this.wireBlocks(pageRoot);
-    this.watchLineNumbers(pageRoot);
-    this.watchPageFit(pageRoot);
-    this.stampPlanState();
+    if (this.options.editable) timed("mount:wire", () => this.wireBlocks(pageRoot));
+    timed("mount:line-numbers", () => this.watchLineNumbers(pageRoot));
+    timed("mount:page-fit", () => this.watchPageFit(pageRoot));
+    timed("mount:plan-state", () => this.stampPlanState());
     // The page boxes render their own header/footer margins as inert clones; the region turns
     // the clicked one into the live story in place (Word's edit-in-the-margin), so there is
     // still exactly one addressable node per story paragraph at any time.
-    if (this.region) this.region.attachPages(pageRoot);
+    if (this.region) timed("mount:bands", () => this.region!.attachPages(pageRoot));
     // Page boxes already carry the section's dimensions, so the viewport contributes only the
     // fit zoom — a full page is far wider than a phone, and clipping it is not an option.
-    this.viewport.attach(pageRoot, false);
+    timed("mount:viewport", () => this.viewport.attach(pageRoot, false));
   }
 
   /** Keep the page view's line numbers (drawn by the paginator) in step with edits made in place:
