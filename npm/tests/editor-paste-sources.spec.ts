@@ -185,7 +185,9 @@ test.describe('Paste from Word, a web page and the editor', () => {
     const before = await page.evaluate(() => (window as any).__ed.exec('version'));
     await page.keyboard.press('Control+V');
     await expect.poll(() => page.evaluate(() => (window as any).__ed.exec('version'))).not.toBe(before);
-    expect((await blocks(page)).map((b) => b.text)).toEqual(['Title Author', 'Plain line', 'end', 'Title Author', 'Plain line']);
+    expect((await blocks(page)).map((b) => b.text)).toEqual(['TitleAuthor', 'Plain line', 'end', 'TitleAuthor', 'Plain line']);
+    // (the tab came along too: a tab of the editor's, at the stop)
+    expect(await page.evaluate(() => document.querySelectorAll('#ex-editor [data-docx-tab]').length)).toBe(2);
     expect(await stopsOf('Title', 1)).toBe('right 8640');
     expect(await stopsOf('Plain line', 1)).toBe('');
   });
