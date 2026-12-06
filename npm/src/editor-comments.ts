@@ -157,6 +157,9 @@ export class CommentGutter {
   private disposed = false;
   private readonly onContainerClick: (event: MouseEvent) => void;
 
+  /** Whether layout has made the container a positioning context for the bubbles yet. */
+  private positioned = false;
+
   constructor(host: CommentGutterHost, options: CommentGutterOptions = {}) {
     this.host = host;
     this.options = {
@@ -172,9 +175,6 @@ export class CommentGutter {
     this.leaders = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
     this.leaders.setAttribute("class", "docx-comment-leaders");
     this.leaders.setAttribute("aria-hidden", "true");
-    if (getComputedStyle(host.container).position === "static") {
-      host.container.style.position = "relative";
-    }
     host.container.appendChild(this.leaders);
     host.container.appendChild(this.element);
 
@@ -225,6 +225,12 @@ export class CommentGutter {
   /** Synchronous layout (tests, and callers that need the DOM settled now). */
   layout(): void {
     if (this.disposed) return;
+    // (here, not in the constructor: reading a computed style there restyled the whole document
+    // just mounted, which the browser restyles anyway once it has moved into place)
+    if (!this.positioned) {
+      this.positioned = true;
+      if (getComputedStyle(this.host.container).position === "static") this.host.container.style.position = "relative";
+    }
     const doc = this.host.container.ownerDocument;
     const comments = this.host.listComments();
     const byId = new Map<string, CommentListEntry>();
