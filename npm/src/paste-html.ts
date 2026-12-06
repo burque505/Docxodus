@@ -291,6 +291,11 @@ function cleanStyle(el: Element): void {
   const style = (el as HTMLElement).style;
   if (!style || !el.hasAttribute("style")) return;
   const kept: string[] = [];
+  // Tab stops (Word's HTML and this editor's copy write them): no browser knows the property, so
+  // they are read from the attribute's text, and kept when every word is one the converter reads.
+  const tabStops = /(?:^|;)\s*(?:mso-)?tab-stops\s*:\s*([^;]+)/i.exec(el.getAttribute("style") ?? "")?.[1].trim();
+  if (tabStops && /^(?:(?:left|center|right|decimal|bar|list|dotted|dashed|lined|heavy|middot|-?(?:\d+(?:\.\d+)?|\.\d+)(?:pt|in|cm|mm|pc|px))\s*)+$/i.test(tabStops))
+    kept.push(`tab-stops: ${tabStops}`);
   for (let i = 0; i < style.length; i++) {
     const name = style.item(i);
     const value = style.getPropertyValue(name).trim();

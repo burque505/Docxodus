@@ -2697,7 +2697,8 @@ export class DocxEditor {
     if (!range) return;
     const probe = this.container.ownerDocument.createElement("div");
     probe.append(range.cloneContents());
-    if (!probe.querySelector("[data-docx-tab]")) return;
+    // (a paragraph with tab stops of its own copies them too, as Word's copy does)
+    if (!probe.querySelector("[data-docx-tab]") && !this.rangeHasOwnTabStops(range)) return;
     const copied = this.serializeRange(range);
     ev.clipboardData.setData("text/plain", copied.text);
     ev.clipboardData.setData("text/html", copied.html);
@@ -2767,6 +2768,30 @@ export class DocxEditor {
     return { html: table.outerHTML, text: lines.map((cells) => cells.join("\t")).join("\n") };
   }
 
+  /** The tab stops a rendered paragraph has of its own (not only its styles'), as Word's HTML writes them
+   *  (`tab-stops: right dotted 432pt`): all those in effect, so the paste lays its tabs out as here. */
+  private ownTabStopsCss(block: HTMLElement): string | null {
+    const bridge = this.exports.DocxSessionBridge;
+    const fullId = typeof bridge.GetTabStops === "function" ? this.anchorIdOf(block) : undefined;
+    if (!fullId) return null;
+    let info: TabStopsInfo | null;
+    try { info = JSON.parse(bridge.GetTabStops!(this.handle, fullId)) as TabStopsInfo | null; } catch { return null; }
+    if (!info?.stops.length) return null;
+    const key = (stops: TabStopsInfo["stops"]) => stops.map((s) => `${s.alignment} ${s.leader} ${s.positionTwips}`).join(",");
+    if (key(info.stops) === key(info.styleStops)) return null;
+    const leaders: Record<string, string> = { dot: "dotted", hyphen: "dashed", underscore: "lined", heavy: "heavy", middleDot: "middot" };
+    return info.stops.map((s) => [s.alignment, leaders[s.leader], `${s.positionTwips / 20}pt`].filter(Boolean).join(" ")).join(" ");
+  }
+
+  /** Whether a paragraph `range` touches has tab stops of its own. */
+  private rangeHasOwnTabStops(range: Range): boolean {
+    const common = range.commonAncestorContainer;
+    const root = common.nodeType === 1 ? common as Element : common.parentElement!;
+    const blocks = [root.closest<HTMLElement>("[data-anchor], [data-hf-anchor]"),
+      ...Array.from(root.querySelectorAll<HTMLElement>("[data-anchor], [data-hf-anchor]"))];
+    return blocks.some((b) => !!b && range.intersectsNode(b) && !!this.ownTabStopsCss(b));
+  }
+
   private serializeRange(range: Range): { html: string; text: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
@@ -2788,10 +2813,12 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
+    const paragraphs: [HTMLElement, HTMLElement][] = [];
     eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;
       if (display.includes("flex") || display === "none") copy.style.display = display;
+      if (original.hasAttribute("data-anchor") || original.hasAttribute("data-hf-anchor")) paragraphs.push([copy, original]);
     });
     const context = (common.nodeType === 1 ? common as Element : common.parentElement!)
       .closest<HTMLAnchorElement>("a[href]");
@@ -2812,6 +2839,14 @@ export class DocxEditor {
       tab.style.cssText = "display: inline; white-space: pre;";
     });
     clone.querySelectorAll<HTMLElement>("[data-docx-mark-fit]").forEach(clearBreakLabelFit);
+    // Each paragraph's own tab stops, written last: the browser does not know the property, so any
+    // later change through `.style` would drop it.
+    for (const [copy, original] of paragraphs) {
+      const stops = this.ownTabStopsCss(original);
+      if (!stops) continue;
+      const style = (copy.getAttribute("style") ?? "").trim().replace(/;?$/, "");
+      copy.setAttribute("style", `${style ? `${style}; ` : ""}tab-stops: ${stops}`);
+    }
     const richHtml = clone.outerHTML;
     clone.style.position = "fixed";
     clone.style.left = "-100000px";

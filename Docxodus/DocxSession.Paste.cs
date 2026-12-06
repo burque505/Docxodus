@@ -15,8 +15,8 @@ namespace Docxodus;
 public enum HtmlPasteFormatting
 {
     /// <summary>Word's "Merge Formatting": the paragraphs, headings, lists, tables and links, bold,
-    /// italic, underline, strikethrough and super/subscript come along; fonts, sizes, colors and
-    /// spacing are the document's, taken from the text where the paste lands.</summary>
+    /// italic, underline, strikethrough, super/subscript and tab stops come along; fonts, sizes, colors
+    /// and spacing are the document's, taken from the text where the paste lands.</summary>
     Merge,
 
     /// <summary>Word's "Keep Source Formatting": the source's fonts, sizes, colors and spacing come
@@ -279,7 +279,8 @@ public sealed partial class DocxSession
         W.rFonts, W.sz, W.szCs, W.color, W.lang,
     };
 
-    private static readonly HashSet<XName> MergeKeptParagraphProperties = new() { W.pStyle, W.numPr, W.jc };
+    // (tab stops are where the pasted text's tabs go: without them its columns fall apart)
+    private static readonly HashSet<XName> MergeKeptParagraphProperties = new() { W.pStyle, W.numPr, W.tabs, W.jc };
 
     /// <summary>Merge Formatting: strip the source's look, keep its structure and emphasis, and give
     /// plain text the look of the run where the paste lands.</summary>

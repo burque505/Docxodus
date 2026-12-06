@@ -200,6 +200,29 @@ public class DocxSessionPasteHtmlTests
         Assert.Equal(new[] { "First paragraph.", "one", "Two", "Second paragraph." }, Paragraphs(session).Select(Text).ToArray());
     }
 
+    [Theory]
+    [InlineData("merge")]
+    [InlineData("keep")]
+    public void PH014_TabStops_ComeAlong_InBothModes(string mode)
+    {
+        // Word's HTML and the editor's copy write a paragraph's tab stops as `tab-stops`; Word's list stops are left out.
+        using var session = new DocxSession(Fixture());
+        var result = session.InsertHtml(Blocks(session)[1], 0, 0,
+            "<html><body><p style=\"tab-stops: right 432pt\">Title<span style=\"white-space: pre\">\t</span>Name</p>"
+            + "<p style=\"margin-left: 0; tab-stops: center dotted 3.0in -36pt list 18pt decimal 2.54cm\">two</p><p>three</p></body></html>",
+            new HtmlInsertOptions { Formatting = mode == "keep" ? HtmlPasteFormatting.Keep : HtmlPasteFormatting.Merge });
+        Assert.True(result.Success, result.Error?.Message);
+        var paragraphs = Paragraphs(session);
+        string Stops(XElement p) => string.Join(" ", p.Element(W + "pPr")?.Element(W + "tabs")?.Elements(W + "tab")
+            .Select(t => $"{(string?)t.Attribute(W + "val")}/{(string?)t.Attribute(W + "leader") ?? "-"}/{(string?)t.Attribute(W + "pos")}")
+            ?? Array.Empty<string>());
+        Assert.Equal(new[] { "First paragraph.", "TitleName", "two", "threeSecond paragraph." }, paragraphs.Select(Text).ToArray());
+        Assert.True(paragraphs[1].Descendants(W + "r").Elements(W + "tab").Count() == 1, paragraphs[1].ToString());
+        Assert.Equal("right/-/8640", Stops(paragraphs[1]));
+        Assert.Equal("center/dot/4320 left/-/-720 decimal/-/1440", Stops(paragraphs[2]));
+        Assert.Equal("", Stops(paragraphs[3]));
+    }
+
     [Fact]
     public void PH009_Tracked_IsAnInsertion()
     {

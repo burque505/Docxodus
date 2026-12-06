@@ -139,6 +139,57 @@ test.describe('Paste from Word, a web page and the editor', () => {
     expect(fonts).toEqual([]);
   });
 
+  test('the editor\'s own copy keeps paragraphs\' tab stops (and Word\'s tab-stops come in)', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openBlank(page);
+    // Word's HTML for a title line with a right tab at 6 in, and a plain line under it.
+    await page.evaluate(() => (window as any).__ed.exec('pasteHtml', {
+      html: '<p style="tab-stops: right 432pt">Title<span style="white-space: pre">\t</span>Author</p><p>Plain line</p><p>end</p>',
+    }));
+    const stopsOf = async (text: string, nth: number) => {
+      await page.evaluate(([text, nth]) => {
+        const block = Array.from(document.querySelectorAll<HTMLElement>('#ex-editor [data-anchor][contenteditable="true"]'))
+          .filter((b) => b.textContent?.includes(text as string))[nth as number];
+        block.focus();
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        range.collapse(true);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      }, [text, nth]);
+      return page.evaluate(() => ((window as any).__ed.rulerState()?.tabs ?? [])
+        .map((s: any) => `${s.alignment} ${s.positionTwips}`).join(','));
+    };
+    expect(await stopsOf('Title', 0)).toBe('right 8640');
+    // Select the two lines (from "Title" to the end of "Plain line") and copy them.
+    await page.evaluate(() => {
+      const items = Array.from(document.querySelectorAll<HTMLElement>('#ex-editor [data-anchor][contenteditable="true"]'));
+      const first = items.find((b) => b.textContent?.includes('Title'))!;
+      const last = items.find((b) => b.textContent?.includes('Plain line'))!;
+      const range = document.createRange();
+      range.setStart(first, 0);
+      range.setEnd(last, last.childNodes.length);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    await page.keyboard.press('Control+C');
+    const copied = await page.evaluate(async () => {
+      const item = (await navigator.clipboard.read())[0];
+      return await (await item.getType('text/html')).text();
+    });
+    expect(copied).toMatch(/tab-stops:\s*right 432pt/);
+    // Paste on a new empty line at the end.
+    await page.evaluate(() => (window as any).__ed.exec('moveCaret', { to: 'documentEnd' }));
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await blocks(page)).length).toBe(4);
+    const before = await page.evaluate(() => (window as any).__ed.exec('version'));
+    await page.keyboard.press('Control+V');
+    await expect.poll(() => page.evaluate(() => (window as any).__ed.exec('version'))).not.toBe(before);
+    expect((await blocks(page)).map((b) => b.text)).toEqual(['Title Author', 'Plain line', 'end', 'Title Author', 'Plain line']);
+    expect(await stopsOf('Title', 1)).toBe('right 8640');
+    expect(await stopsOf('Plain line', 1)).toBe('');
+  });
+
   test('the editor\'s own copy: Ctrl+C and Ctrl+V keep a list and bold text', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await openBlank(page);

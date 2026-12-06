@@ -2231,9 +2231,7 @@ namespace Docxodus.HtmlToWml
                             GetParagraphProperties(node.Parent!, null, settings),
                             new XElement(W.r,
                                 GetRunProperties((XText)node, settings),
-                                new XElement(W.t,
-                                    GetXmlSpaceAttribute(textNodeString),
-                                    textNodeString)));
+                                RunText(textNodeString)));
                         return p;
                     }
                     return null;
@@ -2250,13 +2248,26 @@ namespace Docxodus.HtmlToWml
                 {
                     string textNodeString = GetDisplayText((XText)node, preserveWhiteSpace);
                     XElement? rPr = GetRunProperties((XText)node, settings);
-                    XElement r = new XElement(W.r,
-                        rPr,
-                        new XElement(W.t,
-                            GetXmlSpaceAttribute(textNodeString),
-                            textNodeString));
+                    XElement r = new XElement(W.r, rPr, RunText(textNodeString));
                     return r;
                 }
+            }
+        }
+
+        /// <summary>A run's text: a tab character is a w:tab (as Word's own HTML and the editor's copy write
+        /// tabs), the text around it w:t.</summary>
+        private static IEnumerable<XElement> RunText(string text)
+        {
+            if (text.IndexOf('	') < 0)
+            {
+                yield return new XElement(W.t, GetXmlSpaceAttribute(text), text);
+                yield break;
+            }
+            var parts = text.Split('	');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (i > 0) yield return new XElement(W.tab);
+                if (parts[i].Length > 0) yield return new XElement(W.t, GetXmlSpaceAttribute(parts[i]), parts[i]);
             }
         }
 
@@ -2740,12 +2751,63 @@ namespace Docxodus.HtmlToWml
                 numPr,
                 pBdr,
                 backgroundProperty,
+                GetTabStops(blockLevelElement),
                 bidi,
                 spacingProperty,
                 jc,
                 paragraphMarkRunProperties
             );
             return pPr;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex TabStopsDeclaration = new(
+            @"(?:^|;)\s*(?:mso-)?tab-stops\s*:\s*([^;]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        private static readonly System.Text.RegularExpressions.Regex TabStopLength = new(
+            @"^(-?\d+(?:\.\d+)?|-?\.\d+)(pt|in|cm|mm|pc|px)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        /// <summary>A paragraph's tab stops from its style attribute's <c>tab-stops</c> declaration, which
+        /// Word's HTML writes and the browser's CSS does not know (so the CSS applier never sees it):
+        /// "[alignment] [leader] length" for each stop, as in <c>tab-stops: center 3.0in right dotted 6.0in</c>.
+        /// A length with no alignment before it is a left stop; Word's list stops are left out.</summary>
+        private static XElement? GetTabStops(XElement blockLevelElement)
+        {
+            var style = (string?)blockLevelElement.Attribute(XhtmlNoNamespace.style);
+            if (style is null) return null;
+            var match = TabStopsDeclaration.Match(style);
+            if (!match.Success) return null;
+            var stops = new List<XElement>();
+            string alignment = "left", leader = "none";
+            foreach (var token in match.Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = token.ToLowerInvariant();
+                switch (t)
+                {
+                    case "left": case "center": case "right": case "decimal": case "bar": case "list":
+                        alignment = t; continue;
+                    case "dotted": leader = "dot"; continue;
+                    case "dashed": leader = "hyphen"; continue;
+                    case "lined": leader = "underscore"; continue;
+                    case "heavy": leader = "heavy"; continue;
+                    case "middot": leader = "middleDot"; continue;
+                }
+                var length = TabStopLength.Match(t);
+                if (length.Success)
+                {
+                    double value = double.Parse(length.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                    double points = length.Groups[2].Value switch
+                    {
+                        "in" => value * 72, "cm" => value * 72 / 2.54, "mm" => value * 72 / 25.4,
+                        "pc" => value * 12, "px" => value * 0.75, _ => value,
+                    };
+                    if (alignment != "list" && Math.Abs(points) <= 1584)
+                        stops.Add(new XElement(W.tab, new XAttribute(W.val, alignment),
+                            leader != "none" ? new XAttribute(W.leader, leader) : null,
+                            new XAttribute(W.pos, (int)Math.Round(points * 20))));
+                }
+                alignment = "left";
+                leader = "none";
+            }
+            return stops.Count > 0 ? new XElement(W.tabs, stops) : null;
         }
 
         // vertical-align doesn't really work in the Word rendering - puts space above, but not below.  There really are no
