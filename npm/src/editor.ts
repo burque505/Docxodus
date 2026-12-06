@@ -4550,8 +4550,15 @@ export class DocxEditor {
     this.unwatchLineNumbers();
     this.sectionStarts.clear();
     this.markSectionBreaks();
-    // (the break labels' widths depend on the text's font, which may still be loading)
-    pageRoot.ownerDocument.fonts?.ready.then(() => { if (this.editRoot === pageRoot) this.fitBreakLabels(); });
+    // (the break labels' widths depend on the text's font, which may still be loading; asked after the
+    // next frame, as reading fonts.ready restyles the document, and the one just mounted is all unstyled)
+    const doc = pageRoot.ownerDocument;
+    const view = doc.defaultView;
+    const fitOnceFontsAreIn = (): void => {
+      doc.fonts?.ready.then(() => { if (this.editRoot === pageRoot) this.fitBreakLabels(); });
+    };
+    if (view) view.requestAnimationFrame(() => view.setTimeout(fitOnceFontsAreIn, 0));
+    else fitOnceFontsAreIn();
     if (typeof MutationObserver === "undefined" || (!hasLineNumbers(pageRoot) && !this.hasSectionBreaks()
       && !pageRoot.querySelector("[data-docx-page-break-after]"))) return;
     const isLayer = (node: Node): boolean =>
