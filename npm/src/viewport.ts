@@ -121,14 +121,21 @@ export class DocumentViewport {
 
   /** Follow the host's size, and the scrolling area's (one page fits its height). The scrolling
    *  area is looked up in the first callback, which comes after the browser's layout: looking it up
-   *  now reads computed styles, which would restyle the whole document just mounted. */
+   *  now reads computed styles, which would restyle the whole document just mounted. It is observed
+   *  from the next frame: an ancestor of the host observed inside the callback cannot be delivered
+   *  in this frame, and the browser reports "ResizeObserver loop completed with undelivered
+   *  notifications". */
   private observe(): void {
     let scrollerObserved = false;
     const observer = new ResizeObserver(() => {
       if (!scrollerObserved) {
         scrollerObserved = true;
         const scroller = this.scroller();
-        if (scroller) observer.observe(scroller);
+        const view = this.host.ownerDocument.defaultView;
+        if (scroller && view)
+          view.requestAnimationFrame(() => {
+            if (this.observer === observer) observer.observe(scroller);
+          });
       }
       this.refresh();
     });
