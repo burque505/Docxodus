@@ -26,7 +26,7 @@
  */
 
 import { DocxEditor } from "./editor.js";
-import { keepScrollOffsets } from "./pagination.js";
+import { keepScrollOffsets, watchScrollOffsets } from "./pagination.js";
 import type {
   DocxEditorExports,
   DocxEditorOptions,
@@ -1248,18 +1248,21 @@ class RibbonSurface implements RibbonEditor {
     const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
     // Page view with a preview: the first pages show, read-only, in place of the current document
     // while the rest renders and the whole is laid out off screen; the editor then takes their place.
-    const shown: { surface: HTMLElement | null; stop: (() => void) | null } = { surface: null, stop: null };
+    // (scroll: where the reader has scrolled the preview to, kept as they scroll; see watchScrollOffsets)
+    const shown: { surface: HTMLElement | null; stop: (() => void) | null; scroll: (() => () => void) | null } =
+      { surface: null, stop: null, scroll: null };
     const surfaceDisplay = this.surface.style.display;
     const ribbonBar = this.require("ribbon");
     const ribbonDisabled = ribbonBar.getAttribute("aria-disabled");
     const endPreview = (): void => {
       if (!shown.surface) return;
       shown.stop?.();
+      shown.scroll?.();
       // (the continuous view's preview is the candidate itself: endOpen removes it, finishOpen
       // having moved its document into the live surface)
       if (shown.surface === candidateSurface) candidateSurface.removeAttribute("inert");
       else shown.surface.remove();
-      shown.surface = shown.stop = null;
+      shown.surface = shown.stop = shown.scroll = null;
       this.surface.style.display = surfaceDisplay;
       if (ribbonDisabled === null) ribbonBar.removeAttribute("aria-disabled");
       else ribbonBar.setAttribute("aria-disabled", ribbonDisabled);
@@ -1272,6 +1275,7 @@ class RibbonSurface implements RibbonEditor {
         this.surface.before(candidateSurface);
         this.surface.style.display = "none";
         shown.surface = candidateSurface;
+        shown.scroll = watchScrollOffsets(candidateSurface);
         ribbonBar.setAttribute("aria-disabled", "true");
         onPreview?.();
         return;
@@ -1298,6 +1302,7 @@ class RibbonSurface implements RibbonEditor {
         endPreview();
         return;
       }
+      shown.scroll = watchScrollOffsets(surface);
       onPreview?.();
     } : undefined;
     try {
@@ -1305,7 +1310,8 @@ class RibbonSurface implements RibbonEditor {
         ...this.editorOptions(paginated), fit, windowSize, firstWindowSize, onProgress, onPreview: showPreview,
       });
       // Where the reader has scrolled to in the preview stays in view: its pages are the editor's.
-      const restoreScroll = shown.surface ? keepScrollOffsets(shown.surface) : null;
+      const restoreScroll = shown.scroll ? shown.scroll() : null;
+      shown.scroll = null;
       endPreview();
       const editor = this.finishOpen(candidate, paginated, started, name);
       restoreScroll?.();

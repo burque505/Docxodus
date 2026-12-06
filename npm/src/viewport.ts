@@ -67,6 +67,12 @@ export class DocumentViewport {
   /** Page width (fitPageWidth) or one page (fitOnePage): the zoom follows the host's size,
    *  larger or smaller; "none" while a zoom is pinned (setScale). */
   private fit: "none" | "width" | "page" = "none";
+  /** The zoom refresh last applied, and the host width it last measured (0: none yet). */
+  private applied: number | null = null;
+  private measuredWidth = 0;
+  /** After adoptHost, until the ResizeObserver's first callback: the zoom applied stands, so
+   *  nothing reads the host's width while the adopted document still needs laying out. */
+  private measurePending = false;
 
   constructor(host: HTMLElement, options: DocumentViewportOptions = {}) {
     this.host = host;
@@ -84,8 +90,18 @@ export class DocumentViewport {
     this.observer = null;
     this.host.style.removeProperty("--docx-sheet-width");
     this.host = host;
-    this.refresh();
-    if (this.root && typeof ResizeObserver !== "undefined") {
+    // The host is equivalent (the same width), so the zoom applied stands: reading the width now
+    // would force a layout of the whole adopted document, which the browser lays out again anyway
+    // once the caller is done with it. The observer's first callback, which comes after that
+    // layout, measures and corrects the zoom if the width did differ.
+    const observed = this.root !== null && typeof ResizeObserver !== "undefined";
+    if (observed && this.applied !== null && this.measuredWidth > 0) {
+      this.measurePending = true;
+      this.publishSheetWidth(this.applied);
+    } else {
+      this.refresh();
+    }
+    if (observed) {
       this.observer = new ResizeObserver(() => this.refresh());
       this.observer.observe(this.host);
       const scroller = this.scroller();
@@ -115,11 +131,17 @@ export class DocumentViewport {
 
   /** Recompute the fit zoom against the host's current width. */
   refresh(): void {
+    this.measurePending = false;
     if (!this.root) return;
     const scale = this.scale;
+    this.applied = scale;
     applyZoom(this.root, scale, this.natural);
-    // Publish the page's on-screen width so chrome docked OUTSIDE the zoomed sheet — the
-    // header/footer bands — can line up with it at whatever zoom is in force.
+    this.publishSheetWidth(scale);
+  }
+
+  /** Publish the page's on-screen width so chrome docked OUTSIDE the zoomed sheet — the
+   *  header/footer bands — can line up with it at whatever zoom is in force. */
+  private publishSheetWidth(scale: number): void {
     this.host.style.setProperty(
       "--docx-sheet-width",
       this.natural.width > 0 ? `${ptToPx(this.natural.width) * scale}px` : "100%",
@@ -173,6 +195,7 @@ export class DocumentViewport {
   /** The zoom currently applied (1 = 100%). Reported by the ribbon's anchor rail. */
   get scale(): number {
     if (!this.root) return this.options.scale;
+    if (this.measurePending && this.applied !== null) return this.applied;
     const fitted = this.fitScaleNow();
     if (fitted !== null) return fitted;
     return this.options.fitToWidth
@@ -188,6 +211,7 @@ export class DocumentViewport {
   private release(): void {
     this.observer?.disconnect();
     this.observer = null;
+    this.measurePending = false;
     if (this.root) applyZoom(this.root, 1);
     this.host.style.removeProperty("--docx-sheet-width");
   }
@@ -228,7 +252,7 @@ export class DocumentViewport {
     const padding = style
       ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
       : 0;
-    return Math.max(0, this.host.clientWidth - padding);
+    return (this.measuredWidth = Math.max(0, this.host.clientWidth - padding));
   }
 
   /**

@@ -8816,9 +8816,39 @@ export function keepScrollOffsets(element: HTMLElement): () => void {
   for (let box: Element | null = element; box;
     box = box.assignedSlot ?? box.parentElement ?? ((box.parentNode as ShadowRoot | null)?.host ?? null))
     if (box.scrollTop || box.scrollLeft) scrolled.push([box, box.scrollTop, box.scrollLeft]);
+  return putBackScrollOffsets(scrolled);
+}
+
+function putBackScrollOffsets(scrolled: Array<[Element, number, number]>): () => void {
   return () => {
     for (const [box, top, left] of scrolled)
       if (box.scrollTop !== top || box.scrollLeft !== left) box.scrollTo({ top, left, behavior: "instant" });
+  };
+}
+
+/**
+ * Internal (shared with the ribbon, not public API).
+ * keepScrollOffsets, read now and kept up to date as the boxes scroll: the returned function stops
+ * watching and gives keepScrollOffsets' put-back function, without reading an offset then. Reading
+ * one forces a layout, and at the end of a long open that is a layout of the whole new document,
+ * which the browser does again once that document has moved into place.
+ */
+export function watchScrollOffsets(element: HTMLElement): () => () => void {
+  const offsets = new Map<Element, [number, number]>();
+  for (let box: Element | null = element; box;
+    box = box.assignedSlot ?? box.parentElement ?? ((box.parentNode as ShadowRoot | null)?.host ?? null))
+    offsets.set(box, [box.scrollTop, box.scrollLeft]);
+  const doc = element.ownerDocument;
+  const onScroll = (event: Event): void => {
+    const box = event.target === doc ? doc.scrollingElement : event.target as Element;
+    if (box && offsets.has(box)) offsets.set(box, [box.scrollTop, box.scrollLeft]);
+  };
+  doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  return () => {
+    doc.removeEventListener("scroll", onScroll, { capture: true });
+    const scrolled: Array<[Element, number, number]> = [];
+    for (const [box, [top, left]] of offsets) if (top || left) scrolled.push([box, top, left]);
+    return putBackScrollOffsets(scrolled);
   };
 }
 
