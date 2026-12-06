@@ -2543,6 +2543,16 @@ public sealed class DocxSessionSettings
     public bool CaptureInitialProjection { get; init; } = true;
 
     /// <summary>
+    /// Build the anchor index (and assign every block its anchor id) while the session opens, when
+    /// <see cref="CaptureInitialProjection"/> is off, instead of on the first call that needs it. The
+    /// initial projection builds it anyway; without it, a client that asks for the render plan right
+    /// after opening (the browser editor) would pay for the index there. Lets a host that opens the
+    /// session ahead of time (dAHKxodus, while the Open dialog is up) take that cost early too.
+    /// Default false.
+    /// </summary>
+    public bool WarmAnchorIndex { get; init; }
+
+    /// <summary>
     /// Record the evidence a delivery change receipt needs as edits execute (issue #748): the
     /// exact package before and after every version step, the request each transport described,
     /// transaction identities, and undo/redo lineage. Requires <see cref="CaptureInitialProjection"/>

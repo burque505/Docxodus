@@ -3519,6 +3519,12 @@ export interface DocxSessionSettings {
    */
   captureInitialProjection?: boolean;
   /**
+   * With `captureInitialProjection` off, build the anchor index (every block's anchor id) while
+   * the session opens rather than on the first call that needs it, such as the render plan.
+   * Default false.
+   */
+  warmAnchorIndex?: boolean;
+  /**
    * Record the evidence a delivery change receipt needs as edits execute (issue #748): the
    * exact package before and after every version step, each batch's described request,
    * transaction ids, and undo/redo lineage. {@link DocxSession.buildDeliveryReceipt} then mints

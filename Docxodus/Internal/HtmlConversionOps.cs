@@ -259,19 +259,17 @@ internal static class HtmlConversionOps
     {
         if (session is null) throw new ArgumentNullException(nameof(session));
         ArgumentNullException.ThrowIfNull(options);
-        var bytes = session.Save(persistAnchorIds: true);
-        using var stream = new MemoryStream();
-        stream.Write(bytes, 0, bytes.Length);
-        stream.Position = 0;
-        using (var doc = WordprocessingDocument.Open(stream, true))
-        {
-            var main = doc.MainDocumentPart ?? throw new InvalidOperationException("document has no main part");
-            var body = main.GetXDocument().Root?.Element(W.body)
-                ?? throw new InvalidOperationException("document has no body");
-            ReduceToChrome(body);
-            main.PutXDocument();
-        }
-        return ConvertToHtml(stream.ToArray(), options);
+        // The reduced main part is built from the live tree, and the package around it from the
+        // session's other parts: the body is never serialized, compressed and parsed again only to
+        // be thrown away (on a long document that was nine tenths of this call).
+        var live = session.LiveDocument.MainDocumentPart?.GetXDocument()
+            ?? throw new InvalidOperationException("document has no main part");
+        var root = live.Root ?? throw new InvalidOperationException("document has no main part");
+        var body = root.Element(W.body) ?? throw new InvalidOperationException("document has no body");
+        var reduced = new XDocument(live.Declaration is null ? null : new XDeclaration(live.Declaration),
+            new XElement(root.Name, root.Attributes(),
+                root.Elements().Select(e => e == body ? new XElement(W.body, body.Attributes(), ReduceToChrome(body)) : new XElement(e))));
+        return ConvertToHtml(session.SaveWithMainDocument(reduced), options);
     }
 
     /// <summary>The anchor every chrome carrier paragraph renders with. A mount removes those
@@ -280,26 +278,34 @@ internal static class HtmlConversionOps
 
     private static XElement Carrier() => new(W.p, new XAttribute(PtOpenXml.Unid, ChromeCarrierAnchor));
 
-    private static void ReduceToChrome(XElement body)
+    /// <summary>The chrome's copy of <paramref name="body"/>'s content (the body itself is left as it is):
+    /// a carrier for each block that closes a section or cites a note, the section properties, and
+    /// the content controls holding any of those.</summary>
+    private static List<XElement> ReduceToChrome(XElement body)
     {
         // The converter emits a section wrapper only for a section that holds a block, so a
         // section left with nothing keeps one empty carrier — the final section included.
         bool sectionHasBlock = false;
-        void Reduce(XElement container)
+        List<XElement> Reduce(XElement container)
         {
-            foreach (var child in container.Elements().ToList())
+            var output = new List<XElement>();
+            foreach (var child in container.Elements())
             {
                 if (child.Name == W.sectPr)
                 {
-                    if (!sectionHasBlock) child.AddBeforeSelf(Carrier());
+                    if (!sectionHasBlock) output.Add(Carrier());
+                    output.Add(new XElement(child));
                     continue;
                 }
                 if (child.Name == W.sdt)
                 {
                     // A block-level content control flows its blocks inline in the render; keep the
                     // wrapper only while something inside it still matters to the chrome.
-                    if (child.Element(W.sdtContent) is { } content) Reduce(content);
-                    if (child.Element(W.sdtContent)?.HasElements != true) child.Remove();
+                    if (child.Element(W.sdtContent) is { } content && Reduce(content) is { Count: > 0 } inner)
+                    {
+                        output.Add(new XElement(child.Name, child.Attributes(), child.Elements().Select(e =>
+                            e == content ? new XElement(W.sdtContent, content.Attributes(), inner) : new XElement(e))));
+                    }
                     continue;
                 }
                 var references = child.Descendants()
@@ -307,11 +313,7 @@ internal static class HtmlConversionOps
                     .Select(e => new XElement(W.r, new XElement(e)))
                     .ToList();
                 var sectPr = BlockMetadataOps.SectionBreakIn(child);
-                if (references.Count == 0 && sectPr is null)
-                {
-                    child.Remove();
-                    continue;
-                }
+                if (references.Count == 0 && sectPr is null) continue;
                 var carrier = Carrier();
                 if (sectPr is not null)
                 {
@@ -319,15 +321,16 @@ internal static class HtmlConversionOps
                     // properties serialize alike, and in the full render a section's own Unid is what
                     // keeps identically formatted sections apart. Stripped, every run of identical
                     // sections came out as one wrapper and the mount put their blocks in the first.
-                    // (The block it came from is replaced, so the Unids stay unique.)
+                    // (The block it came from is not in the copy, so the Unids stay unique.)
                     carrier.Add(new XElement(W.pPr, new XElement(sectPr)));
                 }
                 carrier.Add(references);
-                child.ReplaceWith(carrier);
+                output.Add(carrier);
                 sectionHasBlock = sectPr is null;
             }
+            return output;
         }
-        Reduce(body);
+        return Reduce(body);
     }
 
     /// <summary>

@@ -176,6 +176,10 @@ public sealed partial class DocxSession : IDisposable
             _initialPackageBytes = docxBytes.ToArray();
             _initialProjection = WmlToMarkdownConverter.Convert(_doc!, _settings.ProjectionSettings);
         }
+        else if (_settings.WarmAnchorIndex && !skipInitialProjectionCapture)
+        {
+            _ = AnchorIndex();
+        }
 
         if (_settings.CaptureDeliveryEvidence && !skipInitialProjectionCapture)
         {
@@ -866,6 +870,45 @@ public sealed partial class DocxSession : IDisposable
             // must still reach the next one.
             RestoreSnapshot(snapshot);
         }
+    }
+
+    /// <summary>
+    /// A throwaway package for rendering: this session's parts, with their anchor ids, under a main
+    /// document part holding <paramref name="mainXml"/> in place of the session's own. The session's
+    /// main part is neither serialized nor changed, so a caller that renders only part of the
+    /// document (the chrome: sections, headers and footers, notes) does not pay for writing,
+    /// compressing and re-reading the whole body (<see cref="Internal.HtmlConversionOps.RenderChromeHtml"/>).
+    /// The main part's pictures come along only when <paramref name="mainXml"/> refers to them.
+    /// </summary>
+    internal byte[] SaveWithMainDocument(XDocument mainXml)
+    {
+        ThrowIfDisposed();
+        var source = _doc!.MainDocumentPart ?? throw new InvalidOperationException("document has no main part");
+        // As Save(persistAnchorIds: true) does: every other projected part's cached XML to its stream.
+        foreach (var part in EnumerateProjectedParts())
+        {
+            if (!ReferenceEquals(part, source) && part.GetXDocument().Root is not null) part.PutXDocument();
+        }
+        var referenced = mainXml.Descendants().Attributes()
+            .Where(a => a.Name.Namespace == R.r)
+            .Select(a => a.Value)
+            .ToHashSet(StringComparer.Ordinal);
+        using var stream = new MemoryStream();
+        using (var copy = WordprocessingDocument.Create(stream, _doc.DocumentType))
+        {
+            var main = copy.AddMainDocumentPart();
+            foreach (var pair in source.Parts)
+            {
+                if (pair.OpenXmlPart is ImagePart && !referenced.Contains(pair.RelationshipId)) continue;
+                main.AddPart(pair.OpenXmlPart, pair.RelationshipId);
+            }
+            foreach (var link in source.HyperlinkRelationships)
+                main.AddHyperlinkRelationship(link.Uri, link.IsExternal, link.Id);
+            foreach (var external in source.ExternalRelationships)
+                main.AddExternalRelationship(external.RelationshipType, external.Uri, external.Id);
+            main.PutXDocument(mainXml);
+        }
+        return stream.ToArray();
     }
 
     /// <summary>

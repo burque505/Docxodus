@@ -441,6 +441,13 @@ export interface DocxEditorOptions {
   /** Account identifiers for ownership; absent, null or empty retains display-name ownership. */
   revisionIdentities?: readonly RevisionIdentity[] | null;
   /**
+   * Keep the document as it was opened so the session can report what changed since
+   * (`GetDiff`, `GetSemanticChanges`, delivery evidence). Default false: the editor never asks,
+   * and the snapshot is a whole-document projection taken while the document opens (most of
+   * that call on a long document).
+   */
+  sessionDiff?: boolean;
+  /**
    * Render comments Word-style: the commented range highlighted inline and each thread as a
    * bubble in a gutter beside the page. Default true. With it off the document renders without
    * comment markup at all (the pre-gutter behaviour).
@@ -3243,6 +3250,7 @@ export class DocxEditor {
     return {
       cssPrefix: options.cssPrefix ?? "docx-",
       fabricateClasses: options.fabricateClasses ?? false,
+      sessionDiff: options.sessionDiff ?? false,
       editable: options.editable ?? true,
       pasteFormatting: options.pasteFormatting ?? "merge",
       resolvePasteImage: options.resolvePasteImage,
@@ -3287,10 +3295,13 @@ export class DocxEditor {
     // attributes no renderer reads. Only the remount's re-render needs id stability across a
     // save/re-render hop, and it asks for that per call via SaveWithAnchorIds.
     // emitMarkdownPatch off: the editor re-renders from HTML, never from markdown patches,
-    // so paying a whole-document re-projection per op would be dead weight.
+    // so paying a whole-document re-projection per op would be dead weight. The opening
+    // projection likewise, unless the host wants the session's diffs (`sessionDiff`).
     requireRevisionIdentitySupport(exports.DocxSessionBridge, opts.revisionIdentities);
     const handle = exports.DocxSessionBridge.OpenSession(bytes, JSON.stringify({
       emitMarkdownPatch: false,
+      captureInitialProjection: opts.sessionDiff === true,
+      warmAnchorIndex: true,
       trackedChanges: trackedChangeWireName(opts.trackedChanges),
       revisionAuthor: opts.revisionAuthor,
       revisionIdentities: opts.revisionIdentities,
