@@ -101,12 +101,7 @@ export class DocumentViewport {
     } else {
       this.refresh();
     }
-    if (observed) {
-      this.observer = new ResizeObserver(() => this.refresh());
-      this.observer.observe(this.host);
-      const scroller = this.scroller();
-      if (scroller) this.observer.observe(scroller);
-    }
+    if (observed) this.observe();
   }
 
   /**
@@ -121,12 +116,24 @@ export class DocumentViewport {
     this.root = root;
     this.natural = applySectionGeometry ? this.stampSections(root) : this.measurePages(root);
     this.refresh();
-    if (typeof ResizeObserver !== "undefined") {
-      this.observer = new ResizeObserver(() => this.refresh());
-      this.observer.observe(this.host);
-      const scroller = this.scroller();
-      if (scroller) this.observer.observe(scroller);
-    }
+    if (typeof ResizeObserver !== "undefined") this.observe();
+  }
+
+  /** Follow the host's size, and the scrolling area's (one page fits its height). The scrolling
+   *  area is looked up in the first callback, which comes after the browser's layout: looking it up
+   *  now reads computed styles, which would restyle the whole document just mounted. */
+  private observe(): void {
+    let scrollerObserved = false;
+    const observer = new ResizeObserver(() => {
+      if (!scrollerObserved) {
+        scrollerObserved = true;
+        const scroller = this.scroller();
+        if (scroller) observer.observe(scroller);
+      }
+      this.refresh();
+    });
+    this.observer = observer;
+    observer.observe(this.host);
   }
 
   /** Recompute the fit zoom against the host's current width. */
