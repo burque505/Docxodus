@@ -224,6 +224,45 @@ public class DocxSessionPasteHtmlTests
     }
 
     [Fact]
+    public void PH015_Keep_TextInTheEditorsTabLayoutSpans_KeepsItsFont()
+    {
+        // The editor's copy of a line with a tab: its text in spans inside a layout span. The converter gave
+        // text in such spans the document's default font (a theme font) in place of its own. This is what the
+        // editor sent for its copy of three lines, the first with a right tab: "Name Here", tab, "About words".
+        const string html = """
+<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p dir="ltr" style="tab-stops: right 432pt; font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; margin-top: 0px; margin-right: 0px; margin-bottom: 0.001pt; margin-left: 0px; direction: ltr; font-weight: 400; font-style: normal; text-decoration-line: none; text-transform: none; vertical-align: baseline"><span style="text-decoration-line: none; text-indent: 0px; direction: ltr; font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-weight: 400; font-style: normal; text-transform: none; vertical-align: baseline"><span style="text-decoration-line: none; direction: ltr; font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-weight: 400; font-style: normal; text-transform: none; vertical-align: baseline"><span style="color: rgb(0, 0, 0); font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-style: normal; font-weight: 400; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px; padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; direction: ltr; text-decoration-line: none; text-transform: none; vertical-align: baseline">Name Here</span></span><span style="color: rgb(0, 0, 0); font-size: 16px; font-style: normal; font-weight: 400; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px; padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; direction: ltr; font-family: &quot;Times New Roman&quot;, serif; text-decoration-line: none; text-transform: none; vertical-align: baseline"><span>	</span></span><span style="text-decoration-line: none; direction: ltr; font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-weight: 400; font-style: normal; text-transform: none; vertical-align: baseline"><span style="color: rgb(0, 0, 0); font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-style: normal; font-weight: 400; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px; padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; direction: ltr; text-decoration-line: none; text-transform: none; vertical-align: baseline">About words</span></span></span></p><p dir="ltr" style="font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; margin-top: 0px; margin-right: 0px; margin-bottom: 0.001pt; margin-left: 0px; direction: ltr; font-weight: 400; font-style: normal; text-decoration-line: none; text-transform: none; vertical-align: baseline"><span style="color: rgb(0, 0, 0); font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-style: normal; font-weight: 400; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px; padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; direction: ltr; text-decoration-line: none; text-transform: none; vertical-align: baseline">Street line</span></p><p dir="ltr" style="font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; margin-top: 0px; margin-right: 0px; margin-bottom: 0.001pt; margin-left: 0px; direction: ltr; font-weight: 400; font-style: normal; text-decoration-line: none; text-transform: none; vertical-align: baseline"><span style="color: rgb(0, 0, 0); font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-style: normal; font-weight: 400; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px; padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; direction: ltr; text-decoration-line: none; text-transform: none; vertical-align: baseline">City line</span></p></body></html>
+""";
+        // (the document's default font is the theme's, as in a new Word document: the converter wrote that in)
+        byte[] bytes;
+        using (var ms = new MemoryStream())
+        {
+            ms.Write(Fixture());
+            using (var doc = WordprocessingDocument.Open(ms, true))
+            {
+                var styles = doc.MainDocumentPart!.StyleDefinitionsPart!.Styles!;
+                styles.PrependChild(new DocDefaults(new RunPropertiesDefault(new RunPropertiesBaseStyle(new RunFonts
+                {
+                    AsciiTheme = ThemeFontValues.MinorHighAnsi, HighAnsiTheme = ThemeFontValues.MinorHighAnsi,
+                    EastAsiaTheme = ThemeFontValues.MinorHighAnsi, ComplexScriptTheme = ThemeFontValues.MinorBidi,
+                }))));
+                styles.Save();
+            }
+            bytes = ms.ToArray();
+        }
+        using var session = new DocxSession(bytes);
+        var result = session.InsertHtml(Blocks(session)[1], 0, 0, html,
+            new HtmlInsertOptions { Formatting = HtmlPasteFormatting.Keep });
+        Assert.True(result.Success, result.Error?.Message);
+        var runs = Body(session).Descendants(W + "r").Where(r => r.Element(W + "t") is { } t && t.Value is "Name Here" or "About words" or "Street line").ToList();
+        Assert.Equal(3, runs.Count);
+        foreach (var run in runs)
+        {
+            var fonts = run.Element(W + "rPr")?.Element(W + "rFonts");
+            Assert.True((string?)fonts?.Attribute(W + "ascii") == "Times New Roman" && fonts?.Attribute(W + "asciiTheme") is null, run.ToString());
+        }
+    }
+
+    [Fact]
     public void PH009_Tracked_IsAnInsertion()
     {
         using var session = new DocxSession(Fixture());

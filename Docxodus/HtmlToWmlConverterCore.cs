@@ -985,22 +985,30 @@ namespace Docxodus.HtmlToWml
                             string width = computedProperties["width"];
                             if (width != "auto")
                                 run.Add(new XAttribute(PtOpenXml.HtmlToWmlCssWidth, width));
-                            var rFontsLocal = run.Element(W.rFonts);
+                            // The run's own fonts stay; the document's default fonts go only on a run with
+                            // none. (This used to look for the run's fonts outside its rPr and then wrote the
+                            // defaults over them: text in a span with a width lost its font-family.)
+                            var rPr = run.Element(W.rPr);
                             XElement? rFontsGlobal = null;
                             var styleDefPart = wDoc.MainDocumentPart!.StyleDefinitionsPart;
                             if (styleDefPart != null)
                             {
                                 rFontsGlobal = styleDefPart.GetXDocument().Root!.Elements(W.docDefaults).Elements(W.rPrDefault).Elements(W.rPr).Elements(W.rFonts).FirstOrDefault();
                             }
-                            var rFontsNew = FontMerge(rFontsLocal, rFontsGlobal);
-                            var rPr = run.Element(W.rPr);
-                            if (rPr != null)
+                            // (measuring the run needs its font named: one the converter left to the theme,
+                            // ascii or hAnsi, is the font it wrote in cs)
+                            var rFontsLocal = rPr?.Element(W.rFonts);
+                            if (rFontsLocal != null && (string?)rFontsLocal.Attribute(W.cs) is { Length: > 0 } cs)
                             {
-                                var rFontsExisting = rPr.Element(W.rFonts);
-                                if (rFontsExisting == null)
-                                    rPr.AddFirst(rFontsGlobal);
-                                else
-                                    rFontsExisting.ReplaceWith(rFontsGlobal);
+                                if (rFontsLocal.Attribute(W.ascii) == null && rFontsLocal.Attribute(W.asciiTheme) == null)
+                                    rFontsLocal.SetAttributeValue(W.ascii, cs);
+                                if (rFontsLocal.Attribute(W.hAnsi) == null && rFontsLocal.Attribute(W.hAnsiTheme) == null)
+                                    rFontsLocal.SetAttributeValue(W.hAnsi, cs);
+                            }
+                            else if (rPr != null && rFontsGlobal != null)
+                            {
+                                rFontsLocal?.Remove();
+                                rPr.AddFirst(new XElement(rFontsGlobal));
                             }
                         }
                         return dummyElement.Elements();
