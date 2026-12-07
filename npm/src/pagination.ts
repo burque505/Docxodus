@@ -1263,16 +1263,14 @@ export class PaginationEngine {
     // advanced 12.75pt where Word advances 12.65pt for 11pt Times New Roman, and the error
     // accumulated down every page (issues #850, #1151). Resolve each line height before
     // anything here is measured.
-    // Staging keeps its measuring style for the whole pass (hidden at its end): putting the old
-    // style back between steps took the whole document out of layout and built it again for the
-    // block measure, a full layout of a long document on top of the ones measuring needs.
+    const stagingStyle = this.stagingElement.style.cssText;
     let endSpan = startSpan("pass:line-heights");
     try {
       Object.assign(this.stagingElement.style, { display: 'block', visibility: 'hidden', position: 'absolute', left: '-9999px' });
       prepareSectionTextWidths(this.stagingElement);
       prepareMixedLineHeights(this.stagingElement, () => this.checkpoint());
       applyUnroundedNormalLineHeights(this.stagingElement);
-    } finally { endSpan(); }
+    } finally { this.stagingElement.style.cssText = stagingStyle; endSpan(); }
     endSpan = startSpan("pass:registries-inventory");
 
     this.sourceClipBoxes = new WeakSet();
