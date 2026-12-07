@@ -436,6 +436,12 @@ export interface PaginationOptions {
   prepareStoryText?: (story: HTMLElement) => void;
   /** Prepare attached note clones before measurement, splitting and final placement. */
   prepareFootnoteText?: (note: HTMLElement) => void;
+  /**
+   * paginateHtml only: change the staged source before anything is measured (the page boxes clone
+   * it). A change to the clones afterwards that alters their layout (making blocks editable does)
+   * would lay the whole document out again.
+   */
+  prepareSource?: (staging: HTMLElement) => void;
   /** Exact invalidation tokens used to materialize an authoritative PageMap with the result. */
   layoutToken?: { documentVersion: number; rendererFingerprint: string };
 }
@@ -8914,6 +8920,7 @@ export function paginateHtml(
     if (!pageContainer) {
       throw new Error("Pagination container element not found");
     }
+    options.prepareSource?.(staging);
 
     // This convenience function is the read-only HTML viewer path. Keep the
     // lower-level engine conservative by default, while enabling paragraph

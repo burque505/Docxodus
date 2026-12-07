@@ -634,6 +634,11 @@ interface AnchorTargetLite {
 
 const EDITABLE_TAGS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6"]);
 
+/** Set contenteditable only when it changes (a staged copy already has it; no attribute write, no restyle). */
+function setContentEditable(el: HTMLElement, value: "true" | "false"): void {
+  if (el.getAttribute("contenteditable") !== value) el.setAttribute("contenteditable", value);
+}
+
 const BLOCK_DRAG_TYPE = "docxodus-block";
 const blockDragStyledDocuments = new WeakSet<Document>();
 
@@ -4516,6 +4521,7 @@ export class DocxEditor {
       commentColumnPlacement: "margin",
       // Moved glyph boxes would part from text typed into them.
       alignBaselinesToWord: false,
+      prepareSource: this.options.editable ? (staging) => this.markStagedEditable(staging) : undefined,
     }));
     // pagination.ts measures the hidden #pagination-staging subtree ONCE, then flows CLONES of its
     // blocks into the visible page boxes. Leaving staging in the live DOM is a trap: every
@@ -4854,6 +4860,55 @@ export class DocxEditor {
    *  slow PC) on a 3,800-paragraph document. */
   private liftedDrawingsDuringWiring: HTMLElement[] | null = null;
 
+  /**
+   * Whether wiring makes this block editable: true, false (shown but locked: a deleted table row,
+   * a moved-away paragraph), or null (not a text block, or one the projection does not address).
+   */
+  private blockEditability(el: HTMLElement): boolean | null {
+    if (!EDITABLE_TAGS.has(el.tagName) && !this.isEditableTextBoxParagraph(el)) return null;
+    if (
+      el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
+      el.querySelector(":scope > del[class$='move-from'], :scope > del[class*='move-from ']")
+    ) return false;
+    const unid = el.getAttribute("data-anchor");
+    // Only blocks the markdown projection addresses are editable via the text path. This INCLUDES
+    // table-cell paragraphs (the projection indexes them), so cell text IS editable. Table-aware
+    // key handling keeps structural edits safe while still providing Word-style cell navigation
+    // (see onKeydown). Anything the projection does not index (unstamped content) stays read-only.
+    // A band block is authoritative via its stamped `data-hf-anchor` even when the unid map
+    // resolves that unid to a different part (content-addressed unids collide across parts).
+    if (!unid || !this.anchorIdOf(el)) return null;
+    return true;
+  }
+
+  /** An editable block's contenteditable attributes: the block's and its uneditable pieces'. */
+  private markEditable(el: HTMLElement): void {
+    setContentEditable(el, "true");
+    // Generated chrome (list number/bullet, footnote/endnote citation markers, note backrefs) is
+    // not editable content — keep the caret out so offsets stay aligned with the run text, and so
+    // a citation marker can't be deleted directly (which would orphan its note definition).
+    el.querySelectorAll<HTMLElement>(GENERATED_CHROME_SELECTOR)
+      .forEach((m) => setContentEditable(m, "false"));
+    // A Word horizontal line is an empty box, which a click could otherwise put the caret in: what was then typed
+    // went into the 1.5pt line, out of sight. Like a picture, it is an object the caret passes, not text.
+    el.querySelectorAll<HTMLElement>("[data-docx-hr]").forEach((m) => setContentEditable(m, "false"));
+  }
+
+  /**
+   * Page view: give the staged source the contenteditable attributes wiring would give its page
+   * copies, before pagination measures it. An editable block wraps its lines differently (the
+   * browser's overflow-wrap: break-word and line-break: after-white-space for editable text), so
+   * the pages are measured as they are shown, and wiring the copies changes no layout: it was a
+   * second layout of the whole document (~0.3 s of a 440-page novel at 4x CPU throttle).
+   */
+  private markStagedEditable(staging: HTMLElement): void {
+    staging.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => {
+      const editable = this.blockEditability(el);
+      if (editable === true) this.markEditable(el);
+      else if (editable === false) setContentEditable(el, "false");
+    });
+  }
+
   private wireBlocks(root: HTMLElement): void {
     const outer = this.liftedDrawingsDuringWiring;
     if (this.options.paginated && !outer) {
@@ -4882,32 +4937,11 @@ export class DocxEditor {
     }
     if (this.options.paginated && el.isConnected && !this.linesAlreadyMeasured)
       timed("wire:line-heights", () => applyUnroundedNormalLineHeights(el));
-    if (!EDITABLE_TAGS.has(el.tagName) && !this.isEditableTextBoxParagraph(el)) return;
-    if (
-      el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
-      el.querySelector(":scope > del[class$='move-from'], :scope > del[class*='move-from ']")
-    ) {
-      el.setAttribute("contenteditable", "false");
-      return;
-    }
-    const unid = el.getAttribute("data-anchor");
-    // Only blocks the markdown projection addresses are editable via the text path. This INCLUDES
-    // table-cell paragraphs (the projection indexes them), so cell text IS editable. Table-aware
-    // key handling keeps structural edits safe while still providing Word-style cell navigation
-    // (see onKeydown). Anything the projection does not index (unstamped content) stays read-only.
-    // A band block is authoritative via its stamped `data-hf-anchor` even when the unid map
-    // resolves that unid to a different part (content-addressed unids collide across parts).
-    if (!unid || !this.anchorIdOf(el)) return;
-    el.setAttribute("contenteditable", "true");
+    const editable = this.blockEditability(el);
+    if (editable === false) setContentEditable(el, "false");
+    if (editable !== true) return;
+    this.markEditable(el);
     ensureListMarkerSeparator(el);
-    // Generated chrome (list number/bullet, footnote/endnote citation markers, note backrefs) is
-    // not editable content — keep the caret out so offsets stay aligned with the run text, and so
-    // a citation marker can't be deleted directly (which would orphan its note definition).
-    el.querySelectorAll<HTMLElement>(GENERATED_CHROME_SELECTOR)
-      .forEach((m) => m.setAttribute("contenteditable", "false"));
-    // A Word horizontal line is an empty box, which a click could otherwise put the caret in: what was then typed
-    // went into the 1.5pt line, out of sight. Like a picture, it is an object the caret passes, not text.
-    el.querySelectorAll<HTMLElement>("[data-docx-hr]").forEach((m) => m.setAttribute("contenteditable", "false"));
     // (a click on one puts the caret just after it, as Word does: a non-editable box would otherwise take no caret)
     el.addEventListener("mousedown", (e) => {
       const line = e.button === 0 ? (e.target as Element | null)?.closest?.("[data-docx-hr]") : null;
