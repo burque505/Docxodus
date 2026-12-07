@@ -1483,7 +1483,7 @@ class RibbonSurface implements RibbonEditor {
     if (saveButton) saveButton.disabled = false;
     this.require("ribbon").setAttribute("aria-disabled", "false");
     this.setState("ready");
-    this.setStatus(`Rendered in ${Math.round(performance.now() - started)} ms`);
+    this.setStatus(this.formatText(RIBBON_STATUS_TEXTS.renderedIn, Math.round(performance.now() - started)));
     this.populateStyles();
     this.populateFonts(this.documentFonts());
     this.syncPageNumbering();
@@ -1894,7 +1894,7 @@ class RibbonSurface implements RibbonEditor {
     link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    this.setStatus(`Saved ${filename}`);
+    this.setStatus(this.formatText(RIBBON_STATUS_TEXTS.savedFile, filename));
   }
 
   destroy(): void {
@@ -2327,7 +2327,7 @@ class RibbonSurface implements RibbonEditor {
       if (!chosen || !live) return;
       const ok = await live.replacePictureFile(chosen);
       if (ok) { this.history?.edited(); this.scheduleDirtyCheck(); }
-      this.setStatus(ok ? `${this.translateText("Changed the picture to")} ${chosen.name}` : this.translateText(RIBBON_STATUS_TEXTS.pictureRefused));
+      this.setStatus(ok ? this.formatText(RIBBON_STATUS_TEXTS.pictureChanged, chosen.name) : this.translateText(RIBBON_STATUS_TEXTS.pictureRefused));
     });
 
     // The right-click menu on a picture (the editor selected it on the button press).
@@ -2922,7 +2922,7 @@ class RibbonSurface implements RibbonEditor {
       convert.addEventListener("click", () => {
         let made = 0;
         this.run("text to fields", () => { made = this.live?.convertMergeText() ?? 0; }, () => made ? cmd("convertMergeText", {}) : undefined);
-        this.setStatus(made ? `${made} merge field${made === 1 ? "" : "s"} made from \u00abName\u00bb text` : "No \u00abName\u00bb text to make fields of");
+        this.setStatus(made ? this.formatText(made === 1 ? RIBBON_STATUS_TEXTS.mergeFieldsMadeOne : RIBBON_STATUS_TEXTS.mergeFieldsMade, made) : this.translateText(RIBBON_STATUS_TEXTS.noMergeText));
         this.mergeFieldsPane?.refresh();
       });
     }
@@ -4014,9 +4014,9 @@ class RibbonSurface implements RibbonEditor {
       if (!chosen) return;
       file.value = '';
       if (this.history) { await this.history.openFile(chosen); return; }
-      this.setStatus(`Loading ${chosen.name}…`);
+      this.setStatus(this.formatText(RIBBON_STATUS_TEXTS.loadingFile, chosen.name));
       try { this.open(new Uint8Array(await chosen.arrayBuffer()), chosen.name); }
-      catch (error) { this.setStatus(`Could not open this document. ${String(error)}`); }
+      catch (error) { this.setStatus(this.formatText(RIBBON_STATUS_TEXTS.openFailed, String(error))); }
       // Reset so re-picking the same file fires `change` again.
       file.value = "";
     });
@@ -4054,7 +4054,7 @@ class RibbonSurface implements RibbonEditor {
       const ms = performance.now() - started;
       const el = this.control("railOp");
       if (el) el.textContent = `picture ${Math.round(ms)} ms`;
-      this.setStatus(ok ? `Inserted ${chosen.name}` : "Could not insert the picture here");
+      this.setStatus(ok ? this.formatText(RIBBON_STATUS_TEXTS.pictureInserted, chosen.name) : this.translateText(RIBBON_STATUS_TEXTS.pictureNotInserted));
       this.refreshRailCounts();
     });
   }
@@ -4094,7 +4094,7 @@ class RibbonSurface implements RibbonEditor {
 
     // Page setup (Word's Layout > Page Setup): margins presets, orientation, size.
     const pageSetup = (op: Parameters<DocxEditor["setPageSetup"]>[0]) => {
-      if (!this.live!.setPageSetup(op)) this.setStatus("This engine build cannot change the page setup");
+      if (!this.live!.setPageSetup(op)) this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.pageSetupUnsupported));
       this.syncLayoutState();
     };
     const margins = (v: string) => {
@@ -4313,7 +4313,7 @@ class RibbonSurface implements RibbonEditor {
       this.run("comment", () => this.live!.addComment(text.trim(), this.author), cmd("comment", { text: text.trim() }));
       return;
     }
-    if (!this.live.beginComment()) this.setStatus("Click into a paragraph (or select text) to comment on it");
+    if (!this.live.beginComment()) this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.commentNeedsText));
   }
 
   private onCommentsChange(info: { threads: number; open: number; active: string | null }): void {
@@ -4353,7 +4353,7 @@ class RibbonSurface implements RibbonEditor {
       case "reject": {
         const mark = current ?? marks[0];
         const entry = mark ? this.live.revisionAt(mark) : null;
-        if (!entry) { this.setStatus("Put the caret in a tracked change first"); return; }
+        if (!entry) { this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.caretInChange)); return; }
         if (op === "accept") this.live.acceptRevision(entry.id);
         else this.live.rejectRevision(entry.id);
         break;
@@ -4404,7 +4404,7 @@ class RibbonSurface implements RibbonEditor {
         const ok = this.live.setHeaderFooterKindEnabled(kind, box.checked);
         if (!ok) {
           box.checked = !box.checked;
-          this.setStatus("This engine build cannot change that option");
+          this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.optionUnsupported));
         }
         this.run(`${kind === "first" ? "different first page" : "different odd & even"} ${box.checked ? "on" : "off"}`, () => {},
           ok ? cmd("headerFooterOption", { kind, on: box.checked }) : undefined);
@@ -4547,7 +4547,7 @@ class RibbonSurface implements RibbonEditor {
       this.run("replace all", () => {
         count = this.live!.replaceAll(text.value, replace.value, { ...options, focus: false });
       }, cmd("replaceAll", { text: text.value, with: replace.value, ...options }));
-      this.setStatus(`Replaced ${count} occurrence${count === 1 ? "" : "s"}`);
+      this.setStatus(this.formatText(count === 1 ? RIBBON_STATUS_TEXTS.replacedOne : RIBBON_STATUS_TEXTS.replacedMany, count));
       this.refreshFind(true);
     });
     // Every find-bar button acts on the search, not on the caret: swallowing mousedown keeps the
@@ -4996,7 +4996,7 @@ class RibbonSurface implements RibbonEditor {
       const kind = bookmark ? "internal" : "external";
       this.run("link", () => { ok = this.live!.insertHyperlink(target, kind); },
         () => (ok ? cmd("hyperlink", bookmark ? { target, kind } : { target }) : undefined));
-      if (!ok) this.setStatus("Select the text to link first");
+      if (!ok) this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.selectToLink));
     });
     url.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.preventDefault(); this.closePopovers(); }
