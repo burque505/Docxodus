@@ -61,6 +61,8 @@ interface ThreadView {
 
 /** The comment cards' texts, written from code: a ribbon's `setLabels` table translates them. */
 export const COMMENT_TEXTS = {
+  commentPost: "Post",
+  commentPlaceholder: "Type a comment…",
   commentReply: "Reply",
   commentReplyPlaceholder: "Reply…",
   commentCancel: "Cancel",
@@ -508,12 +510,15 @@ export class CommentGutter {
     bubble.innerHTML =
       `<div class="docx-comment-head"><span class="docx-comment-avatar">${initialsOf(this.host.commentAuthor)}</span>` +
       `<span class="docx-comment-author"></span></div>` +
-      `<textarea class="docx-comment-input" rows="3" placeholder="Type a comment…" data-comment-draft-text></textarea>` +
+      `<textarea class="docx-comment-input" rows="3" data-comment-draft-text></textarea>` +
       `<div class="docx-comment-actions">` +
-      `<button type="button" class="docx-comment-primary" data-comment-action="post">Post</button>` +
-      `<button type="button" data-comment-action="cancel">Cancel</button></div>`;
+      `<button type="button" class="docx-comment-primary" data-comment-action="post"></button>` +
+      `<button type="button" data-comment-action="cancel"></button></div>`;
     bubble.querySelector(".docx-comment-author")!.textContent = this.host.commentAuthor;
     const input = bubble.querySelector<HTMLTextAreaElement>("textarea")!;
+    input.placeholder = t(COMMENT_TEXTS.commentPlaceholder);
+    bubble.querySelector("[data-comment-action=post]")!.textContent = t(COMMENT_TEXTS.commentPost);
+    bubble.querySelector("[data-comment-action=cancel]")!.textContent = t(COMMENT_TEXTS.commentCancel);
     const post = () => {
       const text = input.value.trim();
       if (!text) { input.focus(); return; }
