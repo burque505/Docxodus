@@ -59,6 +59,31 @@ interface ThreadView {
   desiredLeft: number;
 }
 
+/** The comment cards' texts, written from code: a ribbon's `setLabels` table translates them. */
+export const COMMENT_TEXTS = {
+  commentReply: "Reply",
+  commentReplyPlaceholder: "Reply…",
+  commentCancel: "Cancel",
+  commentSave: "Save",
+  commentResolve: "Resolve",
+  commentReopen: "Reopen",
+  commentResolved: "Resolved",
+  commentEdit: "Edit",
+  commentEditLabel: "Edit comment",
+  commentDeleteThread: "Delete thread",
+  commentDeleteReply: "Delete reply",
+  commentUnknownAuthor: "Unknown",
+} as const;
+
+let commentLabels: Record<string, string> = {};
+let commentLabelsVersion = 0;
+/** Translate the comment cards (English text -> shown text); cards already drawn are redrawn. */
+export function setCommentLabels(labels: Record<string, string>): void {
+  commentLabels = { ...labels };
+  commentLabelsVersion++;
+}
+function t(text: string): string { return commentLabels[text] ?? text; }
+
 const HIGHLIGHT_SELECTOR = "span.comment-highlight[data-comment-id]";
 const MARKER_SELECTOR = "a.comment-marker[data-comment-id]";
 
@@ -579,7 +604,7 @@ export class CommentGutter {
     const parts = [root.anchorId, root.author, root.date ?? "", root.text, root.resolved ? "r" : "o"];
     for (const r of replies) parts.push(r.anchorId, r.author, r.date ?? "", r.text);
     parts.push(this.editing === root.anchorId ? "edit" : "", this.replying === root.anchorId ? "reply" : "");
-    parts.push(this.expanded.has(root.anchorId) ? "x" : "");
+    parts.push(this.expanded.has(root.anchorId) ? "x" : "", String(commentLabelsVersion));
     for (const r of replies) if (this.editing === r.anchorId) parts.push(`edit:${r.anchorId}`);
     return parts.join("");
   }
@@ -603,18 +628,18 @@ export class CommentGutter {
         const input = doc.createElement("textarea");
         input.className = "docx-comment-input";
         input.rows = 2;
-        input.placeholder = "Reply…";
+        input.placeholder = t(COMMENT_TEXTS.commentReplyPlaceholder);
         input.setAttribute("data-comment-reply-text", "");
         const actions = doc.createElement("div");
         actions.className = "docx-comment-actions";
         const post = doc.createElement("button");
         post.type = "button";
         post.className = "docx-comment-primary";
-        post.textContent = "Reply";
+        post.textContent = t(COMMENT_TEXTS.commentReply);
         post.setAttribute("data-comment-action", "post-reply");
         const cancel = doc.createElement("button");
         cancel.type = "button";
-        cancel.textContent = "Cancel";
+        cancel.textContent = t(COMMENT_TEXTS.commentCancel);
         cancel.setAttribute("data-comment-action", "cancel-reply");
         const submit = () => {
           const text = input.value.trim();
@@ -638,7 +663,7 @@ export class CommentGutter {
         bar.className = "docx-comment-bar";
         const reply = doc.createElement("button");
         reply.type = "button";
-        reply.textContent = "Reply";
+        reply.textContent = t(COMMENT_TEXTS.commentReply);
         reply.setAttribute("data-comment-action", "reply");
         reply.addEventListener("click", () => {
           this.replying = root.anchorId;
@@ -651,7 +676,7 @@ export class CommentGutter {
         });
         const resolve = doc.createElement("button");
         resolve.type = "button";
-        resolve.textContent = root.resolved ? "Reopen" : "Resolve";
+        resolve.textContent = t(root.resolved ? COMMENT_TEXTS.commentReopen : COMMENT_TEXTS.commentResolve);
         resolve.setAttribute("data-comment-action", root.resolved ? "reopen" : "resolve");
         resolve.addEventListener("click", () => {
           this.host.setCommentResolved(root.anchorId, !root.resolved);
@@ -685,7 +710,7 @@ export class CommentGutter {
     avatar.style.setProperty("--docx-comment-hue", String(authorHue(entry.author || "")));
     const author = doc.createElement("span");
     author.className = "docx-comment-author";
-    author.textContent = entry.author || "Unknown";
+    author.textContent = entry.author || t(COMMENT_TEXTS.commentUnknownAuthor);
     const date = doc.createElement("span");
     date.className = "docx-comment-date";
     date.textContent = formatDate(entry.date);
@@ -693,21 +718,21 @@ export class CommentGutter {
     if (isRoot && entry.resolved) {
       const badge = doc.createElement("span");
       badge.className = "docx-comment-badge";
-      badge.textContent = "Resolved";
+      badge.textContent = t(COMMENT_TEXTS.commentResolved);
       head.appendChild(badge);
     }
     const menu = doc.createElement("span");
     menu.className = "docx-comment-menu";
     const edit = doc.createElement("button");
     edit.type = "button";
-    edit.title = "Edit";
-    edit.setAttribute("aria-label", "Edit comment");
+    edit.title = t(COMMENT_TEXTS.commentEdit);
+    edit.setAttribute("aria-label", t(COMMENT_TEXTS.commentEditLabel));
     edit.setAttribute("data-comment-action", "edit");
     edit.innerHTML = "&#9998;";
     edit.addEventListener("click", () => { this.editing = entry.anchorId; this.replying = null; this.layout(); });
     const del = doc.createElement("button");
     del.type = "button";
-    del.title = isRoot ? "Delete thread" : "Delete reply";
+    del.title = t(isRoot ? COMMENT_TEXTS.commentDeleteThread : COMMENT_TEXTS.commentDeleteReply);
     del.setAttribute("aria-label", del.title);
     del.setAttribute("data-comment-action", "delete");
     del.innerHTML = "&#128465;";
@@ -736,11 +761,11 @@ export class CommentGutter {
       const save = doc.createElement("button");
       save.type = "button";
       save.className = "docx-comment-primary";
-      save.textContent = "Save";
+      save.textContent = t(COMMENT_TEXTS.commentSave);
       save.setAttribute("data-comment-action", "save");
       const cancel = doc.createElement("button");
       cancel.type = "button";
-      cancel.textContent = "Cancel";
+      cancel.textContent = t(COMMENT_TEXTS.commentCancel);
       cancel.setAttribute("data-comment-action", "cancel-edit");
       const submit = () => {
         const text = input.value.trim();

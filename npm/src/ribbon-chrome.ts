@@ -32,6 +32,7 @@ import { STYLES_PANE_HTML } from "./ribbon-stylespane.js";
 import { MERGE_FIELDS_PANE_HTML } from "./ribbon-mergefields-pane.js";
 import { RULES_MENU_HTML } from "./ribbon-rules-dialog.js";
 import { PREVIEW_TEXTS } from "./ribbon-paragraph-dialog.js";
+import { COMMENT_TEXTS } from "./editor-comments.js";
 
 /** Bumped whenever RIBBON_CSS changes, so a stale injected stylesheet is replaced. */
 export const RIBBON_STYLE_VERSION = "28";
@@ -2085,6 +2086,8 @@ export const RIBBON_STATUS_TEXTS = {
   noTrackedChanges: "No tracked changes",
   changeCountOne: "{0} change",
   changeCount: "{0} changes",
+  // The comment cards beside the page.
+  ...COMMENT_TEXTS,
   // The preview paragraphs of the Paragraph and Modify Style dialogs (each repeated to fill its paragraph).
   ...PREVIEW_TEXTS,
   // The loading overlay when the engine fails to start.

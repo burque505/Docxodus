@@ -36,7 +36,7 @@ import type {
   FormatKey,
   PasteFormatting,
 } from "./editor.js";
-import { threadMembers } from "./editor-comments.js";
+import { threadMembers, setCommentLabels } from "./editor-comments.js";
 import { EditorCommandError } from "./editor-commands.js";
 import type { EditorCommandArgs, EditorCommandInfo } from "./editor-commands.js";
 import { RibbonHistory } from './ribbon-history.js';
@@ -1529,6 +1529,8 @@ class RibbonSurface implements RibbonEditor {
 
   setLabels(labels: Record<string, string>): void {
     this.labels = { ...labels };
+    // (the comment cards write their texts from code too; they are redrawn in the new language)
+    setCommentLabels(this.labels);
     // (the ruler writes its tooltips from code, in the language of the moment)
     this.ruler?.relabel();
     const root = this.element;
