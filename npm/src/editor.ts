@@ -2816,7 +2816,11 @@ export class DocxEditor {
     // Text in the document's automatic color shows in the editor's own text color: that color is
     // not the text's, so it is left out (Keep Source Formatting would otherwise make it a color).
     const view = this.container.ownerDocument.defaultView!;
-    const autoColor = view.getComputedStyle(this.container).color;
+    // (the paper's color where the range is: the page keeps print colors, apart from the chrome's ink)
+    const start = range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement;
+    const paper = start?.closest(".page-box, .docx-body-flow, .docx-hf-band")
+      ?? this.container.querySelector(".page-box, .docx-body-flow") ?? this.container;
+    const autoColor = view.getComputedStyle(paper).color;
     const inlineTextStyle = (copy: HTMLElement, original: Element): CSSStyleDeclaration => {
       const style = view.getComputedStyle(original);
       for (const key of ["direction", "unicode-bidi", "white-space", "font-family", "font-size", "font-weight", "font-style", "font-variant", "font-kerning", "letter-spacing", "color", "background-color", "text-decoration", "text-transform", "vertical-align"]) {
