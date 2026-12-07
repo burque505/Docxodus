@@ -2114,6 +2114,41 @@ export const RIBBON_STATUS_TEXTS = {
 } as const;
 
 /**
+ * The names the rail's "last op" shows for the ribbon's commands, for hosts that translate it with
+ * `setLabels` (the name a command reports to `onCommand` stays as it is). "zoom {0}" and "table {0}"
+ * stand for "zoom 120%" and "table 3×4". A host's own commands (`exec`) show their names untranslated.
+ */
+export const RIBBON_OP_TEXTS = [
+  "alt text", "bookmark", "break", "cell shading", "change case", "change field",
+  "character style", "clear formatting", "clear numbering", "column width", "columns", "comment",
+  "continue numbering", "continuous view", "copy styles", "cross-reference", "default tab stops", "delete block",
+  "delete bookmark", "delete comment", "delete heading", "delete picture", "delete style", "delete text box",
+  "different first page on", "different first page off", "different odd & even on", "different odd & even off", "endnote", "font",
+  "font color", "font family", "font size", "footnote", "format painter", "go to footer",
+  "go to header", "grow font", "highlight", "highlight merge fields", "indent", "insert caption",
+  "insert field", "legal numbering", "line numbers", "line spacing", "link", "list levels",
+  "list style", "margins", "modify style", "move heading", "new heading", "new style",
+  "one page", "orientation", "page break", "page format", "page number", "page size",
+  "page start", "page view", "page width", "paragraph", "paste", "picture",
+  "picture layout", "picture size", "picture wrap", "redo", "remove link", "reopen comment",
+  "repeat header row", "replace", "replace all", "reset picture size", "resolve comment", "restart numbering",
+  "row height", "rule", "ruler column", "ruler indent", "ruler margin", "ruler tab",
+  "section start", "show marks", "shrink font", "small caps", "special indent", "style",
+  "style gallery", "suppress line numbers", "table of contents", "table of figures", "table properties", "tabs",
+  "text box", "text box wrap", "text to fields", "total pages", "track changes on", "track changes off",
+  "undo", "update fields", "update style", "update table", "promote", "demote",
+  "bold", "italic", "underline", "strike", "subscript", "superscript",
+  "code", "align left", "align center", "align right", "align justify", "list bullet",
+  "list decimal", "revision accept", "revision reject", "revision acceptall", "revision rejectall", "revision next",
+  "revision prev", "header/footer header", "header/footer footer", "header/footer close", "header/footer pagenum", "header/footer pageof",
+  "header/footer totalpages", "rowAbove", "rowBelow", "colLeft", "colRight", "delRow",
+  "delCol", "delTable", "mergeRight", "mergeDown", "unmerge", "borders",
+  "noborders", "noshade", "alignTop", "alignCenter", "alignBottom", "select cell",
+  "select row", "select column", "select table", "space before", "space after", "markup all",
+  "markup none", "zoom {0}", "table {0}",
+] as const;
+
+/**
  * The loading overlay's default stages and rotating feature cards (`RibbonLoaderOptions` replaces
  * them), written from code: a host's `setLabels` table translates their titles, copy and labels.
  */

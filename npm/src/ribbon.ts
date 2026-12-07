@@ -1949,7 +1949,7 @@ class RibbonSurface implements RibbonEditor {
     } finally {
       const ms = performance.now() - started;
       const el = this.control("railOp");
-      if (el) el.textContent = `${label} ${ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`}`;
+      if (el) el.textContent = `${this.opText(label)} ${ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`}`;
       let done: RibbonCommand | undefined;
       if (ok) {
         try { done = typeof command === "function" ? command() : command; } catch { done = undefined; }
@@ -4053,7 +4053,7 @@ class RibbonSurface implements RibbonEditor {
       if (ok) { this.history?.edited(); this.scheduleDirtyCheck(); }
       const ms = performance.now() - started;
       const el = this.control("railOp");
-      if (el) el.textContent = `picture ${Math.round(ms)} ms`;
+      if (el) el.textContent = `${this.opText("picture")} ${Math.round(ms)} ms`;
       this.setStatus(ok ? this.formatText(RIBBON_STATUS_TEXTS.pictureInserted, chosen.name) : this.translateText(RIBBON_STATUS_TEXTS.pictureNotInserted));
       this.refreshRailCounts();
     });
@@ -4674,6 +4674,12 @@ class RibbonSurface implements RibbonEditor {
   /** A text in the ribbon's language (see `setLabels`), for text the ribbon writes later. */
   private translateText(text: string): string {
     return this.labels[text] ?? text;
+  }
+
+  /** A command's name as the rail shows it, in the ribbon's language (see `RIBBON_OP_TEXTS`). */
+  private opText(label: string): string {
+    const sized = /^(zoom|table) (.+)$/.exec(label);
+    return this.labels[label] ?? (sized ? this.formatText(`${sized[1]} {0}`, sized[2]) : label);
   }
 
   /** `translateText`, then {0}, {1}, ... replaced by `args` in order. */
