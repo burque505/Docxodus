@@ -1245,13 +1245,15 @@ class RibbonSurface implements RibbonEditor {
     name?: string,
     { onProgress, windowSize, firstWindowSize, preview, onPreview, fit }: RibbonOpenAsyncOptions = {},
   ): Promise<DocxEditor> {
-    const { candidateSurface, paginated, started, endOpen } = this.beginOpen();
+    const { candidateSurface, paginated, started, endOpen, holder, reveal } = this.beginOpen(false, true);
     // Page view with a preview: the first pages show, read-only, in place of the current document
     // while the rest renders and the whole is laid out off screen; the editor then takes their place.
     // (scroll: where the reader has scrolled the preview to, kept as they scroll; see watchScrollOffsets)
     const shown: { surface: HTMLElement | null; stop: (() => void) | null; scroll: (() => () => void) | null } =
       { surface: null, stop: null, scroll: null };
-    const surfaceDisplay = this.surface.style.display;
+    // (in place, the live surface is the one being laid out: the old document's holder is what hides)
+    const covered = holder ?? this.surface;
+    const surfaceDisplay = covered.style.display;
     const ribbonBar = this.require("ribbon");
     const ribbonDisabled = ribbonBar.getAttribute("aria-disabled");
     const endPreview = (): void => {
@@ -1263,7 +1265,7 @@ class RibbonSurface implements RibbonEditor {
       if (shown.surface === candidateSurface) candidateSurface.removeAttribute("inert");
       else shown.surface.remove();
       shown.surface = shown.stop = shown.scroll = null;
-      this.surface.style.display = surfaceDisplay;
+      covered.style.display = surfaceDisplay;
       if (ribbonDisabled === null) ribbonBar.removeAttribute("aria-disabled");
       else ribbonBar.setAttribute("aria-disabled", ribbonDisabled);
     };
@@ -1287,8 +1289,8 @@ class RibbonSurface implements RibbonEditor {
       surface.dataset.view = "paginated";
       surface.dataset.dxrPreview = "";
       surface.setAttribute("aria-busy", "true");
-      this.surface.before(surface);
-      this.surface.style.display = "none";
+      covered.before(surface);
+      covered.style.display = "none";
       shown.surface = surface;
       // (the commands would act on the hidden document until the new one is in)
       ribbonBar.setAttribute("aria-disabled", "true");
@@ -1314,6 +1316,8 @@ class RibbonSurface implements RibbonEditor {
       shown.scroll = null;
       endPreview();
       const editor = this.finishOpen(candidate, paginated, started, name);
+      // (in the flow again before the scroll offsets are put back: off screen it has no height)
+      reveal?.();
       restoreScroll?.();
       return editor;
     } finally {
@@ -1322,10 +1326,14 @@ class RibbonSurface implements RibbonEditor {
     }
   }
 
-  private beginOpen(muteLiveSheets = false): { candidateSurface: HTMLElement; paginated: boolean; started: number; endOpen: () => void } {
+  private beginOpen(muteLiveSheets = false, inPlace = false): {
+    candidateSurface: HTMLElement; paginated: boolean; started: number; endOpen: () => void;
+    holder?: HTMLElement; reveal?: () => void;
+  } {
     if (!this.exports) throw new Error("Docxodus ribbon: WASM exports are not set yet");
     this.history?.beforeOpen();
     const paginated = this.require<HTMLInputElement>("paginated").checked;
+    if (inPlace && paginated && this.surface.parentElement) return this.beginOpenInPlace();
     // Render the candidate before retiring the current session. Invalid uploads keep its
     // DOM, selection and undo stack intact. The viewport measures again after attachment.
     const candidateSurface = this.surface.cloneNode(false) as HTMLElement;
@@ -1365,6 +1373,52 @@ class RibbonSurface implements RibbonEditor {
       restoreScroll?.();
     };
     return { candidateSurface, paginated, started: performance.now(), endOpen };
+  }
+
+  /**
+   * openAsync in page view: the new document is laid out in the live surface itself, off screen,
+   * while the current one shows from a holder in its place. Moving a laid-out document into the
+   * surface afterwards (adoptContainer) made the browser build and lay out every page again (~0.6 s
+   * of a 440-page novel at 4x CPU throttle); bringing the surface back on screen costs no layout.
+   * If the open fails, the current document goes back into the surface as it was.
+   */
+  private beginOpenInPlace(): {
+    candidateSurface: HTMLElement; paginated: boolean; started: number; endOpen: () => void;
+    holder: HTMLElement; reveal: () => void;
+  } {
+    const surface = this.surface;
+    const holder = surface.cloneNode(false) as HTMLElement;
+    // (not a second "editor" control while both are in the document)
+    holder.removeAttribute("data-dxr");
+    holder.removeAttribute("id");
+    surface.before(holder);
+    const previous = this.live;
+    if (previous) previous.adoptContainer(holder);
+    else holder.replaceChildren(...Array.from(surface.childNodes));
+    // The surface's own attributes as they were, for a failed open (the candidate stamps its own).
+    const attributes = Array.from(surface.attributes, (a) => [a.name, a.value] as const);
+    const style = surface.style.cssText;
+    // Off screen at its own width, as a candidate surface is (still under the document's CSS scope).
+    surface.style.cssText = `${style};position:fixed;top:0;left:-100000px;width:${getComputedStyle(surface).width};pointer-events:none`;
+    surface.dataset.view = "paginated";
+    let revealed = false;
+    const reveal = (): void => {
+      if (revealed) return;
+      revealed = true;
+      surface.style.cssText = style;
+      holder.remove();
+    };
+    const endOpen = (): void => {
+      if (revealed) return;
+      // Failed (or abandoned) before reveal: the current document goes back as it was.
+      for (const name of Array.from(surface.getAttributeNames())) surface.removeAttribute(name);
+      for (const [name, value] of attributes) surface.setAttribute(name, value);
+      if (previous && this.live === previous && previous.root === holder) previous.adoptContainer(surface);
+      else surface.replaceChildren(...Array.from(holder.childNodes));
+      revealed = true;
+      holder.remove();
+    };
+    return { candidateSurface: surface, paginated: true, started: performance.now(), endOpen, holder, reveal };
   }
 
   /** The options every document's editor gets (open, openAsync). */
