@@ -399,14 +399,6 @@ export interface PaginationOptions {
    * same pass itself after its clipping check.
    */
   alignBaselinesToWord?: boolean;
-  /**
-   * Give each page box its own compositor layer (will-change: transform). Default true. The browser
-   * paints such a layer whole, never only the part near the view, so a long document's first frame
-   * painted and handed every page to the compositor at once (~0.2 s for 440 pages); an editor that
-   * keeps every page in its DOM turns it off. contain and isolation keep the box's own layout and
-   * stacking either way.
-   */
-  pageLayers?: boolean;
   /** Cooperative checkpoint for bounded non-yielding browser layout work. */
   checkCancellation?: () => void;
   /**
@@ -1007,7 +999,6 @@ export class PaginationEngine {
   private commentColumnGapPt: number;
   private fragmentParagraphs: boolean;
   private alignBaselines: boolean;
-  private pageLayers: boolean;
   private deferFragmentIdentities: boolean;
   private bodyBudgetReductionsPt: Readonly<Record<number, number>>;
   private cancellationCheckpoint?: () => void;
@@ -1128,7 +1119,6 @@ export class PaginationEngine {
     }
     this.fragmentParagraphs = options.fragmentParagraphs ?? false;
     this.alignBaselines = options.alignBaselinesToWord ?? false;
-    this.pageLayers = options.pageLayers ?? true;
     this.deferFragmentIdentities = options.deferFragmentIdentities ?? false;
     this.bodyBudgetReductionsPt = options.bodyBudgetReductionsPt ?? {};
     this.cancellationCheckpoint = options.checkCancellation;
@@ -8543,7 +8533,7 @@ export class PaginationEngine {
       }
     }
     // Hint browser for GPU compositing and layout isolation
-    if (this.pageLayers) pageBox.style.willChange = "transform";
+    pageBox.style.willChange = "transform";
     pageBox.style.contain = "layout paint";
     pageBox.dataset.pageNumber = String(pageNumber);
     pageBox.dataset.sectionIndex = String(sectionIndex);

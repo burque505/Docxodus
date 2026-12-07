@@ -4522,8 +4522,6 @@ export class DocxEditor {
       // Moved glyph boxes would part from text typed into them.
       alignBaselinesToWord: false,
       prepareSource: this.options.editable ? (staging) => this.markStagedEditable(staging) : undefined,
-      // (every page stays in the DOM: a layer each made the first frame paint them all)
-      pageLayers: false,
     }));
     // pagination.ts measures the hidden #pagination-staging subtree ONCE, then flows CLONES of its
     // blocks into the visible page boxes. Leaving staging in the live DOM is a trap: every
