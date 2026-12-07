@@ -91,7 +91,7 @@ export const LIST_DIALOG_CSS = `
 .dxr-listdialog td input[data-ld-field="start"] { max-width: 4.5em; }
 .dxr-listdialog .dxr-ldpreview {
   height: 84px; overflow: hidden; margin-top: 8px; padding: 6px 10px; border: 1px solid var(--dxr-rule);
-  border-radius: 6px; background: var(--dxr-sheet); font: 11px/1.5 var(--dxr-serif); color: var(--dxr-ink);
+  border-radius: 6px; background: var(--dxr-paper, #fff); font: 11px/1.5 var(--dxr-serif); color: #000;
 }
 .dxr-listdialog .dxr-ldpreview div { position: relative; white-space: nowrap; }
 .dxr-listdialog .dxr-ldpreview span { position: absolute; }

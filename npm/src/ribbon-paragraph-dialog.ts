@@ -134,7 +134,7 @@ export const PARAGRAPH_DIALOG_CSS = `
 .dxr-dialog .dxr-dcheck { display: flex; align-items: center; gap: 7px; margin: 5px 0; }
 .dxr-dialog .dxr-dpreview {
   height: 112px; overflow: hidden; padding: 8px 10px; border: 1px solid var(--dxr-rule);
-  border-radius: 6px; background: var(--dxr-sheet); font: 6px/1.2 var(--dxr-serif); color: var(--dxr-faint);
+  border-radius: 6px; background: var(--dxr-paper, #fff); font: 6px/1.2 var(--dxr-serif); color: #94a3b8;
 }
 .dxr-dialog .dxr-dpreview p { margin: 0; }
 .dxr-dialog .dxr-dpreview [data-sample] { color: var(--dxr-ink); }

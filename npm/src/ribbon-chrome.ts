@@ -53,6 +53,9 @@ export const RIBBON_CSS = `
      "light touch" shadows at 0.03-0.06 opacity — structure over decoration. */
   --dxr-ink: #1e293b;
   --dxr-sheet: #ffffff;
+  /* The document's paper where the chrome draws it (the continuous view's sheet, a header or
+     footer being edited, the ruler, a dialog's preview): white in every host theme, as it prints. */
+  --dxr-paper: #ffffff;
   --dxr-chrome: #ffffff;
   --dxr-chrome-sunk: #f8fafc;
   --dxr-rule: #e2e8f0;
@@ -68,6 +71,9 @@ export const RIBBON_CSS = `
   --dxr-danger: #dc2626;
   --dxr-danger-wash: #fef2f2;
   --dxr-desk: #eef2f6;
+  --dxr-hover: #f1f5f9;
+  --dxr-press: #e2e8f0;
+  --dxr-bar: #fafafa;
   --dxr-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --dxr-serif: Georgia, "Times New Roman", serif;
   --dxr-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
@@ -312,8 +318,8 @@ export const RIBBON_CSS = `
     box-shadow .15s var(--dxr-ease), transform .15s var(--dxr-ease);
 }
 .dxr label.dxr-btn { display: inline-flex; align-items: center; }
-.dxr button:hover, .dxr label.dxr-btn:hover { background: #f1f5f9; }
-.dxr button:active { background: #e2e8f0; }
+.dxr button:hover, .dxr label.dxr-btn:hover { background: var(--dxr-hover); }
+.dxr button:active { background: var(--dxr-press); }
 .dxr button:disabled { opacity: .38; cursor: default; background: none; }
 .dxr button.dxr-on, .dxr button[aria-pressed="true"] { color: var(--dxr-accent); background: var(--dxr-wash-on); }
 .dxr-quick button, .dxr-quick label.dxr-btn { padding: 4px 10px; font-size: 12.5px; }
@@ -438,7 +444,7 @@ export const RIBBON_CSS = `
   height: 26px;
   padding: 0 10px;
   overflow-x: auto;
-  background: #fafafa;
+  background: var(--dxr-bar);
   border-top: 1px solid var(--dxr-rule);
   color: var(--dxr-muted);
   font-family: var(--dxr-mono);
@@ -466,7 +472,7 @@ export const RIBBON_CSS = `
 .dxr-rail .dxr-v { color: var(--dxr-data); }
 .dxr-rail .dxr-v.dxr-flash { animation: dxr-railflash .45s ease-out; }
 .dxr-rail .dxr-v.dxr-plain { color: var(--dxr-ink); font-family: var(--dxr-ui); font-size: 11.5px; }
-@keyframes dxr-railflash { from { background: #ccfbf1; } to { background: transparent; } }
+@keyframes dxr-railflash { from { background: var(--dxr-wash-on); } to { background: transparent; } }
 .dxr-zoom { display: inline-flex; align-items: center; gap: 2px; }
 .dxr-zoom button { min-height: 22px; min-width: 22px; padding: 0 5px; font-size: 13px; color: var(--dxr-muted); }
 .dxr-zoom select { min-height: 22px; padding: 0 4px; font-size: 11.5px; }
@@ -485,7 +491,7 @@ export const RIBBON_CSS = `
   padding: 0 4px;
   border: 1px solid var(--dxr-rule);
   border-radius: 4px;
-  background: #f1f5f9;
+  background: var(--dxr-hover);
   font-family: var(--dxr-mono);
   font-size: 11px;
 }
@@ -547,7 +553,7 @@ export const RIBBON_CSS = `
   width: var(--docx-sheet-width, 100%);
   margin: 0 auto;
   padding: 34px 72px 12px;
-  background: var(--dxr-sheet);
+  background: var(--dxr-paper);
   border-radius: 3px 3px 0 0;
   box-shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 12px 24px rgba(15, 23, 42, .06);
 }
@@ -567,7 +573,7 @@ export const RIBBON_CSS = `
   position: absolute; left: 72px; bottom: -9px; z-index: 2;
   display: flex; align-items: center; gap: 8px;
   padding: 1px 7px; border: 1px solid var(--dxr-rule-strong); border-radius: 4px;
-  background: #fff; color: var(--dxr-muted);
+  background: var(--dxr-paper); color: var(--dxr-muted);
   font-family: var(--dxr-ui); font-size: 9.5px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
 }
 .dxr-surface .docx-hf-band[data-hf-band="footer"] .docx-hf-tag { bottom: auto; top: -9px; }
@@ -589,11 +595,11 @@ export const RIBBON_CSS = `
   outline: 1px dashed var(--dxr-rule-strong); outline-offset: 2px;
 }
 .dxr-surface .page-header[data-hf-active], .dxr-surface .page-footer[data-hf-active] {
-  outline: 1px dashed var(--dxr-accent); outline-offset: 2px; z-index: 5; background: #fff;
+  outline: 1px dashed var(--dxr-accent); outline-offset: 2px; z-index: 5; background: var(--dxr-paper);
 }
 .dxr-surface [data-hf-active][data-hf-label]::before {
   content: attr(data-hf-label); position: absolute; left: -2px; top: -18px;
-  padding: 1px 6px; border: 1px solid var(--dxr-accent); border-radius: 4px; background: #fff; color: var(--dxr-accent);
+  padding: 1px 6px; border: 1px solid var(--dxr-accent); border-radius: 4px; background: var(--dxr-paper); color: var(--dxr-accent);
   font-family: var(--dxr-ui); font-size: 9px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; line-height: 1.4;
 }
 .dxr-surface .page-footer[data-hf-active][data-hf-label]::before { top: auto; bottom: -18px; }
@@ -609,7 +615,7 @@ export const RIBBON_CSS = `
   margin: 0 auto;
   padding: 56px 0;
   border-radius: 3px;
-  background: var(--dxr-sheet);
+  background: var(--dxr-paper);
   box-shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 12px 24px rgba(15, 23, 42, .06);
 }
 /* The document keeps its print colors, whatever the chrome's: a run with no color of its own
@@ -628,7 +634,7 @@ export const RIBBON_CSS = `
   padding: 9px;
   border: 1px solid var(--dxr-rule);
   border-radius: 12px;
-  background: #fff;
+  background: var(--dxr-chrome);
   box-shadow: var(--dxr-shadow-xl);
 }
 .dxr-pop[data-open] { display: block; }
@@ -641,7 +647,7 @@ export const RIBBON_CSS = `
   background: var(--dxr-chrome-sunk);
   cursor: pointer;
 }
-.dxr-gridcells div[data-on] { background: #ccfbf1; border-color: var(--dxr-accent); }
+.dxr-gridcells div[data-on] { background: var(--dxr-wash-on); border-color: var(--dxr-accent); }
 .dxr-popfoot {
   display: flex;
   justify-content: space-between;

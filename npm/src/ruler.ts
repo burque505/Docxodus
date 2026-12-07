@@ -59,8 +59,9 @@ export interface RulerHost {
 export const RULER_CSS = `
 .dxr-ruler { position: relative; height: 26px; flex: none; overflow: hidden; user-select: none;
   background: var(--dxr-desk); border-bottom: 1px solid var(--dxr-rule); touch-action: none;
-  --dxr-ruler-paper: var(--dxr-sheet); --dxr-ruler-margin: var(--dxr-rule-strong);
-  --dxr-ruler-ink: var(--dxr-muted); --dxr-ruler-marker: var(--dxr-ink); --dxr-ruler-hot: var(--dxr-accent); }
+  /* (the scale is drawn on the paper's strip: its colors are the paper's, not a host theme's chrome) */
+  --dxr-ruler-paper: var(--dxr-paper, #fff); --dxr-ruler-margin: #cbd5e1;
+  --dxr-ruler-ink: #475569; --dxr-ruler-marker: #1e293b; --dxr-ruler-hot: var(--dxr-accent); }
 .dxr-ruler[hidden] { display: none; }
 .dxr-ruler canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* Each marker is a 13px-wide grab area around its symbol, in a band of its own from top to bottom

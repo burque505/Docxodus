@@ -37,7 +37,7 @@ export const MERGE_FIELDS_PANE_CSS = `
 .dxr-mfpane textarea.dxr-mfcode[data-edited] { border-color: var(--dxr-accent); }
 .dxr-mfpane .dxr-mfresult { padding: 0 2px; min-height: 1.3em; word-break: break-word; }
 .dxr-mfpane .dxr-mfat { background: var(--dxr-chrome-sunk); }
-.dxr-mfpane .dxr-mferror { color: #b42318; }
+.dxr-mfpane .dxr-mferror { color: var(--dxr-danger, #b42318); }
 .dxr[data-chrome="compact"] .dxr-mfpane { flex-basis: 230px; }
 `;
 

@@ -18,7 +18,7 @@ export const FONT_DIALOG_CSS = `
 .dxr-fontdialog .dxr-fonteffects { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin-top: 10px; }
 .dxr-fontdialog .dxr-fontpreview {
   display: flex; align-items: center; justify-content: center; height: 56px; margin-top: 6px; overflow: hidden;
-  border: 1px solid var(--dxr-rule); border-radius: 6px; background: var(--dxr-sheet); color: #000; white-space: nowrap;
+  border: 1px solid var(--dxr-rule); border-radius: 6px; background: var(--dxr-paper, #fff); color: #000; white-space: nowrap;
 }
 `;
 

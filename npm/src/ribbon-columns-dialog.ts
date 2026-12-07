@@ -13,7 +13,7 @@ export const COLUMNS_DIALOG_CSS = `
 .dxr-coldialog .dxr-dgrid input[type="number"] { width: 5em; }
 .dxr-coldialog .dxr-cdpreview {
   display: flex; gap: 0; height: 64px; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--dxr-rule);
-  border-radius: 6px; background: var(--dxr-sheet);
+  border-radius: 6px; background: var(--dxr-paper, #fff);
 }
 .dxr-coldialog .dxr-cdpreview span {
   flex: 1; background: repeating-linear-gradient(var(--dxr-rule-strong) 0 3px, transparent 3px 8px);
