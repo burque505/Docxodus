@@ -127,9 +127,16 @@ export class DocumentViewport {
    *  notifications". */
   private observe(): void {
     let scrollerObserved = false;
-    const observer = new ResizeObserver(() => {
+    // The fit zoom follows the host's width and the scrolling area's size. The host's height
+    // follows its own content (the zoomed document), so a height-only change is the document
+    // growing or shrinking: re-applying the zoom then would resize the host again inside this
+    // delivery, which the browser reports as "ResizeObserver loop completed with undelivered
+    // notifications".
+    const sizes = new WeakMap<Element, { width: number; height: number }>();
+    const observer = new ResizeObserver((entries) => {
+      let first = false;
       if (!scrollerObserved) {
-        scrollerObserved = true;
+        scrollerObserved = first = true;
         const scroller = this.scroller();
         const view = this.host.ownerDocument.defaultView;
         if (scroller && view)
@@ -137,7 +144,13 @@ export class DocumentViewport {
             if (this.observer === observer) observer.observe(scroller);
           });
       }
-      this.refresh();
+      let changed = first;
+      for (const { target, contentRect: { width, height } } of entries) {
+        const before = sizes.get(target);
+        sizes.set(target, { width, height });
+        if (!before || before.width !== width || (target !== this.host && before.height !== height)) changed = true;
+      }
+      if (changed) this.refresh();
     });
     this.observer = observer;
     observer.observe(this.host);
