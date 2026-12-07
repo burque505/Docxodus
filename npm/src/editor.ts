@@ -747,6 +747,9 @@ function ensureBlockDragStyles(doc: Document): void {
  *  (`HtmlConversionOps.ChromeCarrierAnchor`); a windowed mount removes them before it fills
  *  the sections. */
 const CHROME_CARRIER_ANCHOR = "chrome-carrier";
+/** The comment mountWindowed puts after each rendered node of a window, to parse the window at once. */
+const WINDOW_NODE_MARK_DATA = "docx-window-node";
+const WINDOW_NODE_MARK = `<!--${WINDOW_NODE_MARK_DATA}-->`;
 
 /**
  * A windowed page-view mount's document so far, for a preview: the section wrappers no unit has
@@ -3384,6 +3387,9 @@ export class DocxEditor {
     const sectionOf = new Map(units.map((u) => [unidOf(u.id), u.section ?? 0]));
     const mounted = new Set<string>();
     let previewShown = false;
+    // Each host's endnotes section, looked up once: it is chrome, fixed for the whole mount, and a
+    // lookup per placed unit would scan everything already placed under the host (quadratic).
+    const endnotesOf = new Map<HTMLElement, Element | null>();
     const place = (el: HTMLElement, sameHostAs?: HTMLElement): HTMLElement => {
       // Per-block converter output carries the XHTML xmlns; a full render only has it on the
       // document root, and open()'s DOM is the contract.
@@ -3391,8 +3397,13 @@ export class DocxEditor {
       const unit = el.hasAttribute("data-anchor") ? el : el.querySelector<HTMLElement>("[data-anchor]");
       const unid = unit?.getAttribute("data-anchor") ?? "";
       const host = sameHostAs ?? hosts.get(sectionOf.get(unid) ?? 0) ?? hosts.values().next().value ?? flow;
+      let endnotes = endnotesOf.get(host);
+      if (endnotes === undefined) {
+        endnotes = Array.from(host.children).find((c) => c.matches("section.endnotes")) ?? null;
+        endnotesOf.set(host, endnotes);
+      }
       // Units precede the chrome a section wrapper already holds (page view's endnotes section).
-      host.insertBefore(el, host.querySelector(":scope > section.endnotes"));
+      host.insertBefore(el, endnotes);
       if (wireNow) {
         // wireBlocks wires a root's descendants; the node itself may be the unit.
         if (el.hasAttribute("data-anchor")) this.wireBlock(el);
@@ -3421,14 +3432,16 @@ export class DocxEditor {
       }
       if (!Array.isArray(rendered)) throw new Error(rendered.error ?? "window render failed");
       endSpan = startSpan("open:window-place");
-      for (const html of rendered) {
-        // One rendered node can parse into several elements: the HTML parser closes a paragraph
-        // at a block-level child (page view's page-break marker div), exactly as it does for the
-        // full render's string, so every element it produced lands in order in the unit's section.
-        let host: HTMLElement | undefined;
-        for (const el of Array.from(new DOMParser().parseFromString(html, "text/html").body.children)) {
-          host = place(el as HTMLElement, host);
-        }
+      // The whole window in one parse, a marker comment after each rendered node. One rendered
+      // node can parse into several elements: the HTML parser closes a paragraph at a block-level
+      // child (page view's page-break marker div), exactly as it does for the full render's
+      // string, so every element it produced lands in order in the unit's section. Each node is
+      // a complete element, so the marker always lands at body level, between nodes.
+      const body = new DOMParser().parseFromString(rendered.map((h) => h + WINDOW_NODE_MARK).join(""), "text/html").body;
+      let host: HTMLElement | undefined;
+      for (const node of Array.from(body.childNodes)) {
+        if (node.nodeType === Node.COMMENT_NODE && (node as Comment).data === WINDOW_NODE_MARK_DATA) host = undefined;
+        else if (node.nodeType === Node.ELEMENT_NODE) host = place(node as HTMLElement, host);
       }
       // A unit the range render could not place (a box that would have straddled the window)
       // still lands, on its own, through the per-block renderer.
