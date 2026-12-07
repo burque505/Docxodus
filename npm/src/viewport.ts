@@ -133,6 +133,7 @@ export class DocumentViewport {
     // delivery, which the browser reports as "ResizeObserver loop completed with undelivered
     // notifications".
     const sizes = new WeakMap<Element, { width: number; height: number }>();
+    let refreshFrame = 0;
     const observer = new ResizeObserver((entries) => {
       let first = false;
       if (!scrollerObserved) {
@@ -150,7 +151,19 @@ export class DocumentViewport {
         sizes.set(target, { width, height });
         if (!before || before.width !== width || (target !== this.host && before.height !== height)) changed = true;
       }
-      if (changed) this.refresh();
+      if (!changed) return;
+      // A new zoom resizes the host this observer watches: applied inside the delivery, the
+      // browser could not deliver that resize in this frame and reports the loop. Measured now
+      // (the layout is fresh), applied in the next frame; a zoom that stands changes nothing.
+      this.measurePending = false;
+      if (this.root && this.scale === this.applied) return;
+      const view = this.host.ownerDocument.defaultView;
+      if (!view) { this.refresh(); return; }
+      if (refreshFrame) return;
+      refreshFrame = view.requestAnimationFrame(() => {
+        refreshFrame = 0;
+        if (this.observer === observer) this.refresh();
+      });
     });
     this.observer = observer;
     observer.observe(this.host);
