@@ -784,7 +784,7 @@ export const COMMENT_GUTTER_CSS = `
   position: absolute; left: 12px; right: 8px; pointer-events: auto;
   padding: 9px 10px 8px; border: 1px solid hsl(var(--docx-comment-hue, 200) 40% 78%);
   border-left: 3px solid hsl(var(--docx-comment-hue, 200) 55% 55%);
-  border-radius: 8px; background: #fff; color: #1e293b;
+  border-radius: 8px; background: var(--dxr-chrome, #fff); color: var(--dxr-ink, #1e293b);
   box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 3px 8px rgba(15, 23, 42, .05);
   transition: top .18s cubic-bezier(.4,0,.2,1), box-shadow .15s ease, transform .15s ease;
 }
@@ -793,12 +793,12 @@ export const COMMENT_GUTTER_CSS = `
   box-shadow: 0 2px 6px rgba(15, 23, 42, .08), 0 10px 22px rgba(15, 23, 42, .1);
   transform: translateX(-4px); z-index: 2;
 }
-.docx-comment-bubble[data-resolved] { opacity: .72; background: #f8fafc; }
-.docx-comment-bubble[data-collapsed] .docx-comment-text { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; color: #64748b; }
+.docx-comment-bubble[data-resolved] { opacity: .72; background: var(--dxr-chrome-sunk, #f8fafc); }
+.docx-comment-bubble[data-collapsed] .docx-comment-text { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; color: var(--dxr-muted, #64748b); }
 .docx-comment-bubble[data-collapsed] .docx-comment-reply, .docx-comment-bubble[data-collapsed] .docx-comment-bar { display: none; }
 .docx-comment-bubble[data-orphan] { border-style: dashed; }
 .docx-comment-bubble[data-draft] { border-style: solid; }
-.docx-comment-entry + .docx-comment-entry { margin-top: 8px; padding-top: 8px; border-top: 1px solid #f1f5f9; }
+.docx-comment-entry + .docx-comment-entry { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--dxr-rule, #f1f5f9); }
 .docx-comment-reply { margin-left: 10px; }
 .docx-comment-head { display: flex; align-items: center; gap: 6px; min-height: 20px; }
 .docx-comment-avatar {
@@ -806,29 +806,29 @@ export const COMMENT_GUTTER_CSS = `
   background: hsl(var(--docx-comment-hue, 200) 55% 45%); color: #fff; font-size: 9px; font-weight: 700; letter-spacing: .02em;
 }
 .docx-comment-author { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.docx-comment-date { color: #94a3b8; font-size: 10.5px; white-space: nowrap; margin-left: auto; }
+.docx-comment-date { color: var(--dxr-faint, #94a3b8); font-size: 10.5px; white-space: nowrap; margin-left: auto; }
 .docx-comment-badge { padding: 1px 6px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
 .docx-comment-menu { display: none; gap: 2px; margin-left: 4px; }
 .docx-comment-bubble:hover .docx-comment-menu, .docx-comment-bubble[data-active] .docx-comment-menu { display: inline-flex; }
 .docx-comment-menu button {
-  padding: 0 4px; min-height: 18px; border: 0; border-radius: 4px; background: none; color: #94a3b8; font-size: 12px; line-height: 1; cursor: pointer;
+  padding: 0 4px; min-height: 18px; border: 0; border-radius: 4px; background: none; color: var(--dxr-faint, #94a3b8); font-size: 12px; line-height: 1; cursor: pointer;
 }
-.docx-comment-menu button:hover { background: #f1f5f9; color: #1e293b; }
-.docx-comment-text { margin: 5px 0 0; white-space: pre-wrap; word-wrap: break-word; color: #334155; }
+.docx-comment-menu button:hover { background: var(--dxr-hover, #f1f5f9); color: var(--dxr-ink, #1e293b); }
+.docx-comment-text { margin: 5px 0 0; white-space: pre-wrap; word-wrap: break-word; color: var(--dxr-ink-soft, #334155); }
 .docx-comment-bar { display: flex; gap: 6px; margin-top: 8px; }
 .docx-comment-bar button, .docx-comment-actions button {
-  min-height: 24px; padding: 2px 9px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; color: #1e293b;
+  min-height: 24px; padding: 2px 9px; border: 1px solid var(--dxr-rule, #e2e8f0); border-radius: 6px; background: var(--dxr-chrome, #fff); color: var(--dxr-ink, #1e293b);
   font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer;
 }
-.docx-comment-bar button:hover, .docx-comment-actions button:hover { background: #f1f5f9; }
+.docx-comment-bar button:hover, .docx-comment-actions button:hover { background: var(--dxr-hover, #f1f5f9); }
 .docx-comment-actions { display: flex; gap: 6px; margin-top: 6px; }
-.docx-comment-actions .docx-comment-primary { background: #0f766e; border-color: #0f766e; color: #fff; }
-.docx-comment-actions .docx-comment-primary:hover { background: #0d9488; }
+.docx-comment-actions .docx-comment-primary { background: var(--dxr-accent-active, #0f766e); border-color: var(--dxr-accent-active, #0f766e); color: #fff; }
+.docx-comment-actions .docx-comment-primary:hover { background: var(--dxr-accent, #0d9488); }
 .docx-comment-input {
-  display: block; width: 100%; margin-top: 6px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px;
-  background: #fff; color: #1e293b; font: inherit; font-size: 12.5px; line-height: 1.4; resize: vertical; box-sizing: border-box;
+  display: block; width: 100%; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--dxr-rule-strong, #cbd5e1); border-radius: 6px;
+  background: var(--dxr-sheet, #fff); color: var(--dxr-ink, #1e293b); font: inherit; font-size: 12.5px; line-height: 1.4; resize: vertical; box-sizing: border-box;
 }
-.docx-comment-input:focus { outline: 2px solid #0f766e; outline-offset: 1px; border-color: #0f766e; }
+.docx-comment-input:focus { outline: 2px solid var(--dxr-accent, #0f766e); outline-offset: 1px; border-color: var(--dxr-accent, #0f766e); }
 /* The commented range itself. The converter's stylesheet paints a flat yellow; the editor
    tints by author and lifts the active thread the way Word does. */
 span.comment-highlight[data-comment-id] {
