@@ -56,6 +56,13 @@ export const RIBBON_CSS = `
   /* The document's paper where the chrome draws it (the continuous view's sheet, a header or
      footer being edited, the ruler, a dialog's preview): white in every host theme, as it prints. */
   --dxr-paper: #ffffff;
+  /* The chrome's own marks drawn on that paper (a header's tag, its dashed rule, a hover): a
+     host theme with dark chrome keeps them light-paper colors (see the print-colors rule). */
+  --dxr-paper-muted: #475569;
+  --dxr-paper-rule: #cbd5e1;
+  --dxr-paper-accent: #0f766e;
+  --dxr-paper-wash: #f0fdfa;
+  --dxr-paper-wash-on: #ccfbf1;
   --dxr-chrome: #ffffff;
   --dxr-chrome-sunk: #f8fafc;
   --dxr-rule: #e2e8f0;
@@ -321,7 +328,7 @@ export const RIBBON_CSS = `
 .dxr button:hover, .dxr label.dxr-btn:hover { background: var(--dxr-hover); }
 .dxr button:active { background: var(--dxr-press); }
 .dxr button:disabled { opacity: .38; cursor: default; background: none; }
-.dxr button.dxr-on, .dxr button[aria-pressed="true"] { color: var(--dxr-accent); background: var(--dxr-wash-on); }
+.dxr button.dxr-on, .dxr button[aria-pressed="true"] { color: var(--dxr-on-ink, var(--dxr-accent)); background: var(--dxr-wash-on); }
 .dxr-quick button, .dxr-quick label.dxr-btn { padding: 4px 10px; font-size: 12.5px; }
 /* Save — the house primary: flat accent, sm shadow, the 1px lift on hover. */
 .dxr-quick button[data-dxr="save"]:not(:disabled) {
@@ -624,6 +631,14 @@ export const RIBBON_CSS = `
 .dxr-surface .page-box, .dxr-surface .docx-body-flow, .dxr-surface .docx-hf-band {
   color: #000;
   color-scheme: light;
+  --dxr-muted: var(--dxr-paper-muted);
+  --dxr-faint: #94a3b8;
+  --dxr-rule: #e2e8f0;
+  --dxr-rule-strong: var(--dxr-paper-rule);
+  --dxr-accent: var(--dxr-paper-accent);
+  --dxr-wash: var(--dxr-paper-wash);
+  --dxr-wash-on: var(--dxr-paper-wash-on);
+  --dxr-on-ink: var(--dxr-paper-accent);
 }
 
 /* ── Table size picker ────────────────────────────────────────────────────── */
