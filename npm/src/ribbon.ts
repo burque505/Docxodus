@@ -4316,13 +4316,15 @@ class RibbonSurface implements RibbonEditor {
 
   private onCommentsChange(info: { threads: number; open: number; active: string | null }): void {
     const count = this.control("commentcount");
-    if (count) count.textContent = info.threads === 0 ? "No comments" : `${info.open} open · ${info.threads} total`;
+    // (written after the labels were applied: translated here, as they are written)
+    if (count) count.textContent = info.threads === 0 ? this.translateText(RIBBON_STATUS_TEXTS.noComments)
+      : this.formatText(RIBBON_STATUS_TEXTS.commentCounts, info.open, info.threads);
     const resolve = this.control<HTMLButtonElement>("commentresolve");
     const del = this.control<HTMLButtonElement>("commentdelete");
     const entry = info.active ? this.live?.listComments().find((c) => c.anchorId === info.active) : null;
     if (resolve) {
       resolve.disabled = !entry;
-      resolve.textContent = entry?.resolved ? "Reopen" : "Resolve";
+      resolve.textContent = this.translateText(entry?.resolved ? RIBBON_STATUS_TEXTS.reopen : RIBBON_STATUS_TEXTS.resolve);
     }
     if (del) del.disabled = !entry;
   }
@@ -4335,7 +4337,8 @@ class RibbonSurface implements RibbonEditor {
     const revs = this.live.listRevisions().filter(r =>
       r.diagnostic?.code !== "inert_move_range" && r.diagnostic?.code !== "empty_wrapper_range");
     const count = this.control("revcount");
-    if (count) count.textContent = revs.length === 0 ? "No tracked changes" : `${revs.length} change${revs.length === 1 ? "" : "s"}`;
+    if (count) count.textContent = revs.length === 0 ? this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)
+      : this.formatText(revs.length === 1 ? RIBBON_STATUS_TEXTS.changeCountOne : RIBBON_STATUS_TEXTS.changeCount, revs.length);
     this.require<HTMLInputElement>("showcomments").checked = this.live.commentsVisible || this.options.comments === false;
   }
 
@@ -4357,7 +4360,7 @@ class RibbonSurface implements RibbonEditor {
       case "rejectall": this.live.rejectAllRevisions(); break;
       case "next":
       case "prev": {
-        if (marks.length === 0) { this.setStatus("No tracked changes"); return; }
+        if (marks.length === 0) { this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)); return; }
         const index = current ? marks.indexOf(current) : -1;
         const target = marks[(index + (op === "next" ? 1 : -1) + marks.length) % marks.length];
         this.selectRevisionMark(target);

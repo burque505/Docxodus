@@ -2077,6 +2077,14 @@ export const RIBBON_STATUS_TEXTS = {
   wordCountOne: "{0} word",
   wordCount: "{0} words",
   findMatchOf: "{0} of {1}",
+  // The Review tab's comment and tracked-change counts, and its Resolve button.
+  noComments: "No comments",
+  commentCounts: "{0} open · {1} total",
+  resolve: "Resolve",
+  reopen: "Reopen",
+  noTrackedChanges: "No tracked changes",
+  changeCountOne: "{0} change",
+  changeCount: "{0} changes",
   // The preview paragraphs of the Paragraph and Modify Style dialogs (each repeated to fill its paragraph).
   ...PREVIEW_TEXTS,
   // The loading overlay when the engine fails to start.
