@@ -612,6 +612,13 @@ export const RIBBON_CSS = `
   background: var(--dxr-sheet);
   box-shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 12px 24px rgba(15, 23, 42, .06);
 }
+/* The document keeps its print colors, whatever the chrome's: a run with no color of its own
+   ("auto") is black, as Word shows and prints it, not the chrome's ink, and the system colors
+   an "auto" border uses (windowtext) stay those of a light page under a dark host theme. */
+.dxr-surface .page-box, .dxr-surface .docx-body-flow, .dxr-surface .docx-hf-band {
+  color: #000;
+  color-scheme: light;
+}
 
 /* ── Table size picker ────────────────────────────────────────────────────── */
 .dxr-pop {
