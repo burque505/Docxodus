@@ -1325,7 +1325,7 @@ internal static class HtmlConversionOps
             using var stream = pair.OpenXmlPart.GetStream(FileMode.Open, FileAccess.Read);
             Mix(stream.Length.ToString(CultureInfo.InvariantCulture));
         }
-        Mix(session.CommentsVersion.ToString(CultureInfo.InvariantCulture));
+        // (not CommentsVersion: every undo raises it, and the comments' content is hashed above)
         return hash.ToString("x16", CultureInfo.InvariantCulture);
     }
 
