@@ -1644,6 +1644,27 @@ function isInMarker(node: Node | null): boolean {
 }
 
 /**
+ * `isInMarker` for the nodes of one block, the same answers: each node climbs only up to the
+ * block; what lies above it is read once. (Every text node climbing to the document's root made
+ * reading all of a long document's paragraphs, as Undo does to place the caret, cost ~0.2 s on a
+ * slow PC.)
+ */
+function markerTestWithin(block: Node): (node: Node) => boolean {
+  let above: boolean | undefined;
+  return (node) => {
+    let el: Element | null = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    while (el) {
+      if (isGeneratedChrome(el)) return true;
+      if (el.hasAttribute("data-anchor") && textBoxOf(el)) return false;
+      if (el === block) break;
+      el = el.parentElement;
+    }
+    if (!el) return false;    // (the node is not inside the block: climbed to the root)
+    return above ??= isInMarker(block.parentElement);
+  };
+}
+
+/**
  * Unicode bidi formatting marks the HTML converter injects to preserve visual order: LRM/RLM/ALM,
  * the embedding/override controls, and the isolates (see WmlToHtmlConverter — a paragraph/run gets
  * a leading U+200E or U+200F). They are presentation-only — NOT part of the paragraph's run text the
@@ -1756,14 +1777,15 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
  *  caretOffsetIn/contentOffsetOf count). */
 function blockContentText(block: Node, shown = false): string {
   let out = "";
+  const inMarker = markerTestWithin(block);
   const walk = (node: Node): void => {
     if (node !== block && isTextBox(node)) return;
     // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
     const atom = shown && isField(node) ? null : atomText(node);
-    if (atom !== null && !isInMarker(node)) {
+    if (atom !== null && !inMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
-      if (!isInMarker(node)) out += stripBidi(node.textContent ?? "");
+      if (!inMarker(node)) out += stripBidi(node.textContent ?? "");
     } else {
       node.childNodes.forEach(walk);
     }
@@ -1994,13 +2016,21 @@ function sameLine(a: DomSelectionPoint, b: DomSelectionPoint): boolean {
 /** Place the caret at content offset `offset` within `el`, skipping marker text. */
 /** The first place two lists of paragraph texts differ: the paragraph (in `after`) and the
  *  character offset in it; null when they are the same. */
-function firstTextChange(before: string[], after: string[]): { index: number; offset: number } | null {
+/**
+ * Where a step changed the text, as Word puts the caret after Undo: the first block whose text
+ * differs, at the first character that differs (past the last block: its end). Over the blocks
+ * shown before the step and after it, reading only the text of
+ * blocks that are not the same element on both sides: a block a repaint kept shows the text it
+ * showed (a repaint replaces the element of every block it changes). On a long document that is a
+ * few blocks, where reading every one of them, twice, was most of an Undo's own cost.
+ */
+function firstBlockChange(before: HTMLElement[], after: HTMLElement[]): { index: number; offset: number } | null {
   const n = Math.min(before.length, after.length);
   let i = 0;
-  while (i < n && before[i] === after[i]) i++;
+  while (i < n && (before[i] === after[i] || blockContentText(before[i]!) === blockContentText(after[i]!))) i++;
   if (i === before.length && i === after.length) return null;
-  if (i >= after.length) return after.length ? { index: after.length - 1, offset: after[after.length - 1].length } : null;
-  const a = before[i] ?? "", b = after[i];
+  if (i >= after.length) return after.length ? { index: after.length - 1, offset: blockContentText(after[after.length - 1]!).length } : null;
+  const a = i < before.length ? blockContentText(before[i]!) : "", b = blockContentText(after[i]!);
   let k = 0;
   while (k < a.length && k < b.length && a[k] === b[k]) k++;
   return { index: i, offset: k };
@@ -8740,13 +8770,13 @@ export class DocxEditor {
         if (index >= 0) caret = { index, offset };
       }
     }
-    const sectionsBefore = this.sectionSignature();
+    // (the paragraphs shown, to find where the step changed them: the caret goes there, as Word's does)
+    const blocksBefore = story ? null : this.editableList();
+    const sectionsBefore = timed("undo:sections", () => this.sectionSignature(blocksBefore ?? undefined));
     const stylesBefore = this.stylesEdited ? this.stylesSignature() : null;
-    // (the paragraphs' text, to find where the step changed it: the caret goes there, as Word's does)
-    const textsBefore = story ? null : this.editableList().map((b) => blockContentText(b));
-    if (!step(this.handle)) return;
+    if (!timed("undo:step", () => step(this.handle))) return;
     this.invalidateBlockMoveTargets();
-    this.reconcile();
+    timed("undo:reconcile", () => this.reconcile());
     // Style definitions live in the styles part, which the paragraph diff cannot see: when an
     // undone or redone step changed them, every paragraph in them looks different.
     if (stylesBefore !== null && this.stylesSignature() !== stylesBefore) {
@@ -8755,14 +8785,21 @@ export class DocxEditor {
     }
     // A section's columns, start and page live in its w:sectPr, which the paragraph diff cannot
     // see either: when an undone or redone step changed them, the whole flow renders again.
-    if (this.sectionSignature() !== sectionsBefore) this.remount();
+    let blocksAfter = this.editableList();
+    if (timed("undo:sections", () => this.sectionSignature(blocksAfter)) !== sectionsBefore) {
+      this.remount();
+      blocksAfter = this.editableList();
+    }
     // A list's levels live in the numbering part, not in any paragraph, so the paragraph diff
     // cannot see an undone or redone level change: when the numbers shown no longer match the
     // document's, the whole flow renders again.
-    if (this.listNumbersStale()) this.remount();
+    if (timed("undo:lists", () => this.listNumbersStale(blocksAfter))) {
+      this.remount();
+      blocksAfter = this.editableList();
+    }
     // The header and footer stories sit outside the body's diff, so repaint them from the session
     // too (two small renders); otherwise an undone header edit stays on screen.
-    this.region?.refreshAll();
+    timed("undo:bands", () => this.region?.refreshAll());
     let target: HTMLElement | undefined;
     if (story) {
       if (!this.region?.focusStory(story.which, null)) return;
@@ -8773,7 +8810,7 @@ export class DocxEditor {
       // differs (an undone paste over three paragraphs: where the selection began). A step that
       // changed no text (formatting, a style) keeps the caret where it was.
       const blocks = this.editableList();
-      const changed = textsBefore ? firstTextChange(textsBefore, blocks.map((b) => blockContentText(b))) : null;
+      const changed = blocksBefore ? timed("undo:caret", () => firstBlockChange(blocksBefore, blocks)) : null;
       if (changed) {
         const at = blocks[changed.index];
         this.activeBlock = at;
@@ -9550,16 +9587,36 @@ export class DocxEditor {
    *  (bullets, whose glyph the engine does not report, are not compared). */
   /** The body's sections as the engine has them now (columns, start, page, line numbers), one entry per
    *  section the view shows, for telling whether a step changed any. */
-  private sectionSignature(): string {
+  private sectionSignature(blocks?: HTMLElement[]): string {
     if (this.closed) return "";
     const bridge = this.exports.DocxSessionBridge;
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const block of this.editableList()) {
-      if (this.isBandBlock(block)) continue;
-      const key = this.sectionKeyOf(block);
-      if (seen.has(key)) continue;
-      seen.add(key);
+    // The first block of each section. Page view: from the elements that carry the section (every
+    // block inside one is of its section), not a closest() per block (~0.1 s of an Undo on a slow
+    // PC); the continuous view: by each block's section (a few section wrappers).
+    const firsts: HTMLElement[] = [];
+    const editable = '[data-anchor][contenteditable="true"]';
+    const holders = this.editRoot.querySelectorAll<HTMLElement>("[data-pagination-section]");
+    if (holders.length > 0) {
+      for (const holder of Array.from(holders)) {
+        const key = holder.dataset.paginationSection!;
+        if (seen.has(key)) continue;
+        const block = holder.matches(editable) ? holder : holder.querySelector<HTMLElement>(editable);
+        if (!block || this.isBandBlock(block)) continue;
+        seen.add(key);
+        firsts.push(block);
+      }
+    } else {
+      for (const block of blocks ?? this.editableList()) {
+        if (this.isBandBlock(block)) continue;
+        const key = this.sectionKeyOf(block);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        firsts.push(block);
+      }
+    }
+    for (const block of firsts) {
       const fullId = this.anchorIdOf(block);
       if (!fullId) continue;
       try {
@@ -9574,9 +9631,9 @@ export class DocxEditor {
     return out.join(";");
   }
 
-  private listNumbersStale(): boolean {
+  private listNumbersStale(blocks = this.editableList()): boolean {
     const bridge = this.exports.DocxSessionBridge;
-    for (const block of this.editableList()) {
+    for (const block of blocks) {
       if (!isListBlock(block)) continue;
       const fullId = this.anchorIdOf(block);
       if (!fullId) continue;
@@ -13644,9 +13701,14 @@ export class DocxEditor {
    *  view a live story sits INSIDE a page box, so it is excluded here explicitly — a remount
    *  rebuilds the pages without it, and a focus index that counted it would land one block off. */
   private editableList(): HTMLElement[] {
-    return Array.from(
-      this.editRoot.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    ).filter((el) => !el.closest("[data-hf-band]"));
+    const all = Array.from(this.editRoot.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    // (the few blocks in a header or footer band, found once: a closest() per block was most of
+    // this list's cost on a long document, and an Undo asks for it several times)
+    const inBands = this.editRoot.querySelectorAll<HTMLElement>(
+      '[data-hf-band][data-anchor][contenteditable="true"], [data-hf-band] [data-anchor][contenteditable="true"]');
+    if (inBands.length === 0) return all;
+    const skip = new Set(Array.from(inBands));
+    return all.filter((el) => !skip.has(el));
   }
 
   private blockIndex(el: HTMLElement): number {
@@ -13688,12 +13750,14 @@ export class DocxEditor {
    *  nested in another unit (cell paragraphs collapse into their table) and not in the
    *  notes sections. */
   private bodyUnitNodes(): HTMLElement[] {
-    const all = Array.from(this.editRoot.querySelectorAll<HTMLElement>("[data-anchor]"));
-    return all.filter((el) => {
-      if (el.closest("section.footnotes, section.endnotes")) return false;
-      const ancestor = el.parentElement?.closest("[data-anchor]");
-      return !(ancestor && this.editRoot.contains(ancestor));
-    });
+    const root = this.editRoot;
+    const all = Array.from(root.querySelectorAll<HTMLElement>("[data-anchor]"));
+    // (the nested and the notes' units, found once: two closest() per unit were a good part of
+    // a long document's Undo; :scope keeps an anchored element above the root out of it)
+    const skip = new Set(Array.from(root.querySelectorAll<HTMLElement>(
+      ":scope [data-anchor] [data-anchor], :scope section.footnotes [data-anchor], :scope section.endnotes [data-anchor], "
+      + ":scope section.footnotes[data-anchor], :scope section.endnotes[data-anchor]")));
+    return skip.size === 0 ? all : all.filter((el) => !skip.has(el));
   }
 
   /** The DOM diff token for a body unit node (see editor-reconcile.tokenOf). */
