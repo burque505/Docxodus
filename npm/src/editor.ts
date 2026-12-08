@@ -4771,7 +4771,7 @@ export class DocxEditor {
         if (this.closed || !pageRoot.isConnected || this.editRoot !== pageRoot) return;
         // (not while the mouse is selecting: once it is let go)
         if (watch.pointerDown) { schedule(); return; }
-        this.refitPages(pageRoot);
+        timed("refit", () => this.refitPages(pageRoot));
       }, 500);
     };
     this.container.addEventListener("pointerdown", watch.onDown);
@@ -13820,11 +13820,16 @@ export class DocxEditor {
    * block's content-hashed unid changes across the save/reproject a remount performs.
    */
   private remount(focusIndex = -1, caretAtEnd = false): void {
+    // (a host profiling edits sees each whole-document remount as docx:remount, its parts inside)
+    timed("remount", () => this.remountNow(focusIndex, caretAtEnd));
+  }
+
+  private remountNow(focusIndex: number, caretAtEnd: boolean): void {
     this.clearCellSelection();
     this.container.classList.toggle("docx-paginated", !!this.options.paginated);
     this.teardownBlockDrag();
     this.refreshAnchorMap();
-    const fullHtml = this.renderFullHtml();
+    const fullHtml = timed("remount:render", () => this.renderFullHtml());
     this.activeBlock = null;
     if (this.options.paginated) this.mountPaginated(fullHtml);
     else this.mountHtml(fullHtml);
