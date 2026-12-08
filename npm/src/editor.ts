@@ -24,6 +24,7 @@ import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { parseSectionDimensions } from "./page-geometry.js";
+import { formatPageNumber } from "./page-number-format.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
 import type { BandWhich } from "./editor-headerfooter.js";
 import { CommentGutter, COMMENT_GUTTER_CSS } from "./editor-comments.js";
@@ -5013,7 +5014,8 @@ export class DocxEditor {
    * every later page is as it was, so only the pages before it are put in place of the old ones.
    * Without such a page the run doubles, up to the section's end. False when it cannot (the caller
    * lays the whole document out again): no unit cache, footnotes on these pages, a table across
-   * two pages, columns, the page count changed, running styles. The run of pages is a section's,
+   * two pages, columns, running styles, a page count change the later pages cannot follow by being
+   * renumbered (see cannotRenumber). The run of pages is a section's,
    * with the continuous sections after it that share its pages (pagination flows them as one).
    */
   private refitSlice(pageRoot: HTMLElement, p: number, lastOverfilled: number, knownPlan?: RenderPlan): boolean {
@@ -5172,9 +5174,23 @@ export class DocxEditor {
       for (let j = lastOverfilled - p; j < final; j++) {
         if (spans[j] && spans[j]!.last === old[j]!.last) { match = j; break; }
       }
+      if (match < 0 && toEnd) {
+        // The run has more pages or fewer now: all of its new pages go in, and every later page
+        // moves on (or back) by as many: its numbers, its page fields, maybe its header.
+        const delta = fresh.length - old.length;
+        const later = boxes.slice(p + old.length);
+        const why = spans[spans.length - 1]?.last !== old[old.length - 1]!.last ? "the run ends elsewhere"
+          : fresh.some((box) => box.querySelector(".page-footnotes")) ? "footnotes"
+          : DocxEditor.cannotRenumber(pageRoot, later, delta, chromeHosts);
+        if (why) { scratch.remove(); return this.noSlice(`page count changed: ${why}`); }
+        this.splicePages(pageRoot, boxes.slice(p, p + old.length), fresh, units, indexOf);
+        scratch.remove();
+        DocxEditor.renumberPages(pageRoot, later, delta, chromeHosts);
+        this.lastPageRebuild = { units: units.length, rendered, whole: false, pages: fresh.length };
+        return true;
+      }
       if (match < 0) {
         scratch.remove();
-        if (toEnd) return this.noSlice("page count changed");    // (the section has more pages or fewer: every later page's number changes)
         continue;
       }
       if (fresh.slice(0, match + 1).some((box) => box.querySelector(".page-footnotes"))) {
@@ -5218,6 +5234,61 @@ export class DocxEditor {
       if (slice[i] !== whole[i]) out.push(`page ${i + 1}: slice [${slice[i] ?? "none"}] whole [${whole[i] ?? "none"}]`);
     }
     return out;
+  }
+
+  /**
+   * Why the pages after a slice cannot just be renumbered when the slice has `delta` pages more
+   * (or fewer), or null when they can. An odd delta turns odd pages even: not where a later
+   * section starts on an odd or even page (its blank filler page comes or goes), nor where a page
+   * that moves on shows a section's even header or footer, or would.
+   */
+  private static cannotRenumber(pageRoot: HTMLElement, later: readonly HTMLElement[], delta: number,
+    hosts: ReadonlyMap<number, HTMLElement>): string | null {
+    if (delta === 0 || later.length === 0 || delta % 2 === 0) return null;
+    const sections = new Set(later.map((box) => Number(box.dataset.sectionIndex ?? "0")));
+    for (const s of sections) {
+      const type = hosts.get(s)?.dataset.sectionType;
+      if (type === "oddPage" || type === "evenPage") return `section ${s} starts on an ${type === "oddPage" ? "odd" : "even"} page`;
+    }
+    // (sections that use an even story show it on some page; a filler page shows none)
+    const even = new Set(Array.from(pageRoot.querySelectorAll<HTMLElement>(
+      ":scope > .page-box .page-header[data-hf-type='even'], :scope > .page-box .page-footer[data-hf-type='even']"))
+      .map((band) => Number(band.closest<HTMLElement>(".page-box")!.dataset.sectionIndex ?? "0")));
+    for (const s of sections) if (even.has(s)) return `section ${s} has even headers or footers`;
+    return null;
+  }
+
+  /**
+   * The pages after a slice that has `delta` pages more (or fewer): physical numbers move by
+   * delta; displayed numbers too, up to the first section that restarts its numbering (from there
+   * on they count from its own start); then every page's PAGE and NUMPAGES fields show the new
+   * numbers and the new page count. (Their header and footer stories stay: cannotRenumber said
+   * none changes.)
+   */
+  private static renumberPages(pageRoot: HTMLElement, later: readonly HTMLElement[], delta: number,
+    hosts: ReadonlyMap<number, HTMLElement>): void {
+    let shifting = delta !== 0;
+    for (const box of later) {
+      const host = hosts.get(Number(box.dataset.sectionIndex ?? "0"));
+      if (box.dataset.pageInSection === "1" && host?.dataset.pageNumStart !== undefined) shifting = false;
+      box.dataset.pageNumber = String(Number(box.dataset.pageNumber ?? "0") + delta);
+      if (!shifting) continue;
+      const displayed = Number(box.dataset.displayedPageNumber ?? "0") + delta;
+      box.dataset.displayedPageNumber = String(displayed);
+      box.querySelector(".page-comment-margin[aria-label]")?.setAttribute("aria-label", `Comments for page ${displayed}`);
+    }
+    const all = Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box"));
+    for (const box of all) {
+      const format = hosts.get(Number(box.dataset.sectionIndex ?? "0"))?.dataset.pageNumFmt;
+      for (const marker of Array.from(box.querySelectorAll<HTMLElement>(
+        ".page-header [data-field], .page-footer [data-field], [data-legacy-page-number='true']"))) {
+        const kind = marker.dataset.field;
+        if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
+        if (marker.dataset.fieldCached === undefined) marker.dataset.fieldCached = marker.textContent ?? "";
+        marker.textContent = formatPageNumber(kind === "PAGE" ? Number(box.dataset.displayedPageNumber ?? "1") : all.length,
+          marker.dataset.fieldFormat ?? format);
+      }
+    }
   }
 
   private noSlice(reason: string): false {
