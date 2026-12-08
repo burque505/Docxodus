@@ -2116,7 +2116,8 @@ export const RIBBON_STATUS_TEXTS = {
 /**
  * The names the rail's "last op" shows for the ribbon's commands, for hosts that translate it with
  * `setLabels` (the name a command reports to `onCommand` stays as it is). "zoom {0}" and "table {0}"
- * stand for "zoom 120%" and "table 3×4". A host's own commands (`exec`) show their names untranslated.
+ * stand for "zoom 120%" and "table 3×4". The editor commands a host runs (`exec`) show these names
+ * too: see `EXEC_OP_TEXTS`.
  */
 export const RIBBON_OP_TEXTS = [
   "alt text", "bookmark", "break", "cell shading", "change case", "change field",
@@ -2146,7 +2147,47 @@ export const RIBBON_OP_TEXTS = [
   "noborders", "noshade", "alignTop", "alignCenter", "alignBottom", "select cell",
   "select row", "select column", "select table", "space before", "space after", "markup all",
   "markup none", "zoom {0}", "table {0}",
+  // (names only the editor commands a host runs have: EXEC_OP_TEXTS)
+  "all caps", "copy formatting", "paste formatting", "join paragraphs", "align", "paragraph spacing",
+  "page break before", "list", "clear borders", "insert text", "new paragraph", "go to heading",
+  "heading level", "select heading", "go to bookmark", "insert table", "page setup", "section break",
+  "remove section break", "continue page numbering", "go to header or footer", "header and footer options", "insert row", "insert column",
+  "merge cells", "select cells", "cell alignment", "row options", "track changes", "show comments",
+  "show markup", "paste HTML", "paste text", "find", "move caret", "delete paragraph",
+  "select picture", "select text box", "text box format", "zoom", "outline view", "outline level",
+  "move in outline", "expand", "collapse", "show level", "first line only", "show formatting",
 ] as const;
+
+/**
+ * The rail's name for an editor command a host runs through `exec`, where the command's name split
+ * into words ("replaceAll" -> "replace all") is not already one of `RIBBON_OP_TEXTS`. Every value is
+ * one of `RIBBON_OP_TEXTS`, so a host's `setLabels` table translates it.
+ */
+export const EXEC_OP_TEXTS: Readonly<Record<string, (typeof RIBBON_OP_TEXTS)[number]>> = {
+  allCaps: "all caps", copyFormatting: "copy formatting", pasteFormatting: "paste formatting",
+  joinParagraphs: "join paragraphs", align: "align", fontFormat: "font", setStyle: "modify style",
+  firstLineIndent: "special indent", hangingIndent: "special indent", paragraphSpacing: "paragraph spacing",
+  paragraphFormat: "paragraph", pageBreakBefore: "page break before", list: "list", listFormat: "list style",
+  tabStops: "tabs", defaultTabStop: "default tab stops", setListLevels: "list levels", clearBorders: "clear borders",
+  insertText: "insert text", newParagraph: "new paragraph", horizontalRule: "rule",
+  replaceMergeField: "change field", convertMergeText: "text to fields", hyperlink: "link", removeHyperlink: "remove link",
+  addBookmark: "bookmark", goToHeading: "go to heading", headingLevel: "heading level", selectHeading: "select heading",
+  crossReference: "cross-reference", goToBookmark: "go to bookmark", table: "insert table",
+  pageSetup: "page setup", insertBreak: "break", sectionBreak: "section break", removeSectionBreak: "remove section break",
+  pageNumbering: "page format", clearPageNumbering: "continue page numbering",
+  goToHeaderFooter: "go to header or footer", closeHeaderFooter: "header/footer close", headerFooterOption: "header and footer options",
+  insertRow: "insert row", insertColumn: "insert column", deleteRow: "delRow", deleteColumn: "delCol",
+  mergeCells: "merge cells", unmergeCells: "unmerge", tableBorders: "borders", deleteTable: "delTable",
+  selectCells: "select cells", applyTableProperties: "table properties", cellAlignment: "cell alignment", rowOptions: "row options",
+  trackChanges: "track changes", acceptAllChanges: "revision acceptall", rejectAllChanges: "revision rejectall",
+  showComments: "show comments", showMarkup: "show markup",
+  pasteHtml: "paste HTML", pasteText: "paste text", find: "find", moveCaret: "move caret", deleteParagraph: "delete paragraph",
+  insertPicture: "picture", selectPicture: "select picture", pictureAltText: "alt text",
+  selectTextBox: "select text box", textBoxFormat: "text box format",
+  zoom: "zoom", outlineView: "outline view", outlineLevel: "outline level", outlinePromote: "promote", outlineDemote: "demote",
+  outlineMove: "move in outline", outlineExpand: "expand", outlineCollapse: "collapse", outlineShowLevel: "show level",
+  outlineFirstLine: "first line only", outlineFormatting: "show formatting",
+};
 
 /**
  * The loading overlay's default stages and rotating feature cards (`RibbonLoaderOptions` replaces

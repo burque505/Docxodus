@@ -85,6 +85,13 @@ export function setCommentLabels(labels: Record<string, string>): void {
   commentLabelsVersion++;
 }
 function t(text: string): string { return commentLabels[text] ?? text; }
+let commentLocale: string | undefined;
+/** The language of the comment cards' dates (a BCP 47 tag such as "es" or "es-MX"); none: the
+ *  browser's own. Cards already drawn are redrawn. */
+export function setCommentLocale(locale: string | undefined): void {
+  commentLocale = locale || undefined;
+  commentLabelsVersion++;
+}
 
 const HIGHLIGHT_SELECTOR = "span.comment-highlight[data-comment-id]";
 const MARKER_SELECTOR = "a.comment-marker[data-comment-id]";
@@ -102,11 +109,11 @@ function formatDate(iso: string | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(commentLocale, {
       month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
     }).format(d);
   } catch {
-    return d.toLocaleString();
+    return d.toLocaleString();    // (a locale Intl does not know)
   }
 }
 

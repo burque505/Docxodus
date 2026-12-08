@@ -158,11 +158,17 @@ test.describe('RibbonEditor.exec', () => {
       ribbon.exec('zoom', { scale: 1.5 });
       let error: unknown = null;
       try { ribbon.exec('fontSize', { pts: -1 }); } catch (e: any) { error = e.code; }
+      const rail = ribbon.control('railOp').textContent;
+      // (the rail names a command as the ribbon does, so a host's translation reaches it)
+      ribbon.setLabels({ zoom: 'ampliación' });
+      ribbon.exec('zoom', { scale: 1.5 });
+      const railTranslated = ribbon.control('railOp').textContent;
+      ribbon.setLabels({});
       return {
         text: ribbon.exec('text'),
         zoomShown: ribbon.control('zoom').value,
         tracking: ribbon.control('trackchanges').checked,
-        rail: ribbon.control('railOp').textContent,
+        rail, railTranslated,
         reported,
         error,
         listed: ribbon.commands().length === D.DocxEditor.commands().length,
@@ -172,7 +178,8 @@ test.describe('RibbonEditor.exec', () => {
     expect(result.text).toBe('Ribbon text');
     expect(result.zoomShown).toBe('1.5');
     expect(result.tracking).toBe(true);
-    expect(result.rail).toMatch(/^fontSize \d/); // (the "text" query after it is no command)
+    expect(result.rail).toMatch(/^font size \d/); // (the "text" query after it is no command)
+    expect(result.railTranslated).toMatch(/^ampliación \d/);
     expect(result.error).toBe('bad_arguments');
     expect(result.listed).toBe(true);
     expect([result.fits, result.whole, result.pinned]).toEqual([true, true, true]);
@@ -184,6 +191,8 @@ test.describe('RibbonEditor.exec', () => {
     // a command that failed is reported without its name and arguments (nothing to record)
     expect(result.reported.slice(3, 6).map((r: any) => r.command?.name)).toEqual(['pageWidth', 'onePage', 'zoom']);
     expect(result.reported[6]).toEqual({ label: 'fontSize', command: undefined });
-    expect(result.reported).toHaveLength(7);
+    // (a host's onCommand still gets the command's own name, whatever the rail shows)
+    expect(result.reported[7]).toEqual({ label: 'zoom', command: { name: 'zoom', args: { scale: 1.5 } } });
+    expect(result.reported).toHaveLength(8);
   });
 });

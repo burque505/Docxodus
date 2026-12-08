@@ -36,7 +36,7 @@ import type {
   FormatKey,
   PasteFormatting,
 } from "./editor.js";
-import { threadMembers, setCommentLabels } from "./editor-comments.js";
+import { threadMembers, setCommentLabels, setCommentLocale } from "./editor-comments.js";
 import { EditorCommandError } from "./editor-commands.js";
 import type { EditorCommandArgs, EditorCommandInfo } from "./editor-commands.js";
 import { RibbonHistory } from './ribbon-history.js';
@@ -56,6 +56,7 @@ import {
   RIBBON_STATUS_TEXTS,
   RIBBON_STYLE_ATTR,
   RIBBON_STYLE_VERSION,
+  EXEC_OP_TEXTS,
 } from "./ribbon-chrome.js";
 import { PARAGRAPH_DIALOG_CSS, PARAGRAPH_DIALOG_HTML, ParagraphDialog } from "./ribbon-paragraph-dialog.js";
 import type { MeasurementUnit } from "./ribbon-paragraph-dialog.js";
@@ -1527,6 +1528,12 @@ class RibbonSurface implements RibbonEditor {
     select.hidden = !this.options.onOpenRecent || options.length === 0;
   }
 
+  /** The language dates are written in (the comment cards'), a BCP 47 tag such as "es-MX"; none: the
+   *  browser's own. Before `setLabels`, which redraws the cards. */
+  setLocale(locale: string | undefined): void {
+    setCommentLocale(locale);
+  }
+
   setLabels(labels: Record<string, string>): void {
     this.labels = { ...labels };
     // (the comment cards write their texts from code too; they are redrawn in the new language)
@@ -1939,7 +1946,7 @@ class RibbonSurface implements RibbonEditor {
    * Every control routes through here, which is what makes the rail's "last op"
    * an honest measurement rather than a label the surface makes up.
    */
-  private run(label: string, fn: () => void, command?: CommandOf): void {
+  private run(label: string, fn: () => void, command?: CommandOf, shown = label): void {
     if (!this.live) return;
     const started = performance.now();
     let ok = false;
@@ -1949,7 +1956,7 @@ class RibbonSurface implements RibbonEditor {
     } finally {
       const ms = performance.now() - started;
       const el = this.control("railOp");
-      if (el) el.textContent = `${this.opText(label)} ${ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`}`;
+      if (el) el.textContent = `${this.opText(shown)} ${ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`}`;
       let done: RibbonCommand | undefined;
       if (ok) {
         try { done = typeof command === "function" ? command() : command; } catch { done = undefined; }
@@ -5091,7 +5098,9 @@ class RibbonSurface implements RibbonEditor {
     // A query only reads: not a command for the rail, the history or a recorder.
     if (QUERY_COMMANDS.has(name)) return live.exec(name, args);
     let result: unknown = null;
-    this.run(name, () => { result = live.exec(name, args); }, { name, args: { ...args } });
+    // (the rail names it as the ribbon does, "replace all" for replaceAll, so a translation reaches it)
+    const shown = EXEC_OP_TEXTS[name] ?? name.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+    this.run(name, () => { result = live.exec(name, args); }, { name, args: { ...args } }, shown);
     // The controls that show what these commands changed (the commands checked their arguments).
     const on = args.on === true || args.on === 1;
     if (name === "pageView") {
