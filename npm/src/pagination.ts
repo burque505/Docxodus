@@ -444,6 +444,27 @@ export interface PaginationOptions {
   prepareSource?: (staging: HTMLElement) => void;
   /** Exact invalidation tokens used to materialize an authoritative PageMap with the result. */
   layoutToken?: { documentVersion: number; rendererFingerprint: string };
+  /**
+   * @internal The editor's re-layout of a run of pages (M13): the staging holds only the blocks of
+   * pages `startPage`… of a document already laid out, all of one section, and they are laid out as
+   * those pages: physical numbers from `startPage`, the section's page count going on from
+   * `pageInSection`, displayed numbers from the one before (`displayedBefore`), and NUMPAGES the
+   * document's `totalPages`. A document with running styles (STYLEREF) throws: its pages read
+   * each other.
+   */
+  pageSlice?: PageSlice;
+}
+
+/** See {@link PaginationOptions.pageSlice}. */
+export interface PageSlice {
+  /** Physical number of the slice's first page. */
+  startPage: number;
+  /** That page's number within its section (1 for the section's first page). */
+  pageInSection: number;
+  /** The displayed number of the page before the slice (0 when it is the first). */
+  displayedBefore: number;
+  /** The document's page count, for NUMPAGES. */
+  totalPages: number;
 }
 
 // The share of the body band the note area (separator included) may take while body text remains.
@@ -1009,6 +1030,7 @@ export class PaginationEngine {
   private prepareFootnoteText?: (note: HTMLElement) => void;
   private createdPageCount = 0;
   private layoutToken?: { documentVersion: number; rendererFingerprint: string };
+  private pageSlice?: PageSlice;
   private hfRegistry: HeaderFooterRegistry;
   private footnoteRegistry: FootnoteRegistry;
   private footnoteSeparator: HTMLElement | null = null;
@@ -1128,6 +1150,7 @@ export class PaginationEngine {
     this.prepareStoryText = options.prepareStoryText;
     this.prepareFootnoteText = options.prepareFootnoteText;
     this.layoutToken = options.layoutToken;
+    this.pageSlice = options.pageSlice;
     this.hfRegistry = new Map();
     this.footnoteRegistry = new Map();
     this.commentMarginRegistry = new Map();
@@ -1153,7 +1176,10 @@ export class PaginationEngine {
 
     try {
       this.initializeRunningStyles();
-      const pristine = this.runningStyleSources.length > 0
+      if (this.pageSlice && this.runningStyleSources.length > 0) {
+        throw new Error("A page slice cannot be laid out alone: the document has running styles");
+      }
+      const pristine =this.runningStyleSources.length > 0
         ? this.stagingElement.cloneNode(true) as HTMLElement : null;
       const seen = new Set<string>();
       let previous = "";
@@ -1254,7 +1280,7 @@ export class PaginationEngine {
     this.preparedRunningStories.clear();
     this.bodySectionDimensions.clear();
     const pages: PageInfo[] = [];
-    let pageNumber = 1;
+    let pageNumber = this.pageSlice?.startPage ?? 1;
 
     // The balloon layout hides comment reference marks, which changes line breaks: before measuring.
     // Any other placement clears what an earlier balloon pagination left on these containers.
@@ -1528,7 +1554,7 @@ export class PaginationEngine {
     this.stagingElement.style.display = "none";
 
     // Every page box exists now, so NUMPAGES has an answer and each PAGE marker knows its page.
-    timed("pass:page-fields", () => this.substitutePageNumberFields(pages.length));
+    timed("pass:page-fields", () => this.substitutePageNumberFields(this.pageSlice?.totalPages ?? pages.length));
 
     return pages;
   }
@@ -6791,9 +6817,11 @@ export class PaginationEngine {
     let currentContent: HTMLElement[] = [];
     let pageNumber = startPageNumber;
     let pageSectionIndex = sectionIndex;
+    // (a page slice begins inside its section: the section's first page lies before it)
+    const slice = this.pageSlice?.startPage === startPageNumber ? this.pageSlice : undefined;
     // A continuous section can begin on a page owned by its predecessor. That shared physical
     // page is still page 1 of the later section, so its first independently owned page is page 2.
-    const sectionStartPages = new Map<number, number>([[sectionIndex, startPageNumber]]);
+    const sectionStartPages = new Map<number, number>([[sectionIndex, startPageNumber - (slice ? slice.pageInSection - 1 : 0)]]);
     const pageInSection = (owner = pageSectionIndex, physicalPage = pageNumber) =>
       physicalPage - (sectionStartPages.get(owner) ?? physicalPage) + 1;
     const dimensionsFor = (owner = pageSectionIndex) =>
@@ -6823,10 +6851,9 @@ export class PaginationEngine {
     const previousBox = this.containerElement.querySelector<HTMLElement>(
       `.${this.cssPrefix}box:last-of-type`,
     );
-    let precedingDisplayedPageNumber = parseInt(
-      previousBox?.dataset.displayedPageNumber ?? "0",
-      10,
-    );
+    let precedingDisplayedPageNumber = previousBox
+      ? parseInt(previousBox.dataset.displayedPageNumber ?? "0", 10)
+      : slice?.displayedBefore ?? 0;
     const displayedPageNumber = (
       owner = pageSectionIndex,
       ownerPageInSection = pageInSection(owner),

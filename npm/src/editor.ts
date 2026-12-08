@@ -3413,7 +3413,7 @@ export class DocxEditor {
    *  them before), and whether the whole document was rendered instead (`whole`: no unit cache on
    *  this engine, or it failed). With `globalThis.docxodusVerifyUnitCache === true` the rebuild
    *  also renders every unit afresh and lists the units whose kept HTML differs (`mismatched`). */
-  lastPageRebuild: { units: number; rendered: number; whole: boolean; mismatched?: string[] } | null = null;
+  lastPageRebuild: { units: number; rendered: number; whole: boolean; mismatched?: string[]; pages?: number } | null = null;
 
   /** The unit cache's render context for `profile` and the plan's notes, or null when the engine
    *  cannot give its render context key (then nothing is kept). */
@@ -4985,7 +4985,11 @@ export class DocxEditor {
     const scroller = this.scroller();
     const top = scroller?.scrollTop ?? 0;
     const hadFocus = !!document.activeElement && this.container.contains(document.activeElement);
-    this.remount();
+    // Only the pages from the overfilled one on, when it can (M13); else the whole document.
+    let sliced = false;
+    try { sliced = timed("refit:slice", () => this.refitSlice(pageRoot, overflow)); }
+    catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
+    if (!sliced) this.remount();
     if (scroller) scroller.scrollTop = top;
     if (keep && hadFocus) {
       this.blockOfAnchor(keep.startAnchorId)?.focus({ preventScroll: true });
@@ -4993,6 +4997,199 @@ export class DocxEditor {
       this.activeBlock?.scrollIntoView({ block: "nearest" });
     }
     this.pageFitLeft = DocxEditor.pageOverflow(this.editRoot);
+  }
+
+  /**
+   * Page view's re-layout after an edit overfilled a page (M13), without the whole document: the
+   * blocks of the pages from the first overfilled one, rendered from the unit cache into the
+   * chrome, are laid out off screen as those pages (`pageSlice`); from the first new page that
+   * ends with the same block as the old page of its number (and after the last overfilled page),
+   * every later page is as it was, so only the pages before it are put in place of the old ones.
+   * Without such a page the run doubles, up to the section's end. False when it cannot (the caller
+   * lays the whole document out again): no unit cache, footnotes on these pages, a table across
+   * two pages, a section that shares a page, the page count changed, running styles.
+   */
+  private refitSlice(pageRoot: HTMLElement, overflow: string): boolean {
+    this.lastPageSliceSkip = null;
+    const bridge = this.exports.DocxSessionBridge;
+    const flowHost = pageRoot.parentElement;
+    if (!this.options.editable || this.options.fabricateClasses || !flowHost
+      || typeof bridge.RenderEditorChromeHtml !== "function" || typeof bridge.RenderEditorRangeHtml !== "function") return this.noSlice("no unit render");
+    const boxes = Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box"));
+    const contents = Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-box .page-content"));
+    const overfilled = overflow.split(" ").map((k) => boxes.indexOf(contents[parseInt(k, 10)]?.closest<HTMLElement>(".page-box") as HTMLElement));
+    if (overfilled.some((i) => i < 0)) return this.noSlice("overflow not on a page");
+    const p = Math.min(...overfilled), lastOverfilled = Math.max(...overfilled);
+    const planJson = this.renderPlanJson();
+    const plan = JSON.parse(planJson) as RenderPlan & { error?: string };
+    if (plan.error) return this.noSlice("no plan");
+    const units = plan.body;
+    const profile = this.unitRenderProfile();
+    const key = this.unitCacheKey(profile, plan);
+    if (key === null) return this.noSlice("no render context key");
+    this.unitCache.useContext(key);
+    if (this.unitCache.size === 0) return this.noSlice("nothing kept");
+    const indexOf = new Map(units.map((u, i) => [unidOf(u.id), i]));
+    // A page's body units, first and last by plan index (null: one the plan does not have).
+    const span = (box: HTMLElement): { first: number; last: number } | null => {
+      let first = Infinity, last = -1;
+      for (const el of Array.from(box.querySelectorAll<HTMLElement>(".page-content [data-anchor]"))) {
+        if (el.closest("section.footnotes, section.endnotes")) continue;
+        const outer = el.parentElement?.closest("[data-anchor]");
+        if (outer && box.contains(outer)) continue;
+        const i = indexOf.get(el.getAttribute("data-anchor") ?? "");
+        if (i === undefined) return null;
+        first = Math.min(first, i);
+        last = Math.max(last, i);
+      }
+      return last < 0 ? null : { first, last };
+    };
+    const section = boxes[p]!.dataset.sectionIndex ?? "0";
+    const sectionIndex = Number(section);
+    // The pages of the section from p on, as they are now.
+    const old: Array<{ first: number; last: number }> = [];
+    for (let i = p; i < boxes.length && boxes[i]!.dataset.sectionIndex === section; i++) {
+      const box = boxes[i]!;
+      if (box.dataset.sectionFiller === "true" || box.querySelector(".page-footnotes")) return this.noSlice("footnotes or a filler page");
+      const s = span(box);
+      if (!s || (old.length > 0 && s.first <= old[old.length - 1]!.last)) return this.noSlice("a block across two pages");    // (a table across two pages)
+      old.push(s);
+    }
+    if (old.length === 0) return this.noSlice("no pages");
+    const a = old[0]!.first;
+    const sameGroup = (i: number) => i > 0 && i < units.length && units[i]!.group !== undefined && units[i]!.group === units[i - 1]!.group;
+    if (sameGroup(a)) return this.noSlice("starts inside a group");
+    // (the section's units after its last page's: none, unless the plan and the pages disagree)
+    const sectionEnd = old[old.length - 1]!.last + 1;
+    if (units.slice(a, sectionEnd).some((u) => (u.section ?? 0) !== sectionIndex)) return this.noSlice("sections disagree");
+    const chrome = bridge.RenderEditorChromeHtml(this.handle, profile);
+    if (chrome.trimStart().startsWith("{")) return this.noSlice("chrome render failed");
+    // The next section begins on a page of its own (a continuous one would share the last page).
+    if (DocxEditor.parseChrome(chrome).hosts.get(sectionIndex + 1)?.dataset.sectionType === "continuous") return this.noSlice("next section continuous");
+    const totalPages = boxes.length;
+    const before = p > 0 ? boxes[p - 1]! : null;
+    const slice = {
+      startPage: Number(boxes[p]!.dataset.pageNumber ?? p + 1),
+      pageInSection: Number(boxes[p]!.dataset.pageInSection ?? 1),
+      displayedBefore: before ? Number(before.dataset.displayedPageNumber ?? 0) : 0,
+      totalPages,
+    };
+    const items = this.unitCache.plan(units);
+    let rendered = 0;
+    for (let count = Math.max(3, lastOverfilled - p + 2); ; count *= 2) {
+      const pages = Math.min(count, old.length);
+      const toEnd = pages === old.length;
+      const b = old[pages - 1]!.last + 1;
+      if (!toEnd && sameGroup(b)) return this.noSlice("ends inside a group");
+      // The units [a, b): kept HTML, or rendered now (and kept for the next time).
+      const html: string[] = [];
+      for (const item of items) {
+        if (item.kind === "cached") {
+          const end = item.start + item.node.tokens.length;
+          if (end <= a || item.start >= b) continue;
+          if (item.start < a || end > b) return this.noSlice("kept node across the edge");
+          html.push(...item.node.html);
+          continue;
+        }
+        const s = Math.max(item.start, a), e = Math.min(item.end, b);
+        if (s >= e) continue;
+        const ids = JSON.stringify(units.slice(s, e).map((u) => u.id));
+        const out = JSON.parse(bridge.RenderEditorRangeHtml(this.handle, ids, profile)) as string[] | { error?: string };
+        if (!Array.isArray(out)) return this.noSlice("range render failed");
+        const nodes = UnitHtmlCache.nodesOfRun(units, s, e, out);
+        if (nodes.reduce((n, node) => n + node.tokens.length, 0) !== e - s) return this.noSlice("range render left units out");
+        this.unitCache.remember(nodes);
+        rendered += e - s;
+        html.push(...nodes.flatMap((n) => n.html));
+      }
+      const { flow, hosts } = DocxEditor.parseChrome(chrome);
+      const host = hosts.get(sectionIndex);
+      if (!host) return this.noSlice("no section host");
+      for (const [i, other] of hosts) if (i !== sectionIndex) other.remove();
+      // (page view's endnotes follow the document's last unit)
+      if (b < units.length) host.querySelector(":scope > section.endnotes")?.remove();
+      DocxEditor.placeRendered(html, DocxEditor.unitPlacer(flow, hosts, units));
+      if (host.querySelector("[data-footnote-id]")) return this.noSlice("footnotes");
+      // Laid out beside the pages, outside the viewport's zoom, hidden.
+      const scratch = document.createElement("div");
+      scratch.style.cssText = "position:absolute;left:-100000px;top:0;visibility:hidden;";
+      flowHost.appendChild(scratch);
+      let fresh: HTMLElement[];
+      try {
+        timed("refit:paginate", () => paginateHtml(flow.innerHTML, scratch, {
+          scale: this.options.scale,
+          cssPrefix: "page-",
+          fragmentParagraphs: false,
+          commentColumnPlacement: "margin",
+          alignBaselinesToWord: false,
+          prepareSource: (staging) => this.markStagedEditable(staging),
+          pageSlice: slice,
+        }));
+        const container = scratch.querySelector<HTMLElement>("#pagination-container, .page-container");
+        fresh = container ? Array.from(container.querySelectorAll<HTMLElement>(":scope > .page-box")) : [];
+      } catch (err) {
+        scratch.remove();
+        throw err;
+      }
+      // The first new page from the last overfilled one on that ends where the old page of its
+      // number did. (Short of the section's end, the run's last page is not final: it may want
+      // blocks that follow it.)
+      const spans = fresh.map((box) => span(box));
+      const final = Math.min(toEnd ? spans.length : spans.length - 1, pages);
+      let match = -1;
+      for (let j = lastOverfilled - p; j < final; j++) {
+        if (spans[j] && spans[j]!.last === old[j]!.last) { match = j; break; }
+      }
+      if (match < 0) {
+        scratch.remove();
+        if (toEnd) return this.noSlice("page count changed");    // (the section has more pages or fewer: every later page's number changes)
+        continue;
+      }
+      if (fresh.slice(0, match + 1).some((box) => box.querySelector(".page-footnotes"))) {
+        scratch.remove();
+        return this.noSlice("footnotes");
+      }
+      this.splicePages(pageRoot, boxes.slice(p, p + match + 1), fresh.slice(0, match + 1), units, indexOf);
+      scratch.remove();
+      this.lastPageRebuild = { units: units.length, rendered, whole: false, pages: match + 1 };
+      return true;
+    }
+  }
+
+  /** Why the last re-layout after an overfilled page laid the whole document out again, not only
+   *  the pages from it on (null when it did not). */
+  lastPageSliceSkip: string | null = null;
+
+  private noSlice(reason: string): false {
+    this.lastPageSliceSkip = reason;
+    return false;
+  }
+
+  /** Put the pages `fresh` (laid out off screen) in place of `stale`, wired as a mount wires them. */
+  private splicePages(pageRoot: HTMLElement, stale: HTMLElement[], fresh: HTMLElement[],
+    units: readonly RenderUnit[], indexOf: ReadonlyMap<string, number>): void {
+    this.region?.detachPages();
+    const replacing = this.replacing;
+    this.replacing = true;    // (a focused block going away must not commit again)
+    try {
+      for (const box of fresh) pageRoot.insertBefore(box, stale[0]!);
+      for (const box of stale) box.remove();
+    } finally { this.replacing = replacing; }
+    this.linesAlreadyMeasured = true;
+    try { for (const box of fresh) this.wireBlocks(box); }
+    finally { this.linesAlreadyMeasured = false; }
+    // The render signatures a mount stamps (stampPlanState), on the new pages' units.
+    for (const box of fresh) {
+      for (const el of Array.from(box.querySelectorAll<HTMLElement>(".page-content [data-anchor]"))) {
+        const unit = units[indexOf.get(el.getAttribute("data-anchor") ?? "") ?? -1];
+        if (unit?.sig) el.setAttribute("data-render-sig", unit.sig);
+      }
+    }
+    if (this.region) this.region.attachPages(pageRoot);
+    if (this.activeBlock && !this.activeBlock.isConnected) this.activeBlock = null;
+    if (this.selectedPictureId && !this.pictureOverlay?.picture?.isConnected) this.deselectPicture();
+    if (this.boxElement && !this.boxElement.isConnected) this.refollowTextBox();
+    this.gutter?.schedule();
   }
 
   /**
