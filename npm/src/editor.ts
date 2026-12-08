@@ -5061,7 +5061,8 @@ export class DocxEditor {
     if (sameGroup(a)) return this.noSlice("starts inside a group");
     // (the section's units after its last page's: none, unless the plan and the pages disagree)
     const sectionEnd = old[old.length - 1]!.last + 1;
-    if (units.slice(a, sectionEnd).some((u) => (u.section ?? 0) !== sectionIndex)) return this.noSlice("sections disagree");
+    const strange = units.slice(a, sectionEnd).findIndex((u) => (u.section ?? 0) !== sectionIndex);
+    if (strange >= 0) return this.noSlice(`sections disagree: page ${p + 1} of section ${sectionIndex} has unit ${a + strange} (${a}-${sectionEnd - 1}) of section ${units[a + strange]!.section ?? 0}`);
     const chrome = bridge.RenderEditorChromeHtml(this.handle, profile);
     if (chrome.trimStart().startsWith("{")) return this.noSlice("chrome render failed");
     // The next section begins on a page of its own (a continuous one would share the last page).
