@@ -1283,7 +1283,9 @@ class RibbonSurface implements RibbonEditor {
         onPreview?.();
         return;
       }
-      const surface = this.surface.cloneNode(false) as HTMLElement;
+      // (from the holder when the open lays out in the live surface: that surface is off screen now,
+      // and a copy of it showed the first pages off screen too, until the whole document was in)
+      const surface = covered.cloneNode(false) as HTMLElement;
       // (keeps data-dxr-surface, which the document's CSS is confined to; not a second "editor" control)
       surface.removeAttribute("data-dxr");
       surface.removeAttribute("id");
