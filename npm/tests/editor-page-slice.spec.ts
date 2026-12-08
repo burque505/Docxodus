@@ -191,19 +191,22 @@ test.describe('DocxEditor — page slice: a section that gains or loses pages re
     await expectSlicedLikeWhole(page);
     const grown = await pageCount(page);
     expect(grown).toBeGreaterThan(before);
-    await page.evaluate(() => {
-      const e = (window as any).__editor;
-      e.lastPageSliceSkip = null;
-      e.lastPageSliceVerify = null;
-      e.lastReconcileFallback = 'not yet';
-      e.exec('undo');
-    });
-    const { fallback, skip, verify } = await page.evaluate(() => {
-      const e = (window as any).__editor;
-      return { fallback: e.lastReconcileFallback, skip: e.lastPageSliceSkip, verify: e.lastPageSliceVerify };
-    });
-    expect(fallback, `undo: whole document (slice: ${skip})`).toBeNull();
-    expect(verify).toEqual([]);
+    // (the 40 lines may come back as more than one Undo step: until the pages are as they were)
+    for (let i = 0; i < 45 && await pageCount(page) !== before; i++) {
+      await page.evaluate(() => {
+        const e = (window as any).__editor;
+        e.lastPageSliceSkip = null;
+        e.lastPageSliceVerify = null;
+        e.lastReconcileFallback = 'not yet';
+        e.exec('undo');
+      });
+      const { fallback, skip, verify } = await page.evaluate(() => {
+        const e = (window as any).__editor;
+        return { fallback: e.lastReconcileFallback, skip: e.lastPageSliceSkip, verify: e.lastPageSliceVerify };
+      });
+      expect(fallback, `undo ${i + 1}: whole document (slice: ${skip})`).toBeNull();
+      expect(verify ?? []).toEqual([]);
+    }
     expect(await pageCount(page)).toBe(before);
   }
 
