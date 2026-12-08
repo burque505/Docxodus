@@ -125,4 +125,16 @@ test.describe('DocxEditor — page view rebuilds render only what changed (unit 
     }`);
     expectSameAsWhole(outcome);
   });
+
+  test('list numbers after Restart numbering: the list items render again with the right numbers', async ({ page }) => {
+    const outcome = await rebuild(page, `(editor, blocks) => {
+      const at = Math.floor(blocks().length / 2);
+      for (let i = at; i < at + 4; i++) { blocks()[i].focus(); editor.exec('listFormat', { format: 'decimal' }); }
+      blocks()[at + 2].focus();
+      editor.exec('restartNumbering');
+      const numbers = blocks().slice(at, at + 4).map((b) => b.querySelector('[data-list-marker]')?.textContent ?? '');
+      if (JSON.stringify(numbers) !== JSON.stringify(['1.', '2.', '1.', '2.'])) throw new Error('numbers ' + JSON.stringify(numbers));
+    }`);
+    expectSameAsWhole(outcome);
+  });
 });
