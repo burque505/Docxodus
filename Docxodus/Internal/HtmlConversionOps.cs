@@ -1287,6 +1287,49 @@ internal static class HtmlConversionOps
     }
 
     /// <summary>
+    /// A key for everything a body unit's editor render reads besides the unit's own XML: the
+    /// formatting parts (styles, numbering, settings, theme, fonts), the comments family, and the
+    /// main part's pictures (their bytes can change while the XML that shows them does not). Two
+    /// equal keys mean a unit whose XML and neighbours are unchanged renders the same, so a client
+    /// may keep the HTML it rendered for it before (the editor's page view, rebuilding its pages
+    /// after an edit, renders only what changed). Unlike <see cref="ComputeFormattingSignature"/>
+    /// it hashes the parts' content, so a style changed in place changes it too. Not a security
+    /// hash: FNV-1a over the parts' XML text, about a millisecond for typical formatting parts.
+    /// </summary>
+    internal static string RenderContextKey(DocxSession session)
+    {
+        var main = session.LiveDocument.MainDocumentPart;
+        if (main is null) return "0";
+        ulong hash = 14695981039346656037UL;
+        void Mix(string? text)
+        {
+            foreach (var c in text ?? "\u0001") { hash ^= c; hash = unchecked(hash * 1099511628211UL); }
+            hash ^= 0xff; hash = unchecked(hash * 1099511628211UL);
+        }
+        void MixPart(OpenXmlPart? part) => Mix(part?.GetXDocument().Root?.ToXmlString(SaveOptions.DisableFormatting));
+        MixPart(main.StyleDefinitionsPart);
+        MixPart(main.StylesWithEffectsPart);
+        MixPart(main.NumberingDefinitionsPart);
+        MixPart(main.DocumentSettingsPart);
+        MixPart(main.ThemePart);
+        MixPart(main.FontTablePart);
+        MixPart(main.WordprocessingCommentsPart);
+        MixPart(main.WordprocessingCommentsExPart);
+        MixPart(main.WordprocessingCommentsIdsPart);
+        MixPart(main.WordCommentsExtensiblePart);
+        MixPart(main.WordprocessingPeoplePart);
+        foreach (var pair in main.Parts.Where(p => p.OpenXmlPart is ImagePart).OrderBy(p => p.RelationshipId, StringComparer.Ordinal))
+        {
+            Mix(pair.RelationshipId);
+            Mix(pair.OpenXmlPart.Uri.ToString());
+            using var stream = pair.OpenXmlPart.GetStream(FileMode.Open, FileAccess.Read);
+            Mix(stream.Length.ToString(CultureInfo.InvariantCulture));
+        }
+        Mix(session.CommentsVersion.ToString(CultureInfo.InvariantCulture));
+        return hash.ToString("x16", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
     /// Cheap content signature of the formatting parts that affect a block render. It changes when a
     /// format op adds a style / numbering / level (the only mid-session formatting-part mutations —
     /// see DocxSession's StyleFactory / NumberingFactory call sites); text edits never touch these

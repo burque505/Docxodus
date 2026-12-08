@@ -458,6 +458,12 @@ internal static class DocxSessionOps
     public static string ListBlocks(int handle) =>
         DocxSessionJson.SerializeRenderPlan(SessionRegistry.Get(handle).ListBlocks());
 
+    /// <summary>The key for what a body unit's editor render reads besides its own XML: equal keys
+    /// mean an unchanged unit with unchanged neighbours renders the same. See
+    /// <see cref="HtmlConversionOps.RenderContextKey"/>.</summary>
+    public static string GetRenderContextKey(int handle) =>
+        HtmlConversionOps.RenderContextKey(SessionRegistry.Get(handle));
+
     public static string ListRenderedBlocks(int handle, bool renderTrackedChanges) =>
         DocxSessionJson.SerializeRenderPlan(
             SessionRegistry.Get(handle).ListBlocks(renderTrackedChanges));

@@ -106,6 +106,7 @@ import { FORMAT_PAINTER_CSS, pickRunFormat, runOpFromDirect, wordSpanAt } from "
 import { compileFind, expandReplacement, type FindOptions } from "./find-query.js";
 import { changeCase, DEFAULT_HEADLINE_CASE_LISTS, nextCycleCase, type CaseMode, type HeadlineCaseLists } from "./change-case.js";
 import type { RenderPlan, RenderUnit, UnitDiff } from "./editor-reconcile.js";
+import { type CachedUnitNode, UnitHtmlCache } from "./editor-unit-cache.js";
 import { OutlineLayer, isOutlineHidden, type OutlineBlock } from "./editor-outline.js";
 import {
   CELL_SELECTED_CLASS, CELL_SELECTING_ATTR, TableGrid, TableHandle, commonTableCells, ensureCellSelectionStyles, ownCell,
@@ -259,6 +260,9 @@ export interface DocxEditorExports {
      *  RenderEditorRangeHtml call will pass, in order) ahead of those calls, e.g. on another
      *  thread while the page places the windows before. The calls still answer as without it. */
     PrefetchEditorRanges?: (handle: number, windowsJson: string, optionsJson: string) => void;
+    /** Optional: a key for what a body unit's render reads besides its own XML. With it, page
+     *  view's rebuild after an edit renders only the units that changed (see UnitHtmlCache). */
+    GetRenderContextKey?: (handle: number) => string;
     /** Review-mode controls (optional). */
     SetTrackedChanges?: (handle: number, mode: number) => void;
     SetRevisionAuthor?: (handle: number, author: string) => void;
@@ -3333,6 +3337,168 @@ export class DocxEditor {
    * The windowed mount behind {@link openAsync}: chrome first, then body units in plan order,
    * a group-aligned window per task. See {@link openAsync} for the contract.
    */
+  /** The chrome render (`RenderEditorChromeHtml`) parsed, its section wrappers moved into a fresh
+   *  flow `div` (`hosts`, by section index) for the units to land in. */
+  private static parseChrome(chrome: string): { parsed: Document; flow: HTMLElement; hosts: Map<number, HTMLElement> } {
+    const parsed = new DOMParser().parseFromString(chrome, "text/html");
+    // The chrome renders an empty carrier paragraph where each section break and note reference
+    // was; those are not units and go before anything lands. Everything else inside a section
+    // wrapper is chrome that stays — page view puts the endnotes section in the last one.
+    parsed.body.querySelectorAll<HTMLElement>(`[data-section-index] > [data-anchor="${CHROME_CARRIER_ANCHOR}"]`)
+      .forEach((el) => el.remove());
+    const flow = document.createElement("div");
+    flow.className = "docx-body-flow";
+    flow.innerHTML = parsed.body.innerHTML;
+    const hosts = new Map<number, HTMLElement>();
+    flow.querySelectorAll<HTMLElement>("[data-section-index]").forEach((el) =>
+      hosts.set(Number(el.getAttribute("data-section-index")), el));
+    return { parsed, flow, hosts };
+  }
+
+  /**
+   * Puts a rendered unit's element into its section's wrapper (the one `sameHostAs` names, else
+   * its unit's section by the plan), before the chrome the wrapper already holds; returns the
+   * wrapper. `placed` sees each element and the unit it holds ("" when none).
+   */
+  private static unitPlacer(
+    flow: HTMLElement, hosts: Map<number, HTMLElement>, units: readonly RenderUnit[],
+    placed?: (el: HTMLElement, unit: string) => void,
+  ): (el: HTMLElement, sameHostAs?: HTMLElement) => HTMLElement {
+    const sectionOf = new Map(units.map((u) => [unidOf(u.id), u.section ?? 0]));
+    // Each host's endnotes section, looked up once: it is chrome, fixed for the whole mount, and a
+    // lookup per placed unit would scan everything already placed under the host (quadratic).
+    const endnotesOf = new Map<HTMLElement, Element | null>();
+    return (el, sameHostAs) => {
+      // Per-block converter output carries the XHTML xmlns; a full render only has it on the
+      // document root, and open()'s DOM is the contract.
+      el.removeAttribute("xmlns");
+      const unit = el.hasAttribute("data-anchor") ? el : el.querySelector<HTMLElement>("[data-anchor]");
+      const unid = unit?.getAttribute("data-anchor") ?? "";
+      const host = sameHostAs ?? hosts.get(sectionOf.get(unid) ?? 0) ?? hosts.values().next().value ?? flow;
+      let endnotes = endnotesOf.get(host);
+      if (endnotes === undefined) {
+        endnotes = Array.from(host.children).find((c) => c.matches("section.endnotes")) ?? null;
+        endnotesOf.set(host, endnotes);
+      }
+      // Units precede the chrome a section wrapper already holds (page view's endnotes section).
+      host.insertBefore(el, endnotes);
+      placed?.(el, unit ? unid : "");
+      return host;
+    };
+  }
+
+  /**
+   * Places rendered nodes (range-render strings) in order, in one parse with a marker comment
+   * after each node. One rendered node can parse into several elements: the HTML parser closes a
+   * paragraph at a block-level child (page view's page-break marker div), exactly as it does for
+   * the full render's string, so every element it produced lands in order in the unit's section.
+   * Each node is a complete element, so the marker always lands at body level, between nodes.
+   */
+  private static placeRendered(
+    rendered: readonly string[], place: (el: HTMLElement, sameHostAs?: HTMLElement) => HTMLElement,
+  ): void {
+    const body = new DOMParser().parseFromString(rendered.map((h) => h + WINDOW_NODE_MARK).join(""), "text/html").body;
+    let host: HTMLElement | undefined;
+    for (const node of Array.from(body.childNodes)) {
+      if (node.nodeType === Node.COMMENT_NODE && (node as Comment).data === WINDOW_NODE_MARK_DATA) host = undefined;
+      else if (node.nodeType === Node.ELEMENT_NODE) host = place(node as HTMLElement, host);
+    }
+  }
+
+  /** The units' rendered HTML from the open and the last rebuild (see editor-unit-cache.ts). */
+  private readonly unitCache = new UnitHtmlCache();
+
+  /** What page view's last rebuild after an edit rendered (null before the first): how many body
+   *  units the document has, how many were rendered again (the rest kept the HTML rendered for
+   *  them before), and whether the whole document was rendered instead (`whole`: no unit cache on
+   *  this engine, or it failed). With `globalThis.docxodusVerifyUnitCache === true` the rebuild
+   *  also renders every unit afresh and lists the units whose kept HTML differs (`mismatched`). */
+  lastPageRebuild: { units: number; rendered: number; whole: boolean; mismatched?: string[] } | null = null;
+
+  /** The unit cache's render context for `profile` and the plan's notes, or null when the engine
+   *  cannot give its render context key (then nothing is kept). */
+  private unitCacheKey(profile: string, plan: RenderPlan): string | null {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.GetRenderContextKey !== "function") return null;
+    let context: string;
+    try { context = bridge.GetRenderContextKey(this.handle); } catch { return null; }
+    if (!context || context.charCodeAt(0) === 0x7b /* error object */) return null;
+    return `${profile}\n${context}\n${DocxEditor.notesKeyOf(plan)}`;
+  }
+
+  /** The editor profile with source anchors stamped on every unit, as the windowed mount renders. */
+  private unitRenderProfile(): string {
+    return JSON.stringify({ ...JSON.parse(this.editorRenderProfile()), stampAnchors: true });
+  }
+
+  /**
+   * Page view's rebuild after an edit, rendered from the unit cache: the chrome again, and only the
+   * units whose kept HTML may no longer hold (see editor-unit-cache.ts), assembled as the windowed
+   * mount assembles the windows. `planJson` is the plan just read. Null when the engine cannot
+   * (no chrome, range render or context key): the caller renders the whole document.
+   */
+  private renderPagedHtmlFromCache(planJson: string): string | null {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.RenderEditorChromeHtml !== "function" || typeof bridge.RenderEditorRangeHtml !== "function") return null;
+    const plan = JSON.parse(planJson) as RenderPlan & { error?: string };
+    if (plan.error) return null;
+    const profile = this.unitRenderProfile();
+    const key = this.unitCacheKey(profile, plan);
+    if (key === null) return null;
+    this.unitCache.useContext(key);
+    const chrome = timed("remount:chrome", () => bridge.RenderEditorChromeHtml!(this.handle, profile));
+    if (chrome.trimStart().startsWith("{")) return null;
+    const units = plan.body;
+    // Renders units[start, end) as one range; the units it cannot hold, each on its own (as the
+    // windowed mount does: they land after the range's nodes).
+    const renderRun = (start: number, end: number): CachedUnitNode[] | null => {
+      const ids = JSON.stringify(units.slice(start, end).map((u) => u.id));
+      const rendered = JSON.parse(bridge.RenderEditorRangeHtml!(this.handle, ids, profile)) as string[] | { error?: string };
+      if (!Array.isArray(rendered)) return null;
+      const nodes = UnitHtmlCache.nodesOfRun(units, start, end, rendered);
+      const held = new Set(nodes.flatMap((n) => n.tokens));
+      for (let i = start; i < end; i++) {
+        if (held.has(tokenOf(units[i]!))) continue;
+        const el = this.renderInto(units[i]!.id);
+        if (el) nodes.push(UnitHtmlCache.nodeOfUnit(units, i, el.outerHTML));
+      }
+      return nodes;
+    };
+    const nodes: CachedUnitNode[] = [];
+    let rendered = 0;
+    const ok = timed("remount:units", () => {
+      for (const item of this.unitCache.plan(units)) {
+        if (item.kind === "cached") { nodes.push(item.node); continue; }
+        const run = renderRun(item.start, item.end);
+        if (!run) return false;
+        nodes.push(...run);
+        rendered += item.end - item.start;
+      }
+      return true;
+    });
+    if (!ok) return null;
+    const rebuild: NonNullable<DocxEditor["lastPageRebuild"]> = { units: units.length, rendered, whole: false };
+    if ((globalThis as { docxodusVerifyUnitCache?: boolean }).docxodusVerifyUnitCache === true) {
+      // Every unit afresh, in windows as the open renders them: the kept nodes must match.
+      const fresh = new Map<string, string>();
+      for (let start = 0; start < units.length;) {
+        let end = Math.min(start + 400, units.length);
+        while (end < units.length && units[end]!.group !== undefined && units[end]!.group === units[end - 1]!.group) end++;
+        for (const node of renderRun(start, end) ?? []) fresh.set(node.tokens.join(" "), node.html.join(""));
+        start = end;
+      }
+      rebuild.mismatched = nodes.filter((n) => fresh.get(n.tokens.join(" ")) !== n.html.join(""))
+        .map((n) => n.tokens.join(" "));
+      if (rebuild.mismatched.length > 0) console.warn("docxodus: unit cache kept HTML that differs from a fresh render", rebuild.mismatched);
+    }
+    this.lastPageRebuild = rebuild;
+    this.unitCache.replaceAll(nodes);
+    const { parsed, flow, hosts } = DocxEditor.parseChrome(chrome);
+    timed("remount:place", () => DocxEditor.placeRendered(nodes.flatMap((n) => n.html), DocxEditor.unitPlacer(flow, hosts, units)));
+    // As the windowed mount hands pagination the assembled document: head content, then the body.
+    return parsed.head.innerHTML + flow.innerHTML;
+  }
+
   private async mountWindowed(
     windowSize: number,
     onProgress?: (mounted: number, total: number) => void,
@@ -3342,25 +3508,14 @@ export class DocxEditor {
     const bridge = this.exports.DocxSessionBridge;
     // The full render stamps source anchor ids on every unit; the windows must too, or the DOM
     // would differ from open()'s by exactly that attribute.
-    const profile = JSON.stringify({ ...JSON.parse(this.editorRenderProfile()), stampAnchors: true });
+    const profile = this.unitRenderProfile();
     const chrome = timed("open:chrome-render", () => bridge.RenderEditorChromeHtml!(this.handle, profile));
     if (chrome.trimStart().startsWith("{")) {
       throw new Error((JSON.parse(chrome) as { error?: string }).error ?? "chrome render failed");
     }
     let endSpan = startSpan("open:chrome-mount");
-    const parsed = new DOMParser().parseFromString(chrome, "text/html");
-    // The chrome renders an empty carrier paragraph where each section break and note reference
-    // was; those are not units and go before anything lands. Everything else inside a section
-    // wrapper is chrome that stays — page view puts the endnotes section in the last one.
-    parsed.body.querySelectorAll<HTMLElement>(`[data-section-index] > [data-anchor="${CHROME_CARRIER_ANCHOR}"]`)
-      .forEach((el) => el.remove());
+    const { parsed, flow, hosts } = DocxEditor.parseChrome(chrome);
     const styles = Array.from(parsed.querySelectorAll("style")).map((s) => s.outerHTML).join("");
-    const flow = document.createElement("div");
-    flow.className = "docx-body-flow";
-    flow.innerHTML = parsed.body.innerHTML;
-    const hosts = new Map<number, HTMLElement>();
-    flow.querySelectorAll<HTMLElement>("[data-section-index]").forEach((el) =>
-      hosts.set(Number(el.getAttribute("data-section-index")), el));
     const attachNow = !this.options.paginated;
     // A flow mount wires blocks as they land — the chrome's own (footnote and endnote
     // paragraphs) now, each window's as it arrives — the way open() wires everything under
@@ -3388,35 +3543,21 @@ export class DocxEditor {
     const plan = JSON.parse(planJson) as RenderPlan & { error?: string };
     if (plan.error) throw new Error(plan.error);
     const units = plan.body;
-    const sectionOf = new Map(units.map((u) => [unidOf(u.id), u.section ?? 0]));
     const mounted = new Set<string>();
     let previewShown = false;
-    // Each host's endnotes section, looked up once: it is chrome, fixed for the whole mount, and a
-    // lookup per placed unit would scan everything already placed under the host (quadratic).
-    const endnotesOf = new Map<HTMLElement, Element | null>();
-    const place = (el: HTMLElement, sameHostAs?: HTMLElement): HTMLElement => {
-      // Per-block converter output carries the XHTML xmlns; a full render only has it on the
-      // document root, and open()'s DOM is the contract.
-      el.removeAttribute("xmlns");
-      const unit = el.hasAttribute("data-anchor") ? el : el.querySelector<HTMLElement>("[data-anchor]");
-      const unid = unit?.getAttribute("data-anchor") ?? "";
-      const host = sameHostAs ?? hosts.get(sectionOf.get(unid) ?? 0) ?? hosts.values().next().value ?? flow;
-      let endnotes = endnotesOf.get(host);
-      if (endnotes === undefined) {
-        endnotes = Array.from(host.children).find((c) => c.matches("section.endnotes")) ?? null;
-        endnotesOf.set(host, endnotes);
-      }
-      // Units precede the chrome a section wrapper already holds (page view's endnotes section).
-      host.insertBefore(el, endnotes);
+    const place = DocxEditor.unitPlacer(flow, hosts, units, (el, unit) => {
       if (wireNow) {
         // wireBlocks wires a root's descendants; the node itself may be the unit.
         if (el.hasAttribute("data-anchor")) this.wireBlock(el);
         this.wireBlocks(el);
       }
-      unit && mounted.add(unid);
+      unit && mounted.add(unit);
       el.querySelectorAll("[data-anchor]").forEach((n) => mounted.add(n.getAttribute("data-anchor")!));
-      return host;
-    };
+    });
+    // The nodes as rendered, kept so page view's rebuild after an edit renders only what changed
+    // (none when the engine cannot say whether a node still holds: GetRenderContextKey).
+    const cacheKey = this.unitCacheKey(profile, plan);
+    const cached: CachedUnitNode[] = [];
     // The windows, cut up front so a host can render the later ones ahead (PrefetchEditorRanges).
     const windows: { start: number; end: number; idsJson: string }[] = [];
     for (let start = 0; start < units.length;) {
@@ -3436,23 +3577,16 @@ export class DocxEditor {
       }
       if (!Array.isArray(rendered)) throw new Error(rendered.error ?? "window render failed");
       endSpan = startSpan("open:window-place");
-      // The whole window in one parse, a marker comment after each rendered node. One rendered
-      // node can parse into several elements: the HTML parser closes a paragraph at a block-level
-      // child (page view's page-break marker div), exactly as it does for the full render's
-      // string, so every element it produced lands in order in the unit's section. Each node is
-      // a complete element, so the marker always lands at body level, between nodes.
-      const body = new DOMParser().parseFromString(rendered.map((h) => h + WINDOW_NODE_MARK).join(""), "text/html").body;
-      let host: HTMLElement | undefined;
-      for (const node of Array.from(body.childNodes)) {
-        if (node.nodeType === Node.COMMENT_NODE && (node as Comment).data === WINDOW_NODE_MARK_DATA) host = undefined;
-        else if (node.nodeType === Node.ELEMENT_NODE) host = place(node as HTMLElement, host);
-      }
+      DocxEditor.placeRendered(rendered, place);
+      if (cacheKey !== null) cached.push(...UnitHtmlCache.nodesOfRun(units, start, end, rendered));
       // A unit the range render could not place (a box that would have straddled the window)
       // still lands, on its own, through the per-block renderer.
-      for (const unit of window) {
+      for (const [i, unit] of window.entries()) {
         if (mounted.has(unidOf(unit.id))) continue;
         const el = this.renderInto(unit.id);
-        if (el) place(el);
+        if (!el) continue;
+        if (cacheKey !== null) cached.push(UnitHtmlCache.nodeOfUnit(units, start + i, el.outerHTML));
+        place(el);
       }
       endSpan();
       start = end;
@@ -3470,6 +3604,11 @@ export class DocxEditor {
       }
       if (start < units.length) await yieldToEventLoop();
     }
+
+    if (cacheKey !== null) {
+      this.unitCache.useContext(cacheKey);
+      this.unitCache.replaceAll(cached);
+    } else this.unitCache.clear();
 
     if (attachNow) {
       const unchanged = planVersion !== null && bridge.GetVersion?.(this.handle) === planVersion;
@@ -13829,9 +13968,24 @@ export class DocxEditor {
     this.container.classList.toggle("docx-paginated", !!this.options.paginated);
     this.teardownBlockDrag();
     this.refreshAnchorMap();
-    const fullHtml = timed("remount:render", () => this.renderFullHtml());
+    // Page view renders only the units that changed since the open or the last rebuild (the unit
+    // cache); the whole document when the engine cannot, or the cache fails.
+    let planJson: string | undefined;
+    let fullHtml: string | null = null;
+    if (this.options.paginated) {
+      planJson = this.renderPlanJson();
+      try {
+        fullHtml = timed("remount:from-cache", () => this.renderPagedHtmlFromCache(planJson!));
+      } catch (err) {
+        this.unitCache.clear();
+        this.lastReconcileFallback = `unit cache threw: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (fullHtml === null) this.lastPageRebuild = { units: 0, rendered: 0, whole: true };
+    }
+    fullHtml ??= timed("remount:render", () => this.renderFullHtml());
     this.activeBlock = null;
-    if (this.options.paginated) this.mountPaginated(fullHtml);
+    // (the plan read for the rebuild is the document's: nothing commits in between)
+    if (this.options.paginated) this.mountPaginated(fullHtml, planJson);
     else this.mountHtml(fullHtml);
     if (focusIndex >= 0) {
       const blocks = this.editableList();

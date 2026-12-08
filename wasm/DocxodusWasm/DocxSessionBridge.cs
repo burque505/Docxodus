@@ -145,6 +145,16 @@ public static partial class DocxSessionBridge
     [JSExport]
     public static string ListBlocks(int handle) => DocxSessionOps.ListBlocks(handle);
 
+    /// <summary>The key for what a body unit's editor render reads besides its own XML (the
+    /// formatting parts, the comments, the pictures): while it and a unit's neighbours stay the
+    /// same, the HTML a client rendered for the unit before is still right.</summary>
+    [JSExport]
+    public static string GetRenderContextKey(int handle)
+    {
+        try { return DocxSessionOps.GetRenderContextKey(handle); }
+        catch (Exception ex) { return DocumentConverter.SerializeError(ex.Message, ex.GetType().Name); }
+    }
+
     /// <summary>Render-plan variant whose units match the requested revision view.</summary>
     [JSExport]
     public static string ListRenderedBlocks(int handle, bool renderTrackedChanges) =>

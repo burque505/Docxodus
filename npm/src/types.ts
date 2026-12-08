@@ -1891,6 +1891,11 @@ export interface DocxodusWasmExports {
     /** Optional, a host's: render these windows ahead of the RenderEditorRangeHtml calls that ask
      *  for them (see the editor's DocxEditorExports). */
     PrefetchEditorRanges?: (handle: number, windowsJson: string, optionsJson: string) => void;
+    /** A key for what a body unit's editor render reads besides its own XML (formatting parts,
+     *  comments, pictures): while it, the render profile and a unit's neighbours stay the same,
+     *  HTML rendered for the unit before is still right (page view's rebuild renders only what
+     *  changed). An error object (starting with '{') on failure. Optional: absent on older bundles. */
+    GetRenderContextKey?: (handle: number) => string;
     /** Single-block render with the editor profile — `RenderBlockHtml` plus comment markup. */
     RenderEditorBlockHtml?: (handle: number, anchorId: string, optionsJson: string) => string;
     ReplaceText: (handle: number, anchor: string, md: string) => string;
