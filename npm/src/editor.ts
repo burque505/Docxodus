@@ -5075,7 +5075,14 @@ export class DocxEditor {
       old.push(s);
     }
     if (old.length === 0) return this.noSlice("no pages");
-    const a = old[0]!.first;
+    // From the unit after the previous page's last: a unit an Undo brought back (or changed) at the
+    // top of page p is not on any page yet.
+    let a = 0;
+    for (let i = p - 1; i >= 0; i--) {
+      const s = span(boxes[i]!);
+      if (s) { a = s.last + 1; break; }
+    }
+    if (a > old[0]!.first) return this.noSlice("a block across two pages");    // (the previous page's last goes on here)
     const sameGroup = (i: number) => i > 0 && i < units.length && units[i]!.group !== undefined && units[i]!.group === units[i - 1]!.group;
     if (sameGroup(a)) return this.noSlice("starts inside a group");
     // The run's units from page p's first on: its own section's first, then only the run's sections,
