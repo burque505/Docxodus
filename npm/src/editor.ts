@@ -4987,15 +4987,15 @@ export class DocxEditor {
     const hadFocus = !!document.activeElement && this.container.contains(document.activeElement);
     // Only the pages from the overfilled one on, when it can (M13); else the whole document.
     let sliced = false;
-    try { sliced = timed("refit:slice", () => this.refitSlice(pageRoot, overflow)); }
-    catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
+    try {
+      const boxes = Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box"));
+      const contents = Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-box .page-content"));
+      const overfilled = overflow.split(" ").map((k) => boxes.indexOf(contents[parseInt(k, 10)]?.closest<HTMLElement>(".page-box") as HTMLElement));
+      sliced = overfilled.some((i) => i < 0) ? this.noSlice("overflow not on a page")
+        : timed("refit:slice", () => this.refitSlice(pageRoot, Math.min(...overfilled), Math.max(...overfilled)));
+    } catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
     if (!sliced) this.remount();
-    else if ((globalThis as { docxodusVerifyPageSlice?: boolean }).docxodusVerifyPageSlice === true) {
-      // The whole layout is the oracle: the pages the slice left must be the pages it makes.
-      const sliceMap = DocxEditor.pageMapOf(pageRoot);
-      this.remount();
-      this.lastPageSliceVerify = DocxEditor.comparePageMaps(sliceMap, DocxEditor.pageMapOf(this.editRoot));
-    }
+    else this.verifySlice(pageRoot);    // (the whole layout as the oracle, when asked)
     if (scroller) scroller.scrollTop = top;
     if (keep && hadFocus) {
       this.blockOfAnchor(keep.startAnchorId)?.focus({ preventScroll: true });
@@ -5016,20 +5016,16 @@ export class DocxEditor {
    * two pages, columns, the page count changed, running styles. The run of pages is a section's,
    * with the continuous sections after it that share its pages (pagination flows them as one).
    */
-  private refitSlice(pageRoot: HTMLElement, overflow: string): boolean {
+  private refitSlice(pageRoot: HTMLElement, p: number, lastOverfilled: number, knownPlan?: RenderPlan): boolean {
     this.lastPageSliceSkip = null;
     const bridge = this.exports.DocxSessionBridge;
     const flowHost = pageRoot.parentElement;
     if (!this.options.editable || this.options.fabricateClasses || !flowHost
       || typeof bridge.RenderEditorChromeHtml !== "function" || typeof bridge.RenderEditorRangeHtml !== "function") return this.noSlice("no unit render");
     const boxes = Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box"));
-    const contents = Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-box .page-content"));
-    const overfilled = overflow.split(" ").map((k) => boxes.indexOf(contents[parseInt(k, 10)]?.closest<HTMLElement>(".page-box") as HTMLElement));
-    if (overfilled.some((i) => i < 0)) return this.noSlice("overflow not on a page");
-    const p = Math.min(...overfilled), lastOverfilled = Math.max(...overfilled);
-    const planJson = this.renderPlanJson();
-    const plan = JSON.parse(planJson) as RenderPlan & { error?: string };
-    if (plan.error) return this.noSlice("no plan");
+    if (p < 0 || lastOverfilled < p || lastOverfilled >= boxes.length) return this.noSlice("pages out of range");
+    const plan = knownPlan ?? JSON.parse(this.renderPlanJson()) as RenderPlan & { error?: string };
+    if ((plan as { error?: string }).error) return this.noSlice("no plan");
     const units = plan.body;
     const profile = this.unitRenderProfile();
     const key = this.unitCacheKey(profile, plan);
@@ -13713,9 +13709,9 @@ export class DocxEditor {
     }
     const diff = diffUnits(oldNodes.map(DocxEditor.domTokenOf), plan.body);
     const n = diff.substituted.length;
-    if (diff.moved.length > 0 || diff.added.length !== n || diff.removed.length !== n) {
-      return this.bail(`page view: +${diff.added.length} -${diff.removed.length} ~${n} moved=${diff.moved.length}`);
-    }
+    const shape = `+${diff.added.length} -${diff.removed.length} ~${n} moved=${diff.moved.length}`;
+    if (diff.moved.length > 0) return this.bail(`page view: ${shape}`);
+    if (diff.added.length !== n || diff.removed.length !== n) return this.reconcileStructural(plan, oldNodes, count, diff, shape);
     if (n > 200) return this.bail(`page view: ${n} paragraphs changed`);
     const swaps: Array<{ old: HTMLElement; fresh: HTMLElement }> = [];
     for (const { oldIndex, newIndex } of diff.substituted) {
@@ -13737,6 +13733,95 @@ export class DocxEditor {
     if (this.activeBlock && !this.activeBlock.isConnected) this.activeBlock = null;
     this.lastReconcileFallback = null;
     return true;
+  }
+
+  /**
+   * Page view's reconcile when paragraphs were added or removed (an undone Enter or paste, a
+   * redone delete): the removed ones leave the pages, then the pages from the first one touched
+   * are laid out again from the session, as after an edit that overfills a page (refitSlice), so
+   * the pages fill up or spill over as Word's do. False (the whole document) when the slice
+   * cannot, when a list item came or went (its siblings' numbers move), when a unit's section
+   * changed (a section break), or for many changes.
+   */
+  private reconcileStructural(plan: RenderPlan, oldNodes: HTMLElement[], count: ReadonlyMap<string, number>,
+    diff: ReturnType<typeof diffUnits>, shape: string): boolean {
+    const pageRoot = this.editRoot;
+    if (diff.added.length + diff.removed.length > 400) return this.bail(`page view: ${shape}`);
+    const subOld = new Set(diff.substituted.map((s) => s.oldIndex));
+    const subNew = new Set(diff.substituted.map((s) => s.newIndex));
+    const pureAdded = diff.added.filter((j) => !subNew.has(j));
+    const pureRemoved = diff.removed.filter((i) => !subOld.has(i));
+    if (pureAdded.some((j) => plan.body[j]!.kind === "li") || pureRemoved.some((i) => DocxEditor.domKindOf(oldNodes[i]!) === "li")) {
+      return this.bail(`page view: a list item came or went (${shape})`);
+    }
+    for (const { oldIndex, newIndex } of diff.substituted) {
+      if (DocxEditor.domKindOf(oldNodes[oldIndex]!) === "li" || plan.body[newIndex]!.kind === "li") return this.bail(`page view: a list item changed (${shape})`);
+    }
+    // A kept unit in another section than it was: a section break came or went.
+    for (const [j, i] of diff.keep) {
+      const was = oldNodes[i]!.closest<HTMLElement>("[data-pagination-section]")?.dataset.paginationSection;
+      if (was !== undefined && Number(was) !== (plan.body[j]!.section ?? 0)) return this.bail(`page view: sections changed (${shape})`);
+    }
+    const boxes = Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box"));
+    const pageOf = (el: Element | null | undefined) => el ? boxes.indexOf(el.closest<HTMLElement>(".page-box") as HTMLElement) : -1;
+    // The DOM node shown for each plan index that keeps or swaps one.
+    const nodeOfNew = new Map<number, HTMLElement>();
+    for (const [j, i] of diff.keep) nodeOfNew.set(j, oldNodes[i]!);
+    for (const { oldIndex, newIndex } of diff.substituted) nodeOfNew.set(newIndex, oldNodes[oldIndex]!);
+    const touched: number[] = [];
+    const touch = (page: number) => { if (page >= 0) touched.push(page); };
+    // A new unit's page: where the unit before it (or after it) is shown.
+    for (const j of pureAdded) {
+      let k = j - 1;
+      while (k >= 0 && !nodeOfNew.has(k)) k--;
+      if (k >= 0) { touch(pageOf(nodeOfNew.get(k))); continue; }
+      k = j + 1;
+      while (k < plan.body.length && !nodeOfNew.has(k)) k++;
+      touch(pageOf(nodeOfNew.get(k)));
+    }
+    // A removed or changed unit leaves its page (both pieces of a table across two pages); the
+    // slice renders the changed ones afresh.
+    const removedEls: HTMLElement[] = [];
+    for (const i of diff.removed) {
+      const unid = oldNodes[i]!.getAttribute("data-anchor") ?? "";
+      const pieces = (count.get(unid) ?? 0) > 1
+        ? Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-content [data-anchor]"))
+          .filter((el) => el.getAttribute("data-anchor") === unid && !el.parentElement?.closest("[data-anchor]"))
+        : [oldNodes[i]!];
+      for (const el of pieces) { touch(pageOf(el)); removedEls.push(el); }
+    }
+    if (touched.length === 0) return this.bail(`page view: changes on no page (${shape})`);
+    const first = Math.min(...touched), last = Math.max(...touched);
+    const replacing = this.replacing;
+    this.replacing = true;    // (a focused block going away must not commit again)
+    try {
+      for (const el of removedEls) {
+        // (its generated wrapper too: a bordered paragraph's box, a table's alignment div)
+        let n: HTMLElement = el;
+        while (n.parentElement && n.parentElement.tagName === "DIV" && !n.parentElement.classList.contains("page-content")
+          && !n.parentElement.hasAttribute("data-anchor") && !n.parentElement.hasAttribute("data-section-index")
+          && n.parentElement.childElementCount === 1) n = n.parentElement;
+        n.remove();
+      }
+    } finally { this.replacing = replacing; }
+    if (this.activeBlock && !this.activeBlock.isConnected) this.activeBlock = null;
+    let sliced = false;
+    try { sliced = timed("reconcile:slice", () => this.refitSlice(pageRoot, first, last, plan)); }
+    catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
+    if (!sliced) return this.bail(`page view: ${shape}; slice: ${this.lastPageSliceSkip}`);
+    this.verifySlice(pageRoot);
+    this.pageFitLeft = DocxEditor.pageOverflow(this.editRoot);
+    this.lastReconcileFallback = null;
+    return true;
+  }
+
+  /** With `globalThis.docxodusVerifyPageSlice`, lay the whole document out after a slice and
+   *  list how its pages differ (`lastPageSliceVerify`). */
+  private verifySlice(pageRoot: HTMLElement): void {
+    if ((globalThis as { docxodusVerifyPageSlice?: boolean }).docxodusVerifyPageSlice !== true) return;
+    const sliceMap = DocxEditor.pageMapOf(pageRoot);
+    this.remount();
+    this.lastPageSliceVerify = DocxEditor.comparePageMaps(sliceMap, DocxEditor.pageMapOf(this.editRoot));
   }
 
   /** The patch itself. Returns false to request the remount fallback. */

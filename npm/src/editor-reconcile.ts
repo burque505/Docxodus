@@ -77,12 +77,23 @@ export function diffUnits(oldUnids: string[], newUnits: RenderUnit[]): UnitDiff 
   const m = newUnits.length;
   const newUnids = newUnits.map(tokenOf);
 
-  // lcs[i][j] = LCS length of oldUnids[i..] vs newUnids[j..]
-  const lcs: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
+  // The equal units at both ends keep their nodes; the LCS runs only over the middle (an edit
+  // touches a few units of thousands: the whole table was n·m cells, ~58 MB for 3,800 units).
+  // Matching equal ends first keeps the subsequence longest (it may pick another of equal length
+  // where equal tokens repeat, which is as correct: equal tokens are interchangeable).
+  let head = 0;
+  while (head < n && head < m && oldUnids[head] === newUnids[head]) head++;
+  let tail = 0;
+  while (tail < n - head && tail < m - head && oldUnids[n - 1 - tail] === newUnids[m - 1 - tail]) tail++;
+  const n2 = n - head - tail;
+  const m2 = m - head - tail;
+
+  // lcs[i][j] = LCS length of the middle's oldUnids[head+i..] vs newUnids[head+j..]
+  const lcs: Int32Array[] = Array.from({ length: n2 + 1 }, () => new Int32Array(m2 + 1));
+  for (let i = n2 - 1; i >= 0; i--) {
+    for (let j = m2 - 1; j >= 0; j--) {
       lcs[i][j] =
-        oldUnids[i] === newUnids[j]
+        oldUnids[head + i] === newUnids[head + j]
           ? lcs[i + 1][j + 1] + 1
           : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
     }
@@ -91,21 +102,23 @@ export function diffUnits(oldUnids: string[], newUnits: RenderUnit[]): UnitDiff 
   const keep = new Map<number, number>();
   const removed: number[] = [];
   const added: number[] = [];
+  for (let k = 0; k < head; k++) keep.set(k, k);
   let i = 0;
   let j = 0;
-  while (i < n && j < m) {
-    if (oldUnids[i] === newUnids[j]) {
-      keep.set(j, i);
+  while (i < n2 && j < m2) {
+    if (oldUnids[head + i] === newUnids[head + j]) {
+      keep.set(head + j, head + i);
       i++;
       j++;
     } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-      removed.push(i++);
+      removed.push(head + i++);
     } else {
-      added.push(j++);
+      added.push(head + j++);
     }
   }
-  while (i < n) removed.push(i++);
-  while (j < m) added.push(j++);
+  while (i < n2) removed.push(head + i++);
+  while (j < m2) added.push(head + j++);
+  for (let k = 0; k < tail; k++) keep.set(m - tail + k, n - tail + k);
 
   // Substitutions: an added index and a removed index that are an IN-PLACE change
   // of one unit. Paired by UNID first — a block whose content changed keeps its

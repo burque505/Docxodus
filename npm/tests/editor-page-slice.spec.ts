@@ -109,6 +109,33 @@ test.describe('DocxEditor — page view lays out only the pages from an overfill
     await expectSlicedLikeWhole(page);
   });
 
+  test('Undo of the Enters takes the paragraphs off the pages and lays out only pages from there; Redo puts them back', async ({ page }) => {
+    const count = () => page.evaluate(() => document.querySelectorAll('#ps-host .page-box .page-content [data-anchor][contenteditable="true"]').length);
+    const before = await count();
+    await enterAtFootOf(page, 0);
+    await expectSlicedLikeWhole(page);
+    expect(await count()).toBe(before + 4);
+    for (const [key, expected] of [['Control+z', before], ['Control+y', before + 4]] as const) {
+      await page.evaluate(() => {
+        const e = (window as any).__editor;
+        e.lastPageSliceSkip = null;
+        e.lastPageSliceVerify = null;
+        e.lastReconcileFallback = 'not yet';
+      });
+      // (Undo may take back the four Enters as one step or one at a time: until they are all back)
+      for (let i = 0; i < 4 && await count() !== expected; i++) {
+        await page.keyboard.press(key);
+        const { fallback, skip, verify } = await page.evaluate(() => {
+          const e = (window as any).__editor;
+          return { fallback: e.lastReconcileFallback, skip: e.lastPageSliceSkip, verify: e.lastPageSliceVerify };
+        });
+        expect(fallback, `${key}: whole document (slice: ${skip})`).toBeNull();
+        expect(verify).toEqual([]);
+      }
+      expect(await count()).toBe(expected);
+    }
+  });
+
   test('the last section, a run of its own', async ({ page }) => {
     const sections = await pageSections(page);
     const index = sections.indexOf(2);
