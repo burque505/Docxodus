@@ -3443,9 +3443,14 @@ export class DocxEditor {
     const plan = JSON.parse(planJson) as RenderPlan & { error?: string };
     if (plan.error) return null;
     const profile = this.unitRenderProfile();
+    // (fabricated class names are made per render: kept units could name classes the new chrome's
+    // stylesheet does not have)
+    if (this.options.fabricateClasses) return null;
     const key = this.unitCacheKey(profile, plan);
     if (key === null) return null;
     this.unitCache.useContext(key);
+    // (nothing kept, e.g. the first rebuild in another view: the whole render costs the same)
+    if (this.unitCache.size === 0) return null;
     const chrome = timed("remount:chrome", () => bridge.RenderEditorChromeHtml!(this.handle, profile));
     if (chrome.trimStart().startsWith("{")) return null;
     const units = plan.body;
