@@ -446,7 +446,8 @@ export interface PaginationOptions {
   layoutToken?: { documentVersion: number; rendererFingerprint: string };
   /**
    * @internal The editor's re-layout of a run of pages (M13): the staging holds only the blocks of
-   * pages `startPage`… of a document already laid out, all of one section, and they are laid out as
+   * pages `startPage`… of a document already laid out, all of one page run (a section, and the
+   * continuous sections that share its pages; the first page belongs to the first), laid out as
    * those pages: physical numbers from `startPage`, the section's page count going on from
    * `pageInSection`, displayed numbers from the one before (`displayedBefore`), and NUMPAGES the
    * document's `totalPages`. A document with running styles (STYLEREF) throws: its pages read

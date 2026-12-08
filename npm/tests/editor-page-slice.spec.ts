@@ -1,0 +1,119 @@
+import { test, expect, type Page } from '@playwright/test';
+
+/**
+ * Page view's re-layout after an edit overfills a page lays out only the pages from that one on
+ * (M13 pageSlice), not the whole document. The pages it leaves must be the pages a whole layout
+ * makes: with `globalThis.docxodusVerifyPageSlice` the editor lays the whole document out right
+ * after each slice and lists the pages that differ (`lastPageSliceVerify`; per page its numbers,
+ * section, first and last block, header and footer text).
+ *
+ * The document: 200 lines; a continuous section starts at line 70 (it shares the page section 0
+ * ends on, so the two flow as one run of pages) and a next-page section at line 150.
+ */
+
+const BUILD = `
+  async () => {
+    const D = window.Docxodus;
+    const exports = D.getWasmExports ? D.getWasmExports() : D;
+    const scratch = document.createElement('div');
+    document.body.appendChild(scratch);
+    const draft = D.DocxEditor.openBlank(scratch, exports, {});
+    const lines = Array.from({ length: 200 }, (_, i) => 'Line ' + (i + 1) + ' of the document');
+    scratch.querySelector('[data-anchor][contenteditable="true"]').focus();
+    draft.exec('pasteText', { text: lines.join('\\n') });
+    const at = (text) => Array.from(scratch.querySelectorAll('[data-anchor][contenteditable="true"]'))
+      .find((b) => (b.textContent || '').trim() === text);
+    for (const [text, start] of [['Line 70 of the document', 'continuous'], ['Line 150 of the document', 'nextPage']]) {
+      const block = at(text);
+      block.focus();
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      range.collapse(false);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      draft.exec('sectionBreak', { start });
+    }
+    const bytes = draft.save();
+    draft.close();
+    scratch.remove();
+    const host = document.createElement('div');
+    host.id = 'ps-host';
+    host.style.height = '700px';
+    host.style.overflow = 'auto';
+    document.body.appendChild(host);
+    globalThis.docxodusVerifyPageSlice = true;
+    window.__editor = await D.DocxEditor.openAsync(host, bytes, exports, {
+      paginated: true, windowSize: 40, onPreview: () => {},
+    });
+  }`;
+
+async function open(page: Page) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(`(${BUILD})()`);
+  await expect(page.locator('#ps-host .page-box').nth(3)).toBeAttached();
+}
+
+/** The sections of the pages, in order. */
+const pageSections = (page: Page) => page.evaluate(() =>
+  Array.from(document.querySelectorAll<HTMLElement>('#ps-host .page-box')).map((b) => Number(b.dataset.sectionIndex)));
+
+/** Click at the start of the second-to-last block of page `index`, then Enter four times. */
+async function enterAtFootOf(page: Page, index: number) {
+  const p = await page.evaluate((i) => {
+    const box = document.querySelectorAll<HTMLElement>('#ps-host .page-box')[i]!;
+    const bl = box.querySelectorAll<HTMLElement>('.page-content [data-anchor][contenteditable="true"]');
+    const b = bl[bl.length - 2]!;
+    b.scrollIntoView({ block: 'center' });
+    const r = b.getBoundingClientRect();
+    const e = (window as any).__editor;
+    e.lastPageSliceSkip = null;
+    e.lastPageSliceVerify = null;
+    return { x: r.left + 4, y: r.top + r.height / 2 };
+  }, index);
+  await page.mouse.click(p.x, p.y);
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Enter');
+}
+
+/** Waits for the re-layout, then: no fallback to the whole document, and the same pages as one. */
+async function expectSlicedLikeWhole(page: Page) {
+  await expect.poll(() => page.evaluate(() => {
+    const e = (window as any).__editor;
+    return e.lastPageSliceVerify !== null || e.lastPageSliceSkip !== null;
+  }), { timeout: 10000 }).toBe(true);
+  const { skip, verify } = await page.evaluate(() => {
+    const e = (window as any).__editor;
+    return { skip: e.lastPageSliceSkip, verify: e.lastPageSliceVerify };
+  });
+  expect(skip, 'fell back to the whole document').toBeNull();
+  expect(verify).toEqual([]);
+}
+
+test.describe('DocxEditor — page view lays out only the pages from an overfilled one (page slice)', () => {
+  test.beforeEach(async ({ page }) => { await open(page); });
+
+  test('section 0, whose run goes on with the continuous section 1', async ({ page }) => {
+    const sections = await pageSections(page);
+    expect(sections).toContain(1);
+    expect(sections[0]).toBe(0);
+    await enterAtFootOf(page, 0);
+    await expectSlicedLikeWhole(page);
+  });
+
+  test('a page of the continuous section 1 (past the page it shares with section 0)', async ({ page }) => {
+    const sections = await pageSections(page);
+    const index = sections.indexOf(1);
+    expect(index).toBeGreaterThan(0);
+    await enterAtFootOf(page, index);
+    await expectSlicedLikeWhole(page);
+  });
+
+  test('the last section, a run of its own', async ({ page }) => {
+    const sections = await pageSections(page);
+    const index = sections.indexOf(2);
+    expect(index).toBeGreaterThan(0);
+    await enterAtFootOf(page, index);
+    await expectSlicedLikeWhole(page);
+  });
+});

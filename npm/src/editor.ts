@@ -4990,6 +4990,12 @@ export class DocxEditor {
     try { sliced = timed("refit:slice", () => this.refitSlice(pageRoot, overflow)); }
     catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
     if (!sliced) this.remount();
+    else if ((globalThis as { docxodusVerifyPageSlice?: boolean }).docxodusVerifyPageSlice === true) {
+      // The whole layout is the oracle: the pages the slice left must be the pages it makes.
+      const sliceMap = DocxEditor.pageMapOf(pageRoot);
+      this.remount();
+      this.lastPageSliceVerify = DocxEditor.comparePageMaps(sliceMap, DocxEditor.pageMapOf(this.editRoot));
+    }
     if (scroller) scroller.scrollTop = top;
     if (keep && hadFocus) {
       this.blockOfAnchor(keep.startAnchorId)?.focus({ preventScroll: true });
@@ -5007,7 +5013,8 @@ export class DocxEditor {
    * every later page is as it was, so only the pages before it are put in place of the old ones.
    * Without such a page the run doubles, up to the section's end. False when it cannot (the caller
    * lays the whole document out again): no unit cache, footnotes on these pages, a table across
-   * two pages, a section that shares a page, the page count changed, running styles.
+   * two pages, columns, the page count changed, running styles. The run of pages is a section's,
+   * with the continuous sections after it that share its pages (pagination flows them as one).
    */
   private refitSlice(pageRoot: HTMLElement, overflow: string): boolean {
     this.lastPageSliceSkip = null;
@@ -5044,11 +5051,27 @@ export class DocxEditor {
       }
       return last < 0 ? null : { first, last };
     };
-    const section = boxes[p]!.dataset.sectionIndex ?? "0";
-    const sectionIndex = Number(section);
-    // The pages of the section from p on, as they are now.
+    const sectionIndex = Number(boxes[p]!.dataset.sectionIndex ?? "0");
+    const chrome = bridge.RenderEditorChromeHtml(this.handle, profile);
+    if (chrome.trimStart().startsWith("{")) return this.noSlice("chrome render failed");
+    // The page run p is in: its section, and the continuous sections after it on the same paper
+    // (pagination flows them as one run; a page where one begins belongs to the section before).
+    const chromeHosts = DocxEditor.parseChrome(chrome).hosts;
+    const run = new Set([sectionIndex]);
+    const paper = (i: number) => {
+      const host = chromeHosts.get(i);
+      if (!host) return null;
+      const d = parseSectionDimensions(host);
+      return `${d.pageWidth}x${d.pageHeight}`;
+    };
+    for (let i = sectionIndex + 1; chromeHosts.get(i)?.dataset.sectionType === "continuous"; i++) {
+      if (paper(i) !== paper(sectionIndex)) return this.noSlice("continuous section on other paper");
+      run.add(i);
+    }
+    if ([...run].some((i) => parseInt(chromeHosts.get(i)?.dataset.cols || "1", 10) > 1)) return this.noSlice("columns");
+    // The pages of the run from p on, as they are now.
     const old: Array<{ first: number; last: number }> = [];
-    for (let i = p; i < boxes.length && boxes[i]!.dataset.sectionIndex === section; i++) {
+    for (let i = p; i < boxes.length && run.has(Number(boxes[i]!.dataset.sectionIndex ?? "0")); i++) {
       const box = boxes[i]!;
       if (box.dataset.sectionFiller === "true" || box.querySelector(".page-footnotes")) return this.noSlice("footnotes or a filler page");
       const s = span(box);
@@ -5059,14 +5082,15 @@ export class DocxEditor {
     const a = old[0]!.first;
     const sameGroup = (i: number) => i > 0 && i < units.length && units[i]!.group !== undefined && units[i]!.group === units[i - 1]!.group;
     if (sameGroup(a)) return this.noSlice("starts inside a group");
-    // (the section's units after its last page's: none, unless the plan and the pages disagree)
-    const sectionEnd = old[old.length - 1]!.last + 1;
-    const strange = units.slice(a, sectionEnd).findIndex((u) => (u.section ?? 0) !== sectionIndex);
-    if (strange >= 0) return this.noSlice(`sections disagree: page ${p + 1} of section ${sectionIndex} has unit ${a + strange} (${a}-${sectionEnd - 1}) of section ${units[a + strange]!.section ?? 0}`);
-    const chrome = bridge.RenderEditorChromeHtml(this.handle, profile);
-    if (chrome.trimStart().startsWith("{")) return this.noSlice("chrome render failed");
-    // The next section begins on a page of its own (a continuous one would share the last page).
-    if (DocxEditor.parseChrome(chrome).hosts.get(sectionIndex + 1)?.dataset.sectionType === "continuous") return this.noSlice("next section continuous");
+    // The run's units from page p's first on: its own section's first, then only the run's sections,
+    // in order (else the plan and the pages disagree).
+    const runEnd = old[old.length - 1]!.last + 1;
+    if ((units[a]!.section ?? 0) !== sectionIndex) return this.noSlice(`page ${p + 1} of section ${sectionIndex} begins with unit ${a} of section ${units[a]!.section ?? 0}`);
+    for (let i = a + 1; i < runEnd; i++) {
+      const s = units[i]!.section ?? 0;
+      if (!run.has(s) || s < (units[i - 1]!.section ?? 0)) return this.noSlice(`sections disagree: unit ${i} of section ${s} on the pages of sections ${[...run].join(",")}`);
+    }
+    // (the run's last page is its own: the section after it starts a new page)
     const totalPages = boxes.length;
     const before = p > 0 ? boxes[p - 1]! : null;
     const slice = {
@@ -5104,13 +5128,17 @@ export class DocxEditor {
         html.push(...nodes.flatMap((n) => n.html));
       }
       const { flow, hosts } = DocxEditor.parseChrome(chrome);
-      const host = hosts.get(sectionIndex);
-      if (!host) return this.noSlice("no section host");
-      for (const [i, other] of hosts) if (i !== sectionIndex) other.remove();
+      if (!hosts.get(sectionIndex)) return this.noSlice("no section host");
+      for (const [i, other] of hosts) if (!run.has(i)) other.remove();
       // (page view's endnotes follow the document's last unit)
-      if (b < units.length) host.querySelector(":scope > section.endnotes")?.remove();
+      if (b < units.length) flow.querySelectorAll(":scope section.endnotes").forEach((e) => e.remove());
       DocxEditor.placeRendered(html, DocxEditor.unitPlacer(flow, hosts, units));
-      if (host.querySelector("[data-footnote-id]")) return this.noSlice("footnotes");
+      // A later section of the run whose units lie past this window: not laid out at all.
+      for (const i of run) {
+        const host = hosts.get(i);
+        if (i !== sectionIndex && host && !host.querySelector("[data-anchor]")) host.remove();
+      }
+      if (flow.querySelector("[data-footnote-id]")) return this.noSlice("footnotes");
       // Laid out beside the pages, outside the viewport's zoom, hidden.
       const scratch = document.createElement("div");
       scratch.style.cssText = "position:absolute;left:-100000px;top:0;visibility:hidden;";
@@ -5160,6 +5188,34 @@ export class DocxEditor {
   /** Why the last re-layout after an overfilled page laid the whole document out again, not only
    *  the pages from it on (null when it did not). */
   lastPageSliceSkip: string | null = null;
+
+  /** With `globalThis.docxodusVerifyPageSlice === true`, how the last slice's pages differed from a
+   *  whole layout made right after it (empty: none; at most 20 lines). */
+  lastPageSliceVerify: string[] | null = null;
+
+  /** Per page: physical/displayed number, section, page in section, first and last body anchor,
+   *  header and footer text. */
+  private static pageMapOf(root: HTMLElement): string[] {
+    return Array.from(root.querySelectorAll<HTMLElement>(":scope > .page-box")).map((box) => {
+      const anchors = Array.from(box.querySelectorAll<HTMLElement>(".page-content [data-anchor]"))
+        .filter((el) => !el.closest("section.footnotes, section.endnotes")
+          && !(el.parentElement?.closest("[data-anchor]") && box.contains(el.parentElement.closest("[data-anchor]"))))
+        .map((el) => el.getAttribute("data-anchor") ?? "");
+      const text = (sel: string) => (box.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").trim();
+      const d = box.dataset;
+      return [d.pageNumber, d.displayedPageNumber, d.sectionIndex, d.pageInSection,
+        anchors[0] ?? "-", anchors[anchors.length - 1] ?? "-", text(".page-header"), text(".page-footer")].join(" | ");
+    });
+  }
+
+  private static comparePageMaps(slice: string[], whole: string[]): string[] {
+    const out: string[] = [];
+    if (slice.length !== whole.length) out.push(`pages: slice ${slice.length}, whole ${whole.length}`);
+    for (let i = 0; i < Math.max(slice.length, whole.length) && out.length < 20; i++) {
+      if (slice[i] !== whole[i]) out.push(`page ${i + 1}: slice [${slice[i] ?? "none"}] whole [${whole[i] ?? "none"}]`);
+    }
+    return out;
+  }
 
   private noSlice(reason: string): false {
     this.lastPageSliceSkip = reason;
