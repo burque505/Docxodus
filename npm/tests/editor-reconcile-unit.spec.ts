@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { diffUnits, needsRemount, tokenOf, unidOf } from "../src/editor-reconcile";
+import { diffUnits, lcsPairs, needsRemount, shortestEdit, tokenOf, unidOf } from "../src/editor-reconcile";
 import type { RenderUnit } from "../src/editor-reconcile";
 
 const U = (ids: string) => ids.split(" ").filter(Boolean);
@@ -132,6 +132,35 @@ test.describe("editor-reconcile unit diff", () => {
   test("unidOf", () => {
     expect(unidOf("p:body:abc123")).toBe("abc123");
     expect(unidOf("tbl:body:ff00")).toBe("ff00");
+  });
+
+  test("changes pages apart in a long body: only those units change", () => {
+    // (an Undo that touches three paragraphs far apart: the LCS once filled a table cell for every
+    // pair of units between them)
+    const old = Array.from({ length: 3806 }, (_, i) => `u${i}|s${i}`);
+    const next: RenderUnit[] = old.map((t, i) => ({ id: `p:body:u${i}`, kind: "p", sig: [40, 1800, 3700].includes(i) ? "changed" : t.split("|")[1] }));
+    const d = diffUnits(old, next);
+    expect(d.substituted).toEqual([{ oldIndex: 40, newIndex: 40 }, { oldIndex: 1800, newIndex: 1800 }, { oldIndex: 3700, newIndex: 3700 }]);
+    expect(d.keep.size).toBe(3803);
+    expect(d.moved).toEqual([]);
+  });
+
+  test("the band walk keeps the same pairs as the whole table; shortestEdit is the edit count", () => {
+    // Small alphabets, so tokens repeat and several longest subsequences tie: the band must pick
+    // the one the whole table's walk picks (maxEdits 0 = the whole table).
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const seq = (len: number, alpha: number) => Array.from({ length: len }, () => "t" + Math.floor(rnd() * alpha));
+    for (let r = 0; r < 3000; r++) {
+      const alpha = 1 + Math.floor(rnd() * 6);
+      const a = seq(Math.floor(rnd() * 30), alpha);
+      const b = rnd() < 0.5 ? seq(Math.floor(rnd() * 30), alpha) : a.map((t) => (rnd() < 0.15 ? "x" + r : t)).filter(() => rnd() > 0.1);
+      const whole = lcsPairs(a, b, 0, a.length, 0, b.length, 0);
+      expect(lcsPairs(a, b, 0, a.length, 0, b.length)).toEqual(whole);
+      const d = a.length + b.length - 2 * whole.olds.length;
+      expect(shortestEdit(a, b, 0, a.length, 0, b.length)).toBe(d);
+      expect(shortestEdit(a, b, 0, a.length, 0, b.length, 2)).toBe(d > 2 ? -1 : d);
+    }
   });
 
   test("container sig change diffs as substitution even with a stable unid", () => {

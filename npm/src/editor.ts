@@ -13903,7 +13903,7 @@ export class DocxEditor {
     if (diff.moved.length > 0) return this.bail(`page view: ${shape}`);
     if (diff.added.length !== n || diff.removed.length !== n) return this.reconcileStructural(plan, oldNodes, count, diff, shape);
     if (n > 200) return this.bail(`page view: ${n} paragraphs changed`);
-    const swaps: Array<{ old: HTMLElement; fresh: HTMLElement }> = [];
+    const swaps: Array<{ old: HTMLElement; fresh: HTMLElement; sig?: string }> = [];
     const endRender = startSpan("reconcile:render");
     try {
       for (const { oldIndex, newIndex } of diff.substituted) {
@@ -13913,14 +13913,18 @@ export class DocxEditor {
         const fresh = this.renderInto(plan.body[newIndex]!.id);
         if (!fresh || !fresh.hasAttribute("data-anchor")) return this.bail(`page view: unrenderable ${plan.body[newIndex]!.id}`);
         fresh.removeAttribute("xmlns");
-        swaps.push({ old, fresh });
+        swaps.push({ old, fresh, sig: plan.body[newIndex]!.sig });
       }
     } finally { endRender(); }
     const endSwap = startSpan("reconcile:swap");
     try {
-      for (const { old, fresh } of swaps) {
+      for (const { old, fresh, sig } of swaps) {
         const wasActive = this.activeBlock === old;
         if (!this.replaceNode(old, fresh)) return this.bail("page view: swap failed");
+        // The plan's signature, as a mount stamps it: without one the paragraph never matches
+        // the plan again and every later Undo or Redo renders it once more (and, pages apart
+        // from the one that changed, widens the diff).
+        if (sig) fresh.setAttribute("data-render-sig", sig);
         this.wireBlock(fresh);
         this.maybeRenumberNotes(fresh);
         if (wasActive) this.activeBlock = fresh;

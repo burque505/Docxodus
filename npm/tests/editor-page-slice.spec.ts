@@ -55,7 +55,12 @@ const BUILD = `
     host.style.overflow = 'auto';
     document.body.appendChild(host);
     globalThis.docxodusVerifyPageSlice = true;
-    window.__editor = await D.DocxEditor.openAsync(host, bytes, exports, {
+    // (the anchors each single-block render was for, in window.__renders)
+    const bridge = { ...exports.DocxSessionBridge };
+    const renderBlock = bridge.RenderEditorBlockHtml;
+    window.__renders = [];
+    bridge.RenderEditorBlockHtml = (...args) => { window.__renders.push(args[1]); return renderBlock(...args); };
+    window.__editor = await D.DocxEditor.openAsync(host, bytes, { ...exports, DocxSessionBridge: bridge }, {
       paginated: true, windowSize: 40, onPreview: () => {},
     });
   }`;
@@ -161,6 +166,59 @@ test.describe('DocxEditor — page view lays out only the pages from an overfill
     expect(index).toBeGreaterThan(0);
     await enterAtFootOf(page, index);
     await expectSlicedLikeWhole(page);
+  });
+});
+
+/**
+ * An Undo in page view swaps the paragraphs it changed where they are. A swapped paragraph carries
+ * the render plan's signature, as a mount leaves every paragraph: without it the next Undo saw it
+ * as changed again and rendered it once more (and every one after that), pages from the paragraph
+ * that did change.
+ */
+test.describe('DocxEditor — page view Undo renders only the paragraphs it changes', () => {
+  test('a paragraph one Undo put back is not rendered again by the next', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      (window as any).__line = (n: number) => Array.from(document.querySelectorAll<HTMLElement>('#ps-host .page-box [data-anchor][contenteditable="true"]'))
+        .find((b) => (b.textContent ?? '').trim().startsWith(`Line ${n} of the document`))!;
+    });
+    const typeAtEndOf = (line: number, text: string) => page.evaluate(([line, text]) => {
+      const block = (window as any).__line(line) as HTMLElement;
+      block.focus();
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      range.collapse(false);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      (window as any).__editor.exec('insertText', { text });
+    }, [line, text] as const);
+    // One Undo, and what it did: whether it fell back to the whole document, the anchors it
+    // rendered, and line 5's and line 190's text, anchor and signature after it.
+    const undo = () => page.evaluate(() => {
+      const w = window as any;
+      const e = w.__editor;
+      e.lastReconcileFallback = 'not yet';
+      w.__renders = [];
+      e.exec('undo');
+      const line = (n: number) => {
+        const b = w.__line(n) as HTMLElement;
+        return { text: (b.textContent ?? '').trim(), anchor: b.getAttribute('data-anchor')!, sig: b.getAttribute('data-render-sig') };
+      };
+      return { fallback: e.lastReconcileFallback as string | null, renders: (w.__renders as string[]).slice(), line5: line(5), line190: line(190) };
+    });
+
+    await typeAtEndOf(5, ' five');
+    await typeAtEndOf(190, ' one ninety');
+    const first = await undo();
+    expect(first.fallback, 'first Undo: whole document').toBeNull();
+    expect(first.line190.text).toBe('Line 190 of the document');
+    expect(first.line5.text).toBe('Line 5 of the document five');
+    expect(first.line190.sig, 'the paragraph the Undo put back has no signature').not.toBeNull();
+    const second = await undo();
+    expect(second.fallback, 'second Undo: whole document').toBeNull();
+    expect(second.line5.text).toBe('Line 5 of the document');
+    expect(second.renders.some((id) => id.endsWith(':' + second.line5.anchor)), `line 5 not rendered: ${second.renders}`).toBe(true);
+    expect(second.renders.filter((id) => id.endsWith(':' + second.line190.anchor)), 'line 190 rendered again').toEqual([]);
   });
 });
 
