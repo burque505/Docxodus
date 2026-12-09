@@ -686,6 +686,31 @@ public sealed partial class DocxSession : IDisposable
             // never through them.
             int section = 0;
             int group = 0;
+            // Only a w:pBdr makes a paragraph's border key non-empty, and a paragraph can have one
+            // only from its own w:pPr or from what its style chain and the document defaults give
+            // that style. Resolving the full cascade for every paragraph was most of this method's
+            // cost on a long document (most of the ~0.2 s an Undo spent here on a 3,800-paragraph
+            // novel), so a paragraph resolves it only when one of those layers has a w:pBdr; the
+            // answer per style is resolved once per call. Unbordered paragraphs keep the empty key
+            // they had: StartsBorderBox does not matter for them (an empty key starts a group).
+            var styleGivesBorder = new Dictionary<string, bool>(StringComparer.Ordinal);
+            bool MayHaveBorder(XElement p)
+            {
+                var own = p.Element(W.pPr);
+                if (own?.Element(W.pBdr) is not null) return true;
+                // Read as ParagraphStyleRollup reads it, so the same style is resolved.
+                var styleId = (string?)p.Elements(W.pPr).Elements(W.pStyle).Attributes(W.val).FirstOrDefault();
+                var key = styleId ?? "\0";
+                if (!styleGivesBorder.TryGetValue(key, out var gives))
+                {
+                    var probe = styleId is null
+                        ? new XElement(W.p)
+                        : new XElement(W.p, new XElement(W.pPr, new XElement(W.pStyle, new XAttribute(W.val, styleId))));
+                    gives = FormattingAssembler.ResolveEffectiveParagraphProperties(LiveDocument, probe).Element(W.pBdr) is not null;
+                    styleGivesBorder[key] = gives;
+                }
+                return gives;
+            }
             void AddUnits(XElement container)
             {
                 string? previousKey = null;
@@ -708,7 +733,8 @@ public sealed partial class DocxSession : IDisposable
                     }
                     // The renderer keys on assembled properties, so a border the style chain
                     // contributes must count here too.
-                    var pPr = el.Name == W.p ? FormattingAssembler.ResolveEffectiveParagraphProperties(LiveDocument, el) : null;
+                    var pPr = el.Name == W.p && MayHaveBorder(el)
+                        ? FormattingAssembler.ResolveEffectiveParagraphProperties(LiveDocument, el) : null;
                     var key = WmlToHtmlConverter.BorderGroupKey(el, pPr);
                     if (key.Length == 0 || key == "table" || !string.Equals(key, previousKey, StringComparison.Ordinal)
                         || WmlToHtmlConverter.StartsBorderBox(pPr))
