@@ -59,6 +59,15 @@ public class DocxSessionIncrementalIndexOracleTests
         foreach (var key in fresh.Keys)
             if (!maintained.TryGetValue(key, out var hit) || Describe(new(key, hit)) != Describe(new(key, fresh[key])))
                 return $"lookup of {key} disagrees";
+        if (maintained is IncrementalAnchorIndex incremental)
+        {
+            // A block render resolves an anchor within the block its entry came from; a walk of the
+            // whole part must find the same element.
+            var resolved = AnchorTarget.ResolveAll(session.LiveDocument, fresh.Values);
+            foreach (var (key, target) in fresh)
+                if (!ReferenceEquals(incremental.ResolveInBlock(key), resolved.GetValueOrDefault(target)))
+                    return $"{key} resolves to another element within its block than within its part";
+        }
         return null;
 
         static string Describe(KeyValuePair<string, AnchorTarget> pair) =>
@@ -108,10 +117,29 @@ public class DocxSessionIncrementalIndexOracleTests
         return result;
     }
 
+    /// <summary>The first top-level block, in any projected part, whose remembered field and comment
+    /// range markers or automatic spacing (<see cref="BlockFacts"/>) differ from its XML's, or null.</summary>
+    private static string? FactsMismatch(DocxSession session)
+    {
+        foreach (var (name, part) in WmlToMarkdownConverter.ProjectedScopes(session.LiveDocument.MainDocumentPart!, session.ProjectionSettings))
+        {
+            var root = part.GetXDocument().Root!;
+            foreach (var block in (root.Element(W.body) ?? root).Elements())
+            {
+                var markers = block.DescendantsAndSelf().Select(BlockFacts.MarkerOf).OfType<BlockFacts.Marker>().ToArray();
+                if (!BlockFacts.Markers(block).SequenceEqual(markers)) return $"{name}: stale markers in a {block.Name.LocalName}";
+                if (BlockFacts.HasAutomaticSpacing(block) != BlockFacts.ReadAutomaticSpacing(block))
+                    return $"{name}: stale automatic spacing in a {block.Name.LocalName}";
+            }
+        }
+        return null;
+    }
+
     private static void AssertOracles(DocxSession session, string context)
     {
         if (IndexMismatch(session) is { } index) Assert.Fail($"{context}: anchor index: {index}");
         if (SnapshotMismatch(session) is { } snapshot) Assert.Fail($"{context}: snapshot: {snapshot}");
+        if (FactsMismatch(session) is { } facts) Assert.Fail($"{context}: block facts: {facts}");
     }
 
     // ── Op mix ────────────────────────────────────────────────────────────

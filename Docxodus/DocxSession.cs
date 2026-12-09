@@ -1134,23 +1134,17 @@ public sealed partial class DocxSession : IDisposable
     // wholesale. Kept open across renders so a keystroke commit pays neither the part clone NOR
     // the package re-open + styles/numbering XML re-parse — those parses (and the style/numbering
     // resolution caches the converter annotates onto the part XDocuments) are the dominant fixed
-    // cost of a single-block render. HtmlConversionOps owns these; it rebuilds the shell when
-    // <see cref="RenderShellSignature"/> (a cheap content signature of the formatting parts) changes
-    // — i.e. when a format op adds a style / numbering level. Text edits never touch those parts, so
-    // the shell survives normal typing.
+    // cost of a single-block render. HtmlConversionOps owns these; it rebuilds the shell when one of
+    // the parts it copies holds something else (<see cref="RenderShellSources"/>). Text edits, and
+    // their Undo and Redo, never touch those parts, so the shell survives normal typing.
     internal WordprocessingDocument? RenderShellDoc;
 
-    /// <summary>
-    /// Monotonic counter of comment-family mutations (definition create/update/remove, reply,
-    /// resolve/reopen, a body edit of a comment paragraph, and every snapshot restore). The render
-    /// shell copies the comments parts, so <c>HtmlConversionOps</c> mixes this into
-    /// <see cref="RenderShellSignature"/>: a shell built before the first comment would otherwise
-    /// render highlights against an empty comments part forever, while rebuilding on every text
-    /// edit would throw away the whole point of caching the shell.
-    /// </summary>
-    internal int CommentsVersion;
+    /// <summary>What <see cref="RenderShellDoc"/> was copied from, to tell when it is stale.</summary>
+    internal Internal.RenderShellSources? RenderShellSources;
+
+    /// <summary>Test seam: how many times this session built its render shell.</summary>
+    internal int RenderShellBuildsForTests;
     internal MemoryStream? RenderShellStream;
-    internal long RenderShellSignature;
     internal readonly Dictionary<(Internal.HtmlConversionOptions Options, string Xml), XElement> DenseTextRenderTemplates = new();
 
     // CT_PPr child schema order (subset covering what we insert). w:pPr children must
@@ -1663,7 +1657,6 @@ public sealed partial class DocxSession : IDisposable
     internal void RestoreSnapshot(DocumentSnapshot snapshot)
     {
         BeforeRestoreSnapshotForTests?.Invoke();
-        CommentsVersion++;
         // The restored markup is different markup: re-seed the revision counter from it on
         // next use. Seeding only ever raises the counter, so this can never hand out an id
         // that is already live.

@@ -632,7 +632,9 @@ internal static class HtmlConversionOps
     /// of the whole-document index rebuild <see cref="DocxSession.FindAnchor"/> would
     /// trigger, and for main-part elements it is exactly as authoritative (a body/unid
     /// collision resolves to the main part in both). Non-body scopes keep the index path —
-    /// only the index knows which header/footer part owns a colliding unid.
+    /// only the index knows which header/footer part owns a colliding unid. A current incremental
+    /// index also knows the anchor's block, so only that block is searched
+    /// (<see cref="IncrementalAnchorIndex.ResolveInBlock"/>).
     /// </remarks>
     private static XElement? ResolveSessionAnchor(DocxSession session, string anchorId)
     {
@@ -645,6 +647,12 @@ internal static class HtmlConversionOps
         {
             bool Match(XElement e) => (string?)e.Attribute(PtOpenXml.Unid) == unid;
             el = liveDoc.MainDocumentPart?.GetXDocument().Root?.DescendantsAndSelf().FirstOrDefault(Match);
+        }
+        else if (session.HasCachedAnchorIndex && session.AnchorIndex() is IncrementalAnchorIndex index)
+        {
+            // A current index knows the block: search it rather than the part up to it (the editor's
+            // page view lists the anchors after an Undo before it renders the changed blocks).
+            el = index.ResolveInBlock(anchorId);
         }
 
         el ??= session.FindAnchor(anchorId)?.Resolve(liveDoc);
@@ -677,12 +685,14 @@ internal static class HtmlConversionOps
         bool disableDenseText = false, List<(string FirstUnid, string Html)>? topLevel = null,
         IReadOnlyCollection<string>? alsoWanted = null)
     {
-        // The shell also carries the comments family, so a comment mutation must rebuild it —
-        // the formatting parts alone cannot see one (see DocxSession.CommentsVersion).
-        long sig = unchecked(ComputeFormattingSignature(liveDoc) * 1000003 + session.CommentsVersion);
-        if (session.RenderShellDoc is null || session.RenderShellSignature != sig)
+        // The shell is a copy of the formatting parts and the comments family: rebuild it when any
+        // of them holds something else now (see RenderShellSources).
+        var liveMain = liveDoc.MainDocumentPart!;
+        if (session.RenderShellDoc is null || session.RenderShellSources?.Current(liveMain) != true)
         {
             session.DisposeRenderShell();
+            session.RenderShellSources = RenderShellSources.Read(liveMain);
+            session.RenderShellBuildsForTests++;
             var shellBytes = BuildShellDocBytes(liveDoc);
             var shellStream = new MemoryStream();
             shellStream.Write(shellBytes, 0, shellBytes.Length);
@@ -693,7 +703,6 @@ internal static class HtmlConversionOps
             PartDepthGuard.MarkMeasured(session.RenderShellDoc);
             // A scratch package, never saved: the converter's passes keep its parts as cached XML only.
             session.RenderShellDoc.AddAnnotation(PtOpenXmlExtensions.CachedPartsOnly.Instance);
-            session.RenderShellSignature = sig;
         }
 
         var renderDoc = session.RenderShellDoc;
@@ -784,8 +793,8 @@ internal static class HtmlConversionOps
 
         var bodyContent = new List<XElement>();
         var denseText = new Dictionary<string, DenseTextParagraph>(StringComparer.Ordinal);
-        var automaticSpacing = new AutomaticParagraphSpacing(liveDoc);
         var lineGrid = new ParagraphLineGrid(liveDoc);
+        var automaticSpacing = new AutomaticParagraphSpacing(liveDoc, lineGrid, () => FindAutomaticSpacing(session, liveDoc));
         foreach (var (siblings, start, end) in runs)
         {
             if (rangeIndex is not null)
@@ -924,15 +933,125 @@ internal static class HtmlConversionOps
     /// <summary>True for the root of a header or footer part (<c>w:hdr</c> / <c>w:ftr</c>).</summary>
     private static bool IsRunningStoryRoot(XElement root) => root.Name == W.hdr || root.Name == W.ftr;
 
+    /// <summary>
+    /// <see cref="AutomaticParagraphSpacing.FindAutomatic"/> for a block render: whether any paragraph
+    /// spacing in the styles, the numbering or a body, header or footer story sets an automatic space.
+    /// The styles and numbering are read once per render shell, which is rebuilt when they change
+    /// (<see cref="RenderShellSources"/>), and each body block's answer is remembered with its other
+    /// facts (<see cref="BlockFacts.HasAutomaticSpacing"/>), so a render reads only the blocks that
+    /// changed since: reading every story walked the whole document on each block render.
+    /// </summary>
+    private static bool FindAutomaticSpacing(DocxSession session, WordprocessingDocument document)
+    {
+        var main = document.MainDocumentPart!;
+        bool FormattingSets() => new OpenXmlPart?[] { main.StyleDefinitionsPart, main.NumberingDefinitionsPart }
+            .Any(part => part?.GetXDocument().Root is { } root && BlockFacts.ReadAutomaticSpacing(root));
+        if (session.RenderShellSources is { } sources
+                ? sources.FormattingSetsAutomaticSpacing ??= FormattingSets()
+                : FormattingSets())
+        {
+            return true;
+        }
+        foreach (var root in AutomaticParagraphSpacing.Roots(document))
+        {
+            // The blocks of the story's container, and the rest of the part around them.
+            var container = root.Element(W.body) ?? root;
+            if (!ReferenceEquals(container, root))
+            {
+                foreach (var other in root.Elements())
+                {
+                    if (!ReferenceEquals(other, container) && BlockFacts.ReadAutomaticSpacing(other)) return true;
+                }
+            }
+            foreach (var block in container.Elements())
+            {
+                if (BlockFacts.HasAutomaticSpacing(block)) return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>True when the main part has a comments part that defines at least one comment.</summary>
     private static bool HasCommentDefinitions(WordprocessingDocument doc) =>
         doc.MainDocumentPart?.WordprocessingCommentsPart?.GetXDocument().Root?
             .Elements(W.comment).Any() == true;
 
     /// <summary>
+    /// Walks each part holding some of <paramref name="starts"/> in document order, as a walk of the
+    /// part from its root would: <paramref name="partBegins"/> is called as each part's walk begins,
+    /// <paramref name="reached"/> on arriving at each start (before its own markers), and
+    /// <paramref name="step"/> with each field or comment range marker met
+    /// (<see cref="BlockFacts.MarkerOf"/>), stopping after the part's last start. Only the top-level
+    /// blocks holding a start are walked: every other block's markers are remembered with its other
+    /// facts (<see cref="BlockFacts.Markers"/>), where walking each part element by element up to its
+    /// starts cost a single-block render as much as the rest of it on a long document.
+    /// </summary>
+    private static void WalkMarkers(IEnumerable<XElement> starts, Action partBegins, Action<XElement> reached,
+        Action<BlockFacts.Marker> step)
+    {
+        foreach (var part in starts.Distinct().GroupBy(start => start.AncestorsAndSelf().Last()))
+        {
+            partBegins();
+            var root = part.Key;
+            var wanted = new HashSet<XElement>(part);
+            int left = wanted.Count;
+            bool Visit(XElement element)
+            {
+                if (wanted.Contains(element))
+                {
+                    reached(element);
+                    left--;
+                }
+                if (BlockFacts.MarkerOf(element) is { } marker) step(marker);
+                return left > 0;
+            }
+
+            // The top-level block (a child of the part's block container) holding each start.
+            var container = root.Element(W.body) ?? root;
+            HashSet<XElement>? blocks = new();
+            foreach (var start in wanted)
+            {
+                if (start.AncestorsAndSelf().FirstOrDefault(a => ReferenceEquals(a.Parent, container)) is not { } block)
+                {
+                    blocks = null;
+                    break;
+                }
+                blocks.Add(block);
+            }
+            if (blocks is null)
+            {
+                // A start outside the blocks: walk the part element by element.
+                foreach (var element in root.DescendantsAndSelf())
+                    if (!Visit(element)) break;
+                continue;
+            }
+            // What precedes the blocks: the root, anything before the container in it, the container.
+            if (!ReferenceEquals(container, root))
+            {
+                Visit(root);
+                foreach (var before in container.ElementsBeforeSelf())
+                    foreach (var element in before.DescendantsAndSelf()) Visit(element);
+            }
+            Visit(container);
+            for (var node = container.FirstNode; node != null && left > 0; node = node.NextNode)
+            {
+                if (node is not XElement block) continue;
+                if (!blocks.Contains(block))
+                {
+                    foreach (var marker in BlockFacts.Markers(block)) step(marker);
+                    continue;
+                }
+                foreach (var element in block.DescendantsAndSelf())
+                    if (!Visit(element)) break;
+            }
+        }
+    }
+
+    /// <summary>
     /// Which comment ranges are open at the start of each block a shell render begins a run
-    /// with — built by ONE pre-order walk per owning part over the live tree, so the cost is
-    /// linear in the part regardless of how many runs a batch has.
+    /// with — built by ONE pre-order walk per owning part over the live tree
+    /// (<see cref="WalkMarkers"/>), so the cost is linear in the part regardless of how many runs a
+    /// batch has.
     /// </summary>
     private sealed class CommentRangeIndex
     {
@@ -941,17 +1060,11 @@ internal static class HtmlConversionOps
         public static CommentRangeIndex Build(IEnumerable<XElement> runStarts)
         {
             var index = new CommentRangeIndex();
-            var wanted = new HashSet<XElement>(runStarts);
-            foreach (var root in wanted.Select(e => e.AncestorsAndSelf().Last()).Distinct())
-            {
-                // Insertion-ordered so the synthetic starts come out in document order.
-                var open = new List<string>();
-                foreach (var el in root.DescendantsAndSelf())
-                {
-                    if (wanted.Contains(el)) index._openBefore[el] = new List<string>(open);
-                    Step(el, open);
-                }
-            }
+            // Insertion-ordered so the synthetic starts come out in document order.
+            var open = new List<string>();
+            WalkMarkers(runStarts, () => open = new List<string>(),
+                start => index._openBefore[start] = new List<string>(open),
+                marker => Step(marker, open));
             return index;
         }
 
@@ -966,19 +1079,19 @@ internal static class HtmlConversionOps
             var open = new List<string>(OpenBefore(siblings[start]));
             for (int i = start; i <= end; i++)
                 foreach (var el in siblings[i].DescendantsAndSelf())
-                    Step(el, open);
+                    if (BlockFacts.MarkerOf(el) is { } marker) Step(marker, open);
             return open;
         }
 
-        private static void Step(XElement el, List<string> open)
+        private static void Step(BlockFacts.Marker marker, List<string> open)
         {
-            if (el.Name == W.commentRangeStart)
+            if (marker.Kind == BlockFacts.MarkerKind.RangeStart)
             {
-                if ((string?)el.Attribute(W.id) is { } id && !open.Contains(id)) open.Add(id);
+                if (!open.Contains(marker.Value)) open.Add(marker.Value);
             }
-            else if (el.Name == W.commentRangeEnd)
+            else if (marker.Kind == BlockFacts.MarkerKind.RangeEnd)
             {
-                if ((string?)el.Attribute(W.id) is { } id) open.Remove(id);
+                open.Remove(marker.Value);
             }
         }
     }
@@ -1005,20 +1118,10 @@ internal static class HtmlConversionOps
         public static FieldContextIndex Build(IEnumerable<XElement> runStarts)
         {
             var index = new FieldContextIndex();
-            var wanted = new HashSet<XElement>(runStarts);
-            foreach (var root in wanted.Select(e => e.AncestorsAndSelf().Last()).Distinct())
-            {
-                var open = new List<OpenField>();
-                foreach (var el in root.DescendantsAndSelf())
-                {
-                    if (wanted.Contains(el))
-                    {
-                        index._openBefore[el] = new List<OpenField>(open);
-                        if (index._openBefore.Count == wanted.Count) break;
-                    }
-                    Step(el, open);
-                }
-            }
+            var open = new List<OpenField>();
+            WalkMarkers(runStarts, () => open = new List<OpenField>(),
+                start => index._openBefore[start] = new List<OpenField>(open),
+                marker => Step(marker, open));
             return index;
         }
 
@@ -1051,27 +1154,29 @@ internal static class HtmlConversionOps
                 : new List<OpenField>();
             for (int i = start; i <= end; i++)
                 foreach (var el in siblings[i].DescendantsAndSelf())
-                    Step(el, open);
+                    if (BlockFacts.MarkerOf(el) is { } marker) Step(marker, open);
             return open.Count == 0 ? null : new XElement(W.p, Enumerable.Range(0, open.Count).Select(_ => Marker("end")));
         }
 
         private static XElement Marker(string type) =>
             new(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, type)));
 
-        private static void Step(XElement el, List<OpenField> open)
+        private static void Step(BlockFacts.Marker marker, List<OpenField> open)
         {
-            if (el.Name == W.fldChar)
+            switch (marker.Kind)
             {
-                switch ((string?)el.Attribute(W.fldCharType))
-                {
-                    case "begin": open.Add(new OpenField("", false)); break;
-                    case "separate": if (open.Count > 0) open[^1] = open[^1] with { Separated = true }; break;
-                    case "end": if (open.Count > 0) open.RemoveAt(open.Count - 1); break;
-                }
-            }
-            else if (el.Name == W.instrText && open.Count > 0 && !open[^1].Separated)
-            {
-                open[^1] = open[^1] with { Code = open[^1].Code + el.Value };
+                case BlockFacts.MarkerKind.FieldBegin:
+                    open.Add(new OpenField("", false));
+                    break;
+                case BlockFacts.MarkerKind.FieldSeparate:
+                    if (open.Count > 0) open[^1] = open[^1] with { Separated = true };
+                    break;
+                case BlockFacts.MarkerKind.FieldEnd:
+                    if (open.Count > 0) open.RemoveAt(open.Count - 1);
+                    break;
+                case BlockFacts.MarkerKind.FieldCode:
+                    if (open.Count > 0 && !open[^1].Separated) open[^1] = open[^1] with { Code = open[^1].Code + marker.Value };
+                    break;
             }
         }
     }
@@ -1266,7 +1371,8 @@ internal static class HtmlConversionOps
 
     /// <summary>
     /// Build the reusable per-session "shell": a serialized throwaway .docx holding the copied
-    /// formatting parts and an EMPTY body. Built once (per formatting signature); the caller
+    /// formatting parts and an EMPTY body. Built once (until those parts change, see
+    /// <see cref="RenderShellSources"/>); the caller
     /// opens it and keeps it OPEN on the session (<see cref="DocxSession.RenderShellDoc"/>), and
     /// <see cref="RenderTargetsFromShell"/> replaces its main-part body document per render.
     /// This front-loads the part clone+serialize AND the package open + formatting-part XML
@@ -1292,9 +1398,9 @@ internal static class HtmlConversionOps
     /// main part's pictures (their bytes can change while the XML that shows them does not). Two
     /// equal keys mean a unit whose XML and neighbours are unchanged renders the same, so a client
     /// may keep the HTML it rendered for it before (the editor's page view, rebuilding its pages
-    /// after an edit, renders only what changed). Unlike <see cref="ComputeFormattingSignature"/>
-    /// it hashes the parts' content, so a style changed in place changes it too. Not a security
-    /// hash: FNV-1a over the parts' XML text, about a millisecond for typical formatting parts.
+    /// after an edit, renders only what changed). It hashes the parts' content, so a style changed
+    /// in place changes it too. Not a security hash: FNV-1a over the parts' XML text, about a
+    /// millisecond for typical formatting parts.
     /// </summary>
     internal static string RenderContextKey(DocxSession session)
     {
@@ -1325,39 +1431,7 @@ internal static class HtmlConversionOps
             using var stream = pair.OpenXmlPart.GetStream(FileMode.Open, FileAccess.Read);
             Mix(stream.Length.ToString(CultureInfo.InvariantCulture));
         }
-        // (not CommentsVersion: every undo raises it, and the comments' content is hashed above)
         return hash.ToString("x16", CultureInfo.InvariantCulture);
-    }
-
-    /// <summary>
-    /// Cheap content signature of the formatting parts that affect a block render. It changes when a
-    /// format op adds a style / numbering / level (the only mid-session formatting-part mutations —
-    /// see DocxSession's StyleFactory / NumberingFactory call sites); text edits never touch these
-    /// parts. Computed from the already-parsed (cached) XDocuments, so it is ~microseconds and
-    /// reflects in-memory mutations regardless of stream flush. NOTE: the edit API never mutates the
-    /// theme / fontTable / settings parts, so they are not part of the signature; if that ever
-    /// changes, add them here (or the cached shell could go stale).
-    /// </summary>
-    private static long ComputeFormattingSignature(WordprocessingDocument doc)
-    {
-        XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-        var main = doc.MainDocumentPart;
-        if (main is null) return 0;
-        long sig = 17;
-        void Mix(long v) => sig = unchecked(sig * 1000003 + v);
-
-        var styles = main.StyleDefinitionsPart?.GetXDocument().Root;
-        Mix(styles?.Elements(w + "style").Count() ?? -1);
-        var swe = main.StylesWithEffectsPart?.GetXDocument().Root;
-        Mix(swe?.Elements(w + "style").Count() ?? -1);
-        var num = main.NumberingDefinitionsPart?.GetXDocument().Root;
-        Mix(num?.Elements(w + "num").Count() ?? -1);
-        Mix(num?.Elements(w + "abstractNum").Count() ?? -1);
-        Mix(num?.Descendants(w + "lvl").Count() ?? -1);
-        // The automatic tab interval, which a session can set and undo.
-        foreach (var c in (string?)main.DocumentSettingsPart?.GetXDocument().Root?.Element(w + "defaultTabStop")?.Attribute(w + "val") ?? "")
-            Mix(c);
-        return sig;
     }
 
     /// <summary>Copy the formatting parts (styles/numbering/theme/font/settings) and the comments
@@ -1367,6 +1441,7 @@ internal static class HtmlConversionOps
     /// converter never reads them, so copying them costs the non-comment profile nothing.</summary>
     private static void AddFormattingParts(WordprocessingDocument blockDoc, WordprocessingDocument sourceDoc)
     {
+        // (the parts RenderShellSources.Parts watches: add a part to both)
         CopyPartXml(sourceDoc, blockDoc, p => p.StyleDefinitionsPart);
         CopyPartXml(sourceDoc, blockDoc, p => p.StylesWithEffectsPart);
         CopyPartXml(sourceDoc, blockDoc, p => p.NumberingDefinitionsPart);

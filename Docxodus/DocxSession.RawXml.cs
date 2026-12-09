@@ -54,6 +54,8 @@ public sealed partial class DocxSession
         DiscardPackage(RenderShellDoc, RenderShellStream);
         RenderShellDoc = null;
         RenderShellStream = null;
+        RenderShellSources?.Release();
+        RenderShellSources = null;
         DenseTextRenderTemplates.Clear();
     }
 

@@ -285,26 +285,27 @@ public class HtmlConversionEditorRenderTests
             var before = DocxSessionOps.RenderEditorBlockHtml(handle, anchors[1], WithComments);
             Assert.DoesNotContain("comment-highlight", before);
             Assert.NotNull(session.RenderShellDoc);
-            long sigBefore = session.RenderShellSignature;
+            int buildsBefore = session.RenderShellBuildsForTests;
 
             Assert.True(session.AddComment(anchors[1], new CharSpan(0, 4), "Reviewer", "Now").Success);
             var after = DocxSessionOps.RenderEditorBlockHtml(handle, anchors[1], WithComments);
             Assert.Contains("comment-highlight", after);
-            Assert.NotEqual(sigBefore, session.RenderShellSignature);
+            Assert.True(session.RenderShellBuildsForTests > buildsBefore);
 
             // A text edit elsewhere reuses the shell; a comment edit (tooltip text) rebuilds it.
-            long sigAfterComment = session.RenderShellSignature;
+            int buildsAfterComment = session.RenderShellBuildsForTests;
             Assert.True(session.ReplaceText(anchors[2], "Gamma edited").Success);
             _ = DocxSessionOps.RenderEditorBlockHtml(handle, anchors[2], WithComments);
-            Assert.Equal(sigAfterComment, session.RenderShellSignature);
+            Assert.Equal(buildsAfterComment, session.RenderShellBuildsForTests);
 
             var cmt = session.ListComments().Single().DefAnchorId;
             Assert.True(session.UpdateComment(cmt, "Changed body").Success);
             var updated = DocxSessionOps.RenderEditorBlockHtml(handle, anchors[1], WithComments);
             Assert.Contains("Changed body", updated);
-            Assert.NotEqual(sigAfterComment, session.RenderShellSignature);
+            Assert.True(session.RenderShellBuildsForTests > buildsAfterComment);
 
-            // Undo of the comment restores the comment-less render (snapshot restore bumps too).
+            // Undo of the comment restores the comment-less render (the restored comments part
+            // holds other XML than the shell copied).
             Assert.True(session.Undo());
             Assert.True(session.Undo());
             Assert.True(session.Undo());
@@ -383,6 +384,198 @@ public class HtmlConversionEditorRenderTests
             }
             Assert.Contains("data-comment-id=\"3\"", full);
             Assert.Contains("data-comment-id=\"4\"", full);
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    private const string PageView = "{\"paginated\":true}";
+
+    // An Undo restores every part, the formatting parts included, as new trees. The shell is kept
+    // when those trees hold what the shell copied (the snapshot they come from vouches for it):
+    // rebuilding it after every Undo was about a third of the first block render after one.
+    [Fact]
+    public void HER008_UndoAndRedoOfATextEditKeepTheShell()
+    {
+        int handle = DocxSessionOps.OpenSession(DocxSession.CreateBlankDocxBytes(), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var first = session.ReplaceText(BodyParagraphAnchors(session)[0], "First words.");
+            Assert.True(first.Success);
+            var firstId = first.Modified[0].Id;
+            var firstHtml = DocxSessionOps.RenderEditorBlockHtml(handle, firstId, PageView);
+            int builds = session.RenderShellBuildsForTests;
+
+            var second = session.ReplaceText(firstId, "Second words.");
+            Assert.True(second.Success);
+            var secondId = second.Modified[0].Id;
+            var secondHtml = DocxSessionOps.RenderEditorBlockHtml(handle, secondId, PageView);
+            Assert.Contains("Second words.", secondHtml);
+
+            Assert.True(session.Undo());
+            Assert.Equal(firstHtml, DocxSessionOps.RenderEditorBlockHtml(handle, firstId, PageView));
+            Assert.True(session.Redo());
+            Assert.Equal(secondHtml, DocxSessionOps.RenderEditorBlockHtml(handle, secondId, PageView));
+            Assert.Equal(builds, session.RenderShellBuildsForTests);
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    // Modify Style changes a style in place. The shell used to be rebuilt only when the number of
+    // styles or list definitions changed, so the next block render (the paragraph being typed in)
+    // showed the style as it was before, while a full render showed the new one.
+    [Fact]
+    public void HER009_AStyleChangedInPlaceReachesTheNextBlockRender()
+    {
+        int handle = DocxSessionOps.OpenSession(DocxSession.CreateBlankDocxBytes(), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var typed = session.ReplaceText(BodyParagraphAnchors(session)[0], "Some text.");
+            Assert.True(typed.Success);
+            var id = typed.Modified[0].Id;
+            Assert.DoesNotContain("31pt", DocxSessionOps.RenderEditorBlockHtml(handle, id, PageView));
+
+            Assert.True(session.SetStyle(new StyleDefinitionOp { StyleId = "Normal", Run = new FormatOp { FontSizePts = 31 } }).Success);
+            Assert.Contains("31pt", DocxSessionOps.RenderEditorBlockHtml(handle, id, PageView));
+
+            Assert.True(session.Undo());
+            Assert.DoesNotContain("31pt", DocxSessionOps.RenderEditorBlockHtml(handle, id, PageView));
+            Assert.True(session.Redo());
+            Assert.Contains("31pt", DocxSessionOps.RenderEditorBlockHtml(handle, id, PageView));
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    /// <summary>A table of contents' shape: a field that begins in its first entry and ends in its
+    /// last, between a paragraph before it and one after it. Each entry is a link in the Hyperlink
+    /// style, whose colour and underline a contents entry is drawn without: only inside the field,
+    /// so an entry rendered without the field open around it is drawn in that colour.</summary>
+    private static byte[] BuildFieldAcrossBlocks()
+    {
+        using var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            static Wp.Run Text(string text) => new(new Wp.Text(text));
+            static Wp.Run Mark(Wp.FieldCharValues type) => new(new Wp.FieldChar { FieldCharType = type });
+            static Wp.Hyperlink Entry(string text) =>
+                new(new Wp.Run(new Wp.RunProperties(new Wp.RunStyle { Val = "Hyperlink" }), new Wp.Text(text))) { Anchor = "_Toc1" };
+            main.Document = new Wp.Document(new Wp.Body(
+                new Wp.Paragraph(Text("Before the field")),
+                new Wp.Paragraph(Mark(Wp.FieldCharValues.Begin),
+                    new Wp.Run(new Wp.FieldCode(" TOC \\o \"1-3\" \\h ") { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }),
+                    Mark(Wp.FieldCharValues.Separate), Entry("First entry")),
+                new Wp.Paragraph(Entry("Second entry")),
+                new Wp.Paragraph(Entry("Third entry")),
+                new Wp.Paragraph(Entry("Last entry"), Mark(Wp.FieldCharValues.End)),
+                new Wp.Paragraph(new Wp.BookmarkStart { Id = "1", Name = "_Toc1" }, Text("After the field"), new Wp.BookmarkEnd { Id = "1" })));
+            main.AddNewPart<StyleDefinitionsPart>().Styles = new Wp.Styles(
+                new Wp.Style(new Wp.StyleName { Val = "Hyperlink" },
+                    new Wp.StyleRunProperties(new Wp.Color { Val = "0563C1" }, new Wp.Underline { Val = Wp.UnderlineValues.Single }))
+                { Type = Wp.StyleValues.Character, StyleId = "Hyperlink" });
+        }
+        return ms.ToArray();
+    }
+
+    // A block rendered from inside a field that spans blocks gets the field re-opened around it from
+    // the markers of the blocks before its run, which each block remembers: the runs of the third and
+    // last entries begin after the paragraph the field begins in. After an edit before the field and
+    // its Undo, which makes every part a new tree, the remembered markers still give the same render.
+    [Fact]
+    public void HER010_ABlockInsideAFieldThatSpansBlocksRendersAsTheFullRenderDoes()
+    {
+        int handle = DocxSessionOps.OpenSession(BuildFieldAcrossBlocks(), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var anchors = BodyParagraphAnchors(session);
+            Assert.Equal(6, anchors.Length);
+            var full = DocxSessionOps.RenderEditorHtml(handle, PageView);
+            int[] inside = { 2, 3, 4 };
+            var entries = inside.Select(i => DocxSessionOps.RenderEditorBlockHtml(handle, anchors[i], PageView)).ToArray();
+            for (int k = 0; k < inside.Length; k++)
+            {
+                Assert.DoesNotContain("0563C1", entries[k], System.StringComparison.OrdinalIgnoreCase);
+                AssertSameFragment(FullRenderBlock(full, anchors[inside[k]]), XElement.Parse(entries[k]), $"entry {inside[k]}");
+            }
+
+            Assert.True(session.ReplaceText(anchors[0], "Changed before the field.").Success);
+            Assert.True(session.Undo());
+            DocxSessionOps.ListAnchorIds(handle);
+            for (int k = 0; k < inside.Length; k++)
+                Assert.Equal(entries[k], DocxSessionOps.RenderEditorBlockHtml(handle, anchors[inside[k]], PageView));
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    /// <summary>Five paragraphs where comment 7 opens in the first and closes in the fourth, so the
+    /// runs a render of the third or fourth draws begin after the paragraph the range opens in.</summary>
+    private static byte[] BuildCommentAcrossFourParagraphs()
+    {
+        using var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new Wp.Document(new Wp.Body(
+                new Wp.Paragraph(
+                    new Wp.CommentRangeStart { Id = "7" },
+                    new Wp.Run(new Wp.Text("Alpha one"))),
+                new Wp.Paragraph(new Wp.Run(new Wp.Text("Beta two"))),
+                new Wp.Paragraph(new Wp.Run(new Wp.Text("Gamma three"))),
+                new Wp.Paragraph(
+                    new Wp.Run(new Wp.Text("Delta four")),
+                    new Wp.CommentRangeEnd { Id = "7" },
+                    new Wp.Run(new Wp.CommentReference { Id = "7" })),
+                new Wp.Paragraph(new Wp.Run(new Wp.Text("Epsilon five")))));
+            var comments = main.AddNewPart<WordprocessingCommentsPart>();
+            comments.Comments = new Wp.Comments(
+                new Wp.Comment(new Wp.Paragraph(new Wp.Run(new Wp.Text("Spans four paragraphs"))))
+                {
+                    Id = "7", Author = "Reviewer", Initials = "R",
+                });
+        }
+        return ms.ToArray();
+    }
+
+    // A comment range opened in an earlier block than the rendered block's run highlights it from
+    // the remembered markers of the blocks before the run, as the full render does; and the same
+    // after an edit and its Undo, which makes every part a new tree.
+    [Fact]
+    public void HER011_ACommentRangeOpenedInAnEarlierBlockHighlightsAfterAnUndo()
+    {
+        int handle = DocxSessionOps.OpenSession(BuildCommentAcrossFourParagraphs(), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var anchors = BodyParagraphAnchors(session);
+            Assert.Equal(5, anchors.Length);
+            var full = DocxSessionOps.RenderEditorHtml(handle, WithComments);
+            int[] covered = { 2, 3 };
+            var before = covered.Select(i => DocxSessionOps.RenderEditorBlockHtml(handle, anchors[i], WithComments)).ToArray();
+            for (int k = 0; k < covered.Length; k++)
+            {
+                Assert.Contains("comment-highlight", before[k]);
+                AssertSameFragment(FullRenderBlock(full, anchors[covered[k]]), XElement.Parse(before[k]), $"paragraph {covered[k]}");
+            }
+
+            Assert.True(session.ReplaceText(anchors[4], "Changed fifth paragraph.").Success);
+            Assert.True(session.Undo());
+            DocxSessionOps.ListAnchorIds(handle);
+            for (int k = 0; k < covered.Length; k++)
+                Assert.Equal(before[k], DocxSessionOps.RenderEditorBlockHtml(handle, anchors[covered[k]], WithComments));
         }
         finally
         {

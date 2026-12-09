@@ -11,44 +11,100 @@ namespace Docxodus.Internal;
 /// paragraphs carry it: Word 2024 snaps no header or footer line and counts their line-count
 /// spacing in 12pt lines, whatever the section's grid (#1551).
 /// </summary>
+/// <remarks>
+/// A body block's pitch is worked out when first asked for, from the section break that ends its
+/// section, and remembered for every block passed on the way there: a block render asks for two or
+/// three blocks, where reading every section up front walked the whole body on each render (twice,
+/// with the spacing pass's own grid), most of a single-block render's time on a long document. A
+/// whole-document stamp still reads every block once.
+/// </remarks>
 internal sealed class ParagraphLineGrid
 {
     private static readonly XName Pitch = XNamespace.Get("urn:docxodus:rendering") + "lineGrid";
     // The pitch that measures line-count spacing, which also holds in cells and unsnapped paragraphs.
     private static readonly XName Unit = XNamespace.Get("urn:docxodus:rendering") + "lineUnit";
-    private readonly Dictionary<XElement, string> _pitches = new();
+    private readonly XElement? _body;
+    // Each body block's pitch once worked out (null: its section has no grid its lines snap to).
+    private readonly Dictionary<XElement, string?> _pitches = new();
+    // Set once every body block's pitch is known (one missing from _pitches has none), and whether
+    // any block has one.
+    private bool _complete;
+    private bool _anyPitch;
 
-    internal ParagraphLineGrid(WordprocessingDocument document)
-    {
-        var body = document.MainDocumentPart?.GetXDocument().Root?.Element(W.body);
-        if (body == null || !body.Descendants(W.docGrid).Any(SnapsLines)) return;
-        XElement? section = null;
-        // A break belongs to the section it ends. One reverse walk avoids a forward
-        // governing-section search for every paragraph in a long document.
-        foreach (var block in body.Elements().Reverse())
-        {
-            section = BlockMetadataOps.SectionBreakIn(block) ?? section;
-            var grid = section?.Element(W.docGrid);
-            var pitch = WordprocessingMLUtil.AttributeToTwips(grid?.Attribute(W.linePitch));
-            if (SnapsLines(grid) && pitch > 0)
-                _pitches[block] = (pitch.Value / 20m).ToString(CultureInfo.InvariantCulture) + "pt";
-        }
-    }
+    internal ParagraphLineGrid(WordprocessingDocument document) =>
+        _body = document.MainDocumentPart?.GetXDocument().Root?.Element(W.body);
 
     /// <summary>Word puts lines on the pitch for each grid type but <c>default</c>, the type an absent attribute means.</summary>
     private static bool SnapsLines(XElement? grid) =>
         (string?)grid?.Attribute(W.type) is "lines" or "linesAndChars" or "snapToChars";
 
+    /// <summary>The pitch of the section <paramref name="section"/> ends, or null when its lines do not
+    /// snap to a grid.</summary>
+    private static string? PitchOf(XElement? section)
+    {
+        var grid = section?.Element(W.docGrid);
+        var pitch = WordprocessingMLUtil.AttributeToTwips(grid?.Attribute(W.linePitch));
+        return SnapsLines(grid) && pitch > 0
+            ? (pitch.Value / 20m).ToString(CultureInfo.InvariantCulture) + "pt"
+            : null;
+    }
+
+    /// <summary>The pitch of body block <paramref name="block"/>'s section, or null.</summary>
+    private string? BlockPitch(XElement block)
+    {
+        if (!ReferenceEquals(block.Parent, _body)) return null;
+        if (_pitches.TryGetValue(block, out var pitch) || _complete) return pitch;
+        // A break belongs to the section it ends, so the block's section is the first break at or
+        // after it: a block whose pitch is known on the way has the same one.
+        var passed = new List<XElement>();
+        pitch = null;
+        for (XNode? node = block; node != null; node = node.NextNode)
+        {
+            if (node is not XElement next) continue;
+            if (_pitches.TryGetValue(next, out pitch)) break;
+            passed.Add(next);
+            if (BlockMetadataOps.SectionBreakIn(next) is { } section)
+            {
+                pitch = PitchOf(section);
+                break;
+            }
+        }
+        foreach (var passedBlock in passed) _pitches[passedBlock] = pitch;
+        return pitch;
+    }
+
+    /// <summary>Works out every body block's pitch in one reverse walk, for a whole-document stamp.</summary>
+    private void ReadAll()
+    {
+        if (_complete) return;
+        _complete = true;
+        // Without a grid that snaps lines no block has a pitch: blocks not yet asked about keep none.
+        if (_body == null || !_body.Descendants(W.docGrid).Any(SnapsLines)) return;
+        XElement? section = null;
+        foreach (var block in _body.Elements().Reverse())
+        {
+            section = BlockMetadataOps.SectionBreakIn(block) ?? section;
+            var pitch = PitchOf(section);
+            _pitches[block] = pitch;
+            _anyPitch |= pitch != null;
+        }
+    }
+
     internal void Stamp(XElement source, XElement clone)
     {
-        if (_pitches.Count == 0 && ReferenceEquals(source, clone)) return;
+        if (ReferenceEquals(source, clone))
+        {
+            // Stamped in place, a document none of whose blocks has a pitch is left as it is.
+            ReadAll();
+            if (!_anyPitch) return;
+        }
         using var originals = source.DescendantsAndSelf(W.p).GetEnumerator();
         using var copies = clone.DescendantsAndSelf(W.p).GetEnumerator();
         while (originals.MoveNext() && copies.MoveNext())
         {
             if (copies.Current.Attribute(Pitch) != null) continue;
             var block = originals.Current.AncestorsAndSelf().FirstOrDefault(e => e.Parent?.Name == W.body);
-            var pitch = block == null ? null : _pitches.GetValueOrDefault(block);
+            var pitch = block == null ? null : BlockPitch(block);
             // Only a body paragraph snaps: Word never snaps cell text (compatibility mode 15).
             copies.Current.SetAttributeValue(Pitch, block == originals.Current ? pitch ?? "0" : "0");
             copies.Current.SetAttributeValue(Unit, pitch);
@@ -76,7 +132,7 @@ internal sealed class ParagraphLineGrid
     /// <summary>The pitch a source paragraph's line-count spacing counts, or null for 12pt.</summary>
     internal string? UnitOf(XElement paragraph) =>
         paragraph.AncestorsAndSelf().FirstOrDefault(e => e.Parent?.Name == W.body) is { } block
-            ? _pitches.GetValueOrDefault(block) : null;
+            ? BlockPitch(block) : null;
 
     /// <summary>
     /// Word 2024 gives an <c>atLeast</c> line <c>max(whole grid lines, minimum)</c> and ignores the grid

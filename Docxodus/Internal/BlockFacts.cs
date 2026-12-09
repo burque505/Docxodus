@@ -9,7 +9,8 @@ namespace Docxodus.Internal;
 
 /// <summary>
 /// Facts about a part's top-level block that depend on nothing but the block's own XML (its content
-/// hash, the note references in it, whether every element has its Unid), or that carry what else
+/// hash, the note references in it, whether every element has its Unid, the field and comment range
+/// markers a block render replays, whether it sets automatic spacing), or that carry what else
 /// they depend on (the block's anchor index entries, <see cref="IncrementalAnchorIndex.BlockAnchors"/>),
 /// remembered so a render plan or an anchor index reads them again only for blocks that changed. On a
 /// 3,800-paragraph novel the plan hashed every paragraph and walked the whole body twice for note
@@ -43,12 +44,26 @@ internal static class BlockFacts
     /// follows it (<see cref="WmlToHtmlConverter.HasCustomNoteMark"/>).</summary>
     internal readonly record struct NoteRef(bool Endnote, string? Id, bool CustomMark);
 
+    /// <summary>What a complex field or comment range marker is (<see cref="MarkerOf"/>).</summary>
+    internal enum MarkerKind : byte { FieldBegin, FieldSeparate, FieldEnd, FieldCode, RangeStart, RangeEnd }
+
+    /// <summary>A complex field's <c>w:fldChar</c> or <c>w:instrText</c> (its code is the value), or a
+    /// <c>w:commentRangeStart</c> or <c>w:commentRangeEnd</c> (its comment id is the value).</summary>
+    internal readonly record struct Marker(MarkerKind Kind, string Value);
+
     /// <summary>What is known so far about one piece of XML; each fact is filled in when first
     /// asked for.</summary>
     internal sealed class Facts
     {
         internal string? ContentHash;
         internal NoteRef[]? NoteRefs;
+
+        /// <summary>The field and comment range markers among the elements (the block included), in
+        /// document order.</summary>
+        internal Marker[]? Markers;
+
+        /// <summary>A <c>w:spacing</c> among the elements sets an automatic space before or after.</summary>
+        internal bool? AutomaticSpacing;
 
         /// <summary>Every element (the block included) carries a <c>pt:Unid</c>.</summary>
         internal bool? UnidsComplete;
@@ -104,6 +119,57 @@ internal static class BlockFacts
         return facts.NoteRefs ??= ReadNoteRefs(block);
     }
 
+    /// <summary>The field and comment range markers in <paramref name="block"/> (itself included), in
+    /// document order.</summary>
+    internal static Marker[] Markers(XElement block)
+    {
+        if (FactsOf(block) is not { } facts) return ReadMarkers(block);
+        return facts.Markers ??= ReadMarkers(block);
+    }
+
+    /// <summary>The marker <paramref name="element"/> is, or null: a <c>w:fldChar</c> of another type,
+    /// and a comment range marker without an id, are none.</summary>
+    internal static Marker? MarkerOf(XElement element)
+    {
+        var name = element.Name;
+        if (name == W.fldChar)
+        {
+            return (string?)element.Attribute(W.fldCharType) switch
+            {
+                "begin" => new Marker(MarkerKind.FieldBegin, ""),
+                "separate" => new Marker(MarkerKind.FieldSeparate, ""),
+                "end" => new Marker(MarkerKind.FieldEnd, ""),
+                _ => null,
+            };
+        }
+        if (name == W.instrText) return new Marker(MarkerKind.FieldCode, element.Value);
+        if (name == W.commentRangeStart)
+            return (string?)element.Attribute(W.id) is { } start ? new Marker(MarkerKind.RangeStart, start) : null;
+        if (name == W.commentRangeEnd)
+            return (string?)element.Attribute(W.id) is { } end ? new Marker(MarkerKind.RangeEnd, end) : null;
+        return null;
+    }
+
+    /// <summary>Whether a <c>w:spacing</c> in <paramref name="block"/> (itself included) sets
+    /// <c>w:beforeAutospacing</c> or <c>w:afterAutospacing</c>.</summary>
+    internal static bool HasAutomaticSpacing(XElement block)
+    {
+        if (FactsOf(block) is not { } facts) return ReadAutomaticSpacing(block);
+        return facts.AutomaticSpacing ??= ReadAutomaticSpacing(block);
+    }
+
+    /// <summary>Whether a <c>w:spacing</c> among <paramref name="element"/> and its descendants sets an
+    /// automatic space before or after.</summary>
+    internal static bool ReadAutomaticSpacing(XElement element)
+    {
+        foreach (var spacing in element.DescendantsAndSelf(W.spacing))
+        {
+            if (spacing.Attribute(W.beforeAutospacing).ToBoolean() == true
+                || spacing.Attribute(W.afterAutospacing).ToBoolean() == true) return true;
+        }
+        return false;
+    }
+
     /// <summary>The record of live top-level block <paramref name="block"/>, for a caller to read and
     /// fill in its own facts: they must depend on nothing but the block's XML, or carry what else they
     /// depend on with them. Null when <paramref name="block"/> is not a top-level block of a part tree.</summary>
@@ -150,6 +216,14 @@ internal static class BlockFacts
     {
         ReadsForTests++;
         return UnidHelper.ContentHash(block);
+    }
+
+    private static Marker[] ReadMarkers(XElement block)
+    {
+        List<Marker>? markers = null;
+        foreach (var e in block.DescendantsAndSelf())
+            if (MarkerOf(e) is { } marker) (markers ??= new List<Marker>()).Add(marker);
+        return markers?.ToArray() ?? Array.Empty<Marker>();
     }
 
     private static NoteRef[] ReadNoteRefs(XElement block)

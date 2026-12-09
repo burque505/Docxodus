@@ -2025,7 +2025,6 @@ public sealed partial class DocxSession
                 Internal.OwnedPartRelationships.SweepOrphanedImages(owner.Part);
             }
 
-            if (target.Anchor.Scope == "cmt") CommentsVersion++;
             MirrorTextBox(element, mirror);
             InvalidateProjectionCache();
             // A declared style or list can flip the anchor kind (p → h, p → li); report the
@@ -2147,7 +2146,6 @@ public sealed partial class DocxSession
                 new HashSet<string>(removed.Select(a => a.Id), StringComparer.Ordinal));
             if (hyperlinkOwner is { } owner)
                 SweepOrphanedStoryRelationships(owner.Part);
-            if (target.Anchor.Kind == "cmt") CommentsVersion++;
             InvalidateProjectionCache();
             return new EditResult
             {

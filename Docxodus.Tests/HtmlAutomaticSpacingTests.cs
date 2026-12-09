@@ -352,6 +352,45 @@ public class HtmlAutomaticSpacingTests
         Assert.Equal(anchors, observed);
     }
 
+    // A paragraph's neighbours are found from the paragraph outwards, not by listing its story: they
+    // must be the blocks either side of it in the story's block sequence, however content controls
+    // and custom XML nest, and a paragraph that sequence does not list has none.
+    [Fact]
+    public void NeighborsAreThoseOfTheStorysBlockSequence()
+    {
+        static XElement P(string text) => new(W.p, new XElement(W.r, new XElement(W.t, text)));
+        static XElement Control(params object[] content) =>
+            new(W.sdt, new XElement(W.sdtPr), new XElement(W.sdtContent, content));
+        var body = new XElement(W.body,
+            P("a"),
+            new XElement(W.bookmarkStart, new XAttribute(W.id, "1"), new XAttribute(W.name, "Mark")),
+            Control(P("b"), Control(), new XElement(W.customXml, P("c"), new XElement(W.tbl)), Control(Control(P("d")))),
+            // A control with two contents, the first empty.
+            new XElement(W.sdt, new XElement(W.sdtPr), new XElement(W.sdtContent),
+                new XElement(W.sdtContent, P("e"), P("f")), new XElement(W.sdtEndPr)),
+            new XElement(W.customXml),
+            new XElement(W.tbl),
+            // Not listed: content outside a control, and a paragraph outside a control's content.
+            new XElement(W.sdtContent, P("outside a control")),
+            new XElement(W.sdt, new XElement(W.sdtPr), P("outside the content")),
+            new XElement(W.customXml, Control(P("g"))),
+            P("h"),
+            new XElement(W.sectPr));
+        var sequence = AutomaticParagraphSpacing.Blocks(body).ToList();
+        Assert.Equal(8, sequence.Count(e => e.Name == W.p));
+        foreach (var paragraph in body.Descendants(W.p))
+        {
+            var neighbors = AutomaticParagraphSpacing.NeighborsForTests(paragraph, body);
+            int i = sequence.IndexOf(paragraph);
+            if (i < 0)
+            {
+                Assert.Null(neighbors);
+                continue;
+            }
+            Assert.Equal((i > 0 ? sequence[i - 1] : null, i + 1 < sequence.Count ? sequence[i + 1] : null), neighbors!.Value);
+        }
+    }
+
     private static byte[] Create(int firstList, int secondList, Action<WordprocessingDocument>? configure = null)
     {
         static string Paragraph(string text, int list, bool automatic = false) =>

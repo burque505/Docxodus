@@ -347,7 +347,7 @@ internal static class PartSnapshotCache
         return PartSnapshot.Capture(partUri, document, state, shellChanged);
     }
 
-    private static bool SameDeclaration(XDeclaration? a, XDeclaration? b) =>
+    internal static bool SameDeclaration(XDeclaration? a, XDeclaration? b) =>
         a is null
             ? b is null
             : b is not null && a.Version == b.Version && a.Encoding == b.Encoding && a.Standalone == b.Standalone;

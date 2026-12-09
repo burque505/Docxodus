@@ -292,7 +292,6 @@ public sealed partial class DocxSession
             UnidHelper.AssignToSelfAndDescendants(comment);
             part.PutXDocument();
 
-            CommentsVersion++;
             InvalidateProjectionCache();
 
             var created = new List<Anchor>();
@@ -424,7 +423,6 @@ public sealed partial class DocxSession
             Internal.CommentOps.EnsureThreadingMetadata(main, reply,
                 parentParaId: parentParaId, resolved: false);
 
-            CommentsVersion++;
             InvalidateProjectionCache();
 
             var created = new List<Anchor>();
@@ -510,7 +508,6 @@ public sealed partial class DocxSession
                 entry.SetAttributeValue(Internal.CommentOps.W15 + "done", resolved ? "1" : "0");
             exPart.PutXDocument();
 
-            CommentsVersion++;
             InvalidateProjectionCache();
             var modified = new List<Anchor>();
             foreach (var affectedComment in main.WordprocessingCommentsPart.GetXDocument().Root!
@@ -603,7 +600,6 @@ public sealed partial class DocxSession
             main.WordprocessingCommentsPart.PutXDocument();
             SweepOrphanedStoryRelationships(main.WordprocessingCommentsPart);
 
-            CommentsVersion++;
             InvalidateProjectionCache();
 
             var created = new List<Anchor>();

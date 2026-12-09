@@ -121,7 +121,7 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
     private readonly WmlToMarkdownConverterSettings _settings;
     private readonly WordprocessingDocument _document;
     private readonly List<Scope> _scopes = new();
-    private readonly Dictionary<string, AnchorTarget> _byKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AnchorTarget Target, Segment Segment)> _byKey = new(StringComparer.Ordinal);
     private XDocument? _styles;
     private int _version;
 
@@ -445,7 +445,7 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
     {
         for (int i = 0; i < segment.Entries.Length; i++)
         {
-            if (_byKey.TryAdd(segment.Entries[i].Anchor.Id, segment.Entries[i])) continue;
+            if (_byKey.TryAdd(segment.Entries[i].Anchor.Id, (segment.Entries[i], segment))) continue;
             // A repeated id: the full walk keeps the first occurrence in document order, which only
             // a full walk can decide. Undo this segment's keys and give up.
             for (int j = 0; j < i; j++) _byKey.Remove(segment.Entries[j].Anchor.Id);
@@ -484,7 +484,7 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
 
     // ── IReadOnlyDictionary ──────────────────────────────────────────────
 
-    public AnchorTarget this[string key] => _byKey[key];
+    public AnchorTarget this[string key] => _byKey[key].Target;
 
     public IEnumerable<string> Keys
     {
@@ -506,8 +506,31 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
 
     public bool ContainsKey(string key) => _byKey.ContainsKey(key);
 
-    public bool TryGetValue(string key, [MaybeNullWhen(false)] out AnchorTarget value) =>
-        _byKey.TryGetValue(key, out value);
+    public bool TryGetValue(string key, [MaybeNullWhen(false)] out AnchorTarget value)
+    {
+        bool found = _byKey.TryGetValue(key, out var entry);
+        value = entry.Target;
+        return found;
+    }
+
+    /// <summary>
+    /// The element <paramref name="key"/>'s entry was indexed from: the first element of the entry's
+    /// block that carries its Unid. Null when the key is not indexed. Valid while the index is current.
+    /// <see cref="AnchorTarget.Resolve"/> walks the part from its start for the first element carrying
+    /// the Unid, which is the same one unless an element copied with its attributes carries the Unid
+    /// in an earlier block: an indexed part repeats no anchor id (the index is not kept otherwise), and
+    /// a Unid derives from its element's ancestors, name, content and place among its siblings.
+    /// </summary>
+    internal XElement? ResolveInBlock(string key)
+    {
+        if (!_byKey.TryGetValue(key, out var entry)) return null;
+        var unid = entry.Target.Unid;
+        foreach (var element in entry.Segment.Block.DescendantsAndSelf())
+        {
+            if ((string?)element.Attribute(PtOpenXml.Unid) == unid) return element;
+        }
+        return null;
+    }
 
     /// <summary>Entries in document order. Throws if the index is refreshed mid-enumeration, as a
     /// dictionary does when modified, so a caller holding the index across an edit cannot silently

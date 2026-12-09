@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -17,15 +18,20 @@ internal sealed class AutomaticParagraphSpacing
     private readonly XElement? _body;
     // Word gives the automatic flags their 14 pt, or, under doNotUseHTMLParagraphAutoSpacing,
     // ignores the flags and adds space after to the next paragraph's space before.
-    private readonly bool _automatic;
+    private bool? _automatic;
+    private readonly Func<bool>? _findAutomatic;
     private readonly bool _additive;
     private readonly Dictionary<XElement, (bool Eligible, int? List)> _facts = new();
-    private readonly Dictionary<XElement, (XElement? Previous, XElement? Next)> _neighbors = new();
-    private readonly HashSet<XElement> _stories = new();
     private readonly ParagraphLineGrid? _lineGrid;
     private List<XElement>? _sections;
 
-    internal AutomaticParagraphSpacing(WordprocessingDocument document)
+    /// <param name="document">The document whose paragraphs this resolves.</param>
+    /// <param name="lineGrid">The document's grid, when the caller has one too.</param>
+    /// <param name="findAutomatic">Says whether any paragraph spacing in the document sets an automatic
+    /// space, when the caller knows a quicker way than reading every story (see
+    /// <see cref="FindAutomatic"/>).</param>
+    internal AutomaticParagraphSpacing(WordprocessingDocument document, ParagraphLineGrid? lineGrid = null,
+        Func<bool>? findAutomatic = null)
     {
         _document = document;
         var main = document.MainDocumentPart!;
@@ -33,16 +39,26 @@ internal sealed class AutomaticParagraphSpacing
         var compatibility = main.DocumentSettingsPart?.GetXDocument().Root?
             .Element(W.compat)?.Element(W.doNotUseHTMLParagraphAutoSpacing);
         _additive = compatibility != null && compatibility.Attribute(W.val).ToBoolean() != false;
-        _lineGrid = _additive ? new ParagraphLineGrid(document) : null;
-        _automatic = !_additive
-            && new[] { main.StyleDefinitionsPart?.GetXDocument(), main.NumberingDefinitionsPart?.GetXDocument() }
-                .Concat(Roots(document).Select(root => root.Document)).Any(x => x?.Descendants(W.spacing)
-                    .Any(s => s.Attribute(W.beforeAutospacing).ToBoolean() == true
-                        || s.Attribute(W.afterAutospacing).ToBoolean() == true) == true);
+        _lineGrid = _additive ? lineGrid ?? new ParagraphLineGrid(document) : null;
+        _findAutomatic = findAutomatic;
+    }
+
+    /// <summary>Whether Word's automatic spacing applies: worked out when a paragraph first needs it,
+    /// as reading every story costs a walk of the whole document.</summary>
+    private bool Automatic => _automatic ??= !_additive && (_findAutomatic ?? (() => FindAutomatic(_document)))();
+
+    /// <summary>Whether a paragraph spacing in the styles, the numbering or a body, header or footer
+    /// story sets an automatic space before or after.</summary>
+    internal static bool FindAutomatic(WordprocessingDocument document)
+    {
+        var main = document.MainDocumentPart!;
+        return new[] { main.StyleDefinitionsPart?.GetXDocument(), main.NumberingDefinitionsPart?.GetXDocument() }
+            .Concat(Roots(document).Select(root => root.Document))
+            .Any(x => x?.Root is { } root && BlockFacts.ReadAutomaticSpacing(root));
     }
 
     // The body, header and footer stories, whose paragraphs this resolves.
-    private static IEnumerable<XElement> Roots(WordprocessingDocument document) =>
+    internal static IEnumerable<XElement> Roots(WordprocessingDocument document) =>
         new OpenXmlPart[] { document.MainDocumentPart! }.Concat(document.MainDocumentPart!.HeaderParts)
             .Concat(document.MainDocumentPart.FooterParts).Select(part => part.GetXDocument().Root).OfType<XElement>();
 
@@ -54,13 +70,15 @@ internal sealed class AutomaticParagraphSpacing
 
     internal void Stamp(XElement source, XElement clone)
     {
-        if (!_automatic && !_additive && ReferenceEquals(source, clone)) return;
+        bool inPlace = ReferenceEquals(source, clone);
         using var originals = source.DescendantsAndSelf(W.p).GetEnumerator();
         using var copies = clone.DescendantsAndSelf(W.p).GetEnumerator();
         while (originals.MoveNext() && copies.MoveNext())
         {
             // Block clones already carry their source facts, including excluded edges.
             if (copies.Current.Attribute(Before) != null) continue;
+            // Stamped in place, a document with no spacing to resolve is left as it is.
+            if (inPlace && !_additive && !Automatic) return;
             copies.Current.SetAttributeValue(Before, Gap(originals.Current, before: true));
             copies.Current.SetAttributeValue(After, Gap(originals.Current, before: false));
             copies.Current.SetAttributeValue(Added, AddedBefore(originals.Current));
@@ -69,7 +87,7 @@ internal sealed class AutomaticParagraphSpacing
 
     private string Gap(XElement paragraph, bool before)
     {
-        if (!_automatic || !Neighbors(paragraph, out var neighbors)) return "-";
+        if (!Automatic || !Neighbors(paragraph, out var neighbors)) return "-";
         var (previous, next) = neighbors;
         // Word prints no automatic space at the start of a story or the end of the body or a cell,
         // but keeps it below the last paragraph of a header or footer.
@@ -101,18 +119,92 @@ internal sealed class AutomaticParagraphSpacing
         return (string?)following?.Element(W.type)?.Attribute(W.val) != "continuous";
     }
 
+    // The blocks either side of the paragraph in its story's block sequence (Blocks), found from the
+    // paragraph outwards: listing the whole story to find them walked the body on every block render.
     private bool Neighbors(XElement paragraph, out (XElement? Previous, XElement? Next) neighbors)
     {
         neighbors = default;
-        if (Story(paragraph) is not { } story || !Facts(paragraph).Eligible) return false;
-        if (_stories.Add(story))
+        if (Story(paragraph) is not { } story || !Facts(paragraph).Eligible || !Listed(paragraph, story)) return false;
+        neighbors = (Adjacent(paragraph, story, next: false), Adjacent(paragraph, story, next: true));
+        return true;
+    }
+
+    // Whether Blocks(story) lists the block: only content controls' content and custom XML lie between them.
+    private static bool Listed(XElement block, XElement story)
+    {
+        var element = block;
+        while (element.Parent is { } parent && !ReferenceEquals(parent, story))
         {
-            var blocks = Blocks(story).ToList();
-            for (int i = 0; i < blocks.Count; i++)
-                if (blocks[i].Name == W.p)
-                    _neighbors[blocks[i]] = (i > 0 ? blocks[i - 1] : null, i + 1 < blocks.Count ? blocks[i + 1] : null);
+            if (parent.Name == W.sdtContent && parent.Parent?.Name == W.sdt) element = parent.Parent;
+            else if (parent.Name == W.customXml) element = parent;
+            else return false;
         }
-        return _neighbors.TryGetValue(paragraph, out neighbors);
+        return element.Parent != null;
+    }
+
+    // The block after (or before) a listed one in its story's sequence, or null at the story's end (start).
+    private static XElement? Adjacent(XElement block, XElement story, bool next)
+    {
+        var element = block;
+        while (true)
+        {
+            for (var sibling = Sibling(element, next); sibling != null; sibling = Sibling(sibling, next))
+                if (Edge(sibling, first: next) is { } found) return found;
+            var parent = element.Parent!;
+            if (ReferenceEquals(parent, story)) return null;
+            if (parent.Name == W.sdtContent)
+            {
+                // A content control lists each of its contents in turn.
+                for (var other = Sibling(parent, next); other != null; other = Sibling(other, next))
+                    if (other.Name == W.sdtContent && EdgeWithin(other, next) is { } found) return found;
+                element = parent.Parent!;
+            }
+            else
+            {
+                element = parent;
+            }
+        }
+    }
+
+    // The first (or last) block Blocks lists for an element of a block sequence, or null when it lists none.
+    private static XElement? Edge(XElement element, bool first)
+    {
+        if (element.Name == W.p || element.Name == W.tbl) return element;
+        if (element.Name == W.customXml) return EdgeWithin(element, first);
+        if (element.Name != W.sdt) return null;
+        for (var content = Child(element, first); content != null; content = Sibling(content, first))
+        {
+            if (content.Name == W.sdtContent && EdgeWithin(content, first) is { } found) return found;
+        }
+        return null;
+    }
+
+    // The first (or last) block Blocks(container) lists.
+    private static XElement? EdgeWithin(XElement container, bool first)
+    {
+        for (var child = Child(container, first); child != null; child = Sibling(child, first))
+        {
+            if (Edge(child, first) is { } found) return found;
+        }
+        return null;
+    }
+
+    // The first (or last) element child.
+    private static XElement? Child(XElement container, bool first)
+    {
+        var node = first ? container.FirstNode : container.LastNode;
+        return node is null or XElement ? (XElement?)node : Sibling(node, first);
+    }
+
+    // The element after (or before) a node among its siblings.
+    private static XElement? Sibling(XNode node, bool next)
+    {
+        for (var sibling = next ? node.NextNode : node.PreviousNode; sibling != null;
+             sibling = next ? sibling.NextNode : sibling.PreviousNode)
+        {
+            if (sibling is XElement element) return element;
+        }
+        return null;
     }
 
     // The body, header, footer or table cell in one of them whose block sequence holds the paragraph.
@@ -127,15 +219,23 @@ internal sealed class AutomaticParagraphSpacing
             || parent.Name == W.tc && !parent.Ancestors(W.txbxContent).Any()) ? parent : null;
     }
 
-    private static IEnumerable<XElement> Blocks(XElement container) => container.Elements().SelectMany(e =>
+    /// <summary>A story's block sequence, whose neighbours Word spaces: its paragraphs and tables, with
+    /// those of content controls and custom XML in their place. <see cref="Neighbors"/> finds a
+    /// paragraph's neighbours in it without listing it; tests compare the two.</summary>
+    internal static IEnumerable<XElement> Blocks(XElement container) => container.Elements().SelectMany(e =>
         e.Name == W.p || e.Name == W.tbl ? new[] { e }
         : e.Name == W.sdt ? e.Elements(W.sdtContent).SelectMany(Blocks)
         : e.Name == W.customXml ? Blocks(e) : Enumerable.Empty<XElement>());
 
+    /// <summary>Test seam: <see cref="Neighbors"/> for a paragraph of <paramref name="story"/>, which
+    /// must list it, or null when it does not.</summary>
+    internal static (XElement? Previous, XElement? Next)? NeighborsForTests(XElement paragraph, XElement story) =>
+        Listed(paragraph, story) ? (Adjacent(paragraph, story, next: false), Adjacent(paragraph, story, next: true)) : null;
+
     private (bool Eligible, int? List) Facts(XElement paragraph)
     {
         if (_facts.TryGetValue(paragraph, out var facts)) return facts;
-        if (!_automatic && !_additive || paragraph.Name != W.p) return default;
+        if (!_additive && !Automatic || paragraph.Name != W.p) return default;
         var properties = FormattingAssembler.ResolveEffectiveParagraphProperties(_document, paragraph);
         var listParagraph = paragraph;
         if (_document.MainDocumentPart?.NumberingDefinitionsPart is { } numbering)

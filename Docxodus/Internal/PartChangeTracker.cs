@@ -102,6 +102,10 @@ internal sealed class PartChangeTracker
     /// (<see cref="BlockFacts"/>).</summary>
     internal Channel ForFacts { get; } = new();
 
+    /// <summary>Changes since the session's render shell copied this part
+    /// (<see cref="RenderShellSources"/>).</summary>
+    internal Channel ForShell { get; } = new();
+
     /// <summary>The tracker for <paramref name="document"/>, attached on first use. A tracker
     /// attached now has seen nothing that happened before, so a consumer must only trust it
     /// from the moment it first read the tree in full.</summary>
@@ -174,6 +178,7 @@ internal sealed class PartChangeTracker
                 ForSnapshot.AddBlock(current);
                 ForIndex.AddBlock(current);
                 ForFacts.AddBlock(current);
+                ForShell.AddBlock(current);
                 return;
             }
             if (parent is null)
@@ -190,5 +195,6 @@ internal sealed class PartChangeTracker
         ForSnapshot.MarkShell();
         ForIndex.MarkShell();
         ForFacts.MarkShell();
+        ForShell.MarkShell();
     }
 }
