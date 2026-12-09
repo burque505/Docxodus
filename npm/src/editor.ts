@@ -4786,6 +4786,10 @@ export class DocxEditor {
   /** How each section starts (`w:type`), by section key, read once a mount. */
   private readonly sectionStarts = new Map<string, string>();
 
+  /** Whether a block is a paragraph of the body itself, not of a table cell or a text box
+   *  (markSectionBreaks), by element. */
+  private readonly bodyParagraphs = new WeakMap<HTMLElement, boolean>();
+
   private hasSectionBreaks(): boolean {
     const keys = new Set(this.editableList().filter((b) => !this.isBandBlock(b) && !textBoxOf(b)).map((b) => this.sectionKeyOf(b)));
     return keys.size > 1;
@@ -4795,7 +4799,15 @@ export class DocxEditor {
    *  starts (`data-section-break`): with Show ¶ it shows Word's "Section Break (…)" there. */
   private markSectionBreaks(): void {
     if (!this.options.paginated || this.closed) return;
-    const body = this.editableList().filter((b) => !this.isBandBlock(b) && !b.closest("td, th") && !textBoxOf(b));
+    // The body's own paragraphs: not a table cell's, nor a text box's (editableList has no band
+    // blocks). Which a block is does not change while it lives, so each is asked once: three
+    // closest() per block ran after every pause in the typing, over every paragraph.
+    const body = this.editableList().filter((b) => {
+      let own = this.bodyParagraphs.get(b);
+      if (own === undefined) this.bodyParagraphs.set(b, own = !b.closest("td, th") && !textBoxOf(b));
+      return own;
+    });
+    const keys = body.map((b) => this.sectionKeyOf(b));
     // An empty paragraph that only carries the break has no line of its own (Word draws its mark
     // after the paragraph before it): that paragraph shows the label (`data-section-break-after`).
     const after = new Map<HTMLElement, string>();
@@ -4803,8 +4815,8 @@ export class DocxEditor {
     for (let i = 0; i < body.length; i++) {
       const block = body[i];
       const next = body[i + 1];
-      const nextKey = next ? this.sectionKeyOf(next) : null;
-      if (!next || nextKey === this.sectionKeyOf(block)) {
+      const nextKey = next ? keys[i + 1] : null;
+      if (!next || nextKey === keys[i]) {
         if (block.hasAttribute("data-section-break")) block.removeAttribute("data-section-break");
         continue;
       }
@@ -4821,7 +4833,7 @@ export class DocxEditor {
       if (block.getAttribute("data-section-break") !== start) block.setAttribute("data-section-break", start);
       const previous = body[i - 1];
       if (previous && block.dataset.sectionMark === "true" && !this.hasVisibleText(block) &&
-        this.sectionKeyOf(previous) === this.sectionKeyOf(block)) {
+        keys[i - 1] === keys[i]) {
         after.set(previous, start);
         moved.add(block);
       }
@@ -8811,8 +8823,9 @@ export class DocxEditor {
     } else {
       // Where the text changed: the first paragraph that differs, at the first character that
       // differs (an undone paste over three paragraphs: where the selection began). A step that
-      // changed no text (formatting, a style) keeps the caret where it was.
-      const blocks = this.editableList();
+      // changed no text (formatting, a style) keeps the caret where it was. (The body's blocks are
+      // blocksAfter: only the header and footer bands were repainted since, which it leaves out.)
+      const blocks = blocksAfter;
       const changed = blocksBefore ? timed("undo:caret", () => firstBlockChange(blocksBefore, blocks)) : null;
       if (changed) {
         const at = blocks[changed.index];
@@ -12799,16 +12812,35 @@ export class DocxEditor {
     return this.viewport.fitsOnePage;
   }
 
-  /** Word count over the body's editable text. */
+  /** Each block's word count, with the text (`textContent`) it was counted from, and whether it is a
+   *  note's (see wordCount). */
+  private readonly blockWords = new WeakMap<HTMLElement, { text: string; words: number; inNotes: boolean }>();
+
+  /** Word count over the body's editable text. The status bar asks after every edit and typing pause:
+   *  counting every paragraph of a long document afresh each time was a few hundred milliseconds
+   *  on a slow PC (a pause after each Undo and each burst of typing), so a block is counted again
+   *  only when its text changed. */
   wordCount(): number {
     let count = 0;
+    const active = this.activeBlock;
     for (const block of this.editableList()) {
+      let known = this.blockWords.get(block);
       // Notes are not body words in either view (the paginator's per-page note block carries
       // the "page-footnotes" class; the continuous view's sections are ".footnotes"/".endnotes").
-      if (block.closest('.footnotes, .endnotes, [class$="-footnotes"], [class$="-endnotes"]')) continue;
-      const text = blockContentText(block);
-      const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu);
-      count += words ? words.length : 0;
+      // A block is in a note or not for as long as it lives: asked once.
+      if (known?.inNotes) continue;
+      // The same element with the same text has the same words: a paragraph the session changed is
+      // rendered as a new element, and the one being typed in is counted every time (typing can
+      // change its words without changing its text, a line break between two words).
+      const text = block.textContent ?? "";
+      if (block === active || !known || known.text !== text) {
+        const inNotes = known?.inNotes ?? !!block.closest('.footnotes, .endnotes, [class$="-footnotes"], [class$="-endnotes"]');
+        const words = inNotes ? null : blockContentText(block).match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu);
+        known = { text, words: words ? words.length : 0, inNotes };
+        this.blockWords.set(block, known);
+        if (inNotes) continue;
+      }
+      count += known.words;
     }
     return count;
   }
@@ -13823,7 +13855,7 @@ export class DocxEditor {
         placeCaretAtOffset(target, caretAtEnd ? (target.textContent ?? "").length : 0);
       }
     }
-    this.syncRegionToBody(this.activeBlock ?? undefined);
+    timed("reconcile:region", () => this.syncRegionToBody(this.activeBlock ?? undefined));
     this.gutter?.schedule();
   }
 
@@ -13849,43 +13881,51 @@ export class DocxEditor {
    * notes changed, or very many paragraphs changed.
    */
   private reconcileInPlace(): boolean {
-    this.refreshAnchorMap();
-    const plan = JSON.parse(this.renderPlanJson()) as RenderPlan & { error?: string };
+    timed("reconcile:anchors", () => this.refreshAnchorMap());
+    const plan = timed("reconcile:plan", () => JSON.parse(this.renderPlanJson()) as RenderPlan & { error?: string });
     if (plan.error) return this.bail(`plan error: ${plan.error}`);
     const notesKey = DocxEditor.notesKeyOf(plan);
     if (this.planNotesKey === null || notesKey !== this.planNotesKey) return this.bail("page view: notes changed (or not known)");
     // A paragraph split across pages is there twice (one piece on each page): count it once.
     const count = new Map<string, number>();
     const oldNodes: HTMLElement[] = [];
-    for (const el of this.bodyUnitNodes()) {
-      const unid = el.getAttribute("data-anchor") ?? "";
-      const n = (count.get(unid) ?? 0) + 1;
-      count.set(unid, n);
-      if (n === 1) oldNodes.push(el);
-    }
-    const diff = diffUnits(oldNodes.map(DocxEditor.domTokenOf), plan.body);
+    timed("reconcile:nodes", () => {
+      for (const el of this.bodyUnitNodes()) {
+        const unid = el.getAttribute("data-anchor") ?? "";
+        const n = (count.get(unid) ?? 0) + 1;
+        count.set(unid, n);
+        if (n === 1) oldNodes.push(el);
+      }
+    });
+    const diff = timed("reconcile:diff", () => diffUnits(oldNodes.map(DocxEditor.domTokenOf), plan.body));
     const n = diff.substituted.length;
     const shape = `+${diff.added.length} -${diff.removed.length} ~${n} moved=${diff.moved.length}`;
     if (diff.moved.length > 0) return this.bail(`page view: ${shape}`);
     if (diff.added.length !== n || diff.removed.length !== n) return this.reconcileStructural(plan, oldNodes, count, diff, shape);
     if (n > 200) return this.bail(`page view: ${n} paragraphs changed`);
     const swaps: Array<{ old: HTMLElement; fresh: HTMLElement }> = [];
-    for (const { oldIndex, newIndex } of diff.substituted) {
-      const old = oldNodes[oldIndex]!;
-      if ((count.get(old.getAttribute("data-anchor") ?? "") ?? 0) > 1) return this.bail("page view: a changed paragraph is split across pages");
-      if (DocxEditor.domKindOf(old) !== "p" || ["li", "tbl", "tr", "tc"].includes(plan.body[newIndex]!.kind)) return this.bail("page view: a table or list item changed");
-      const fresh = this.renderInto(plan.body[newIndex]!.id);
-      if (!fresh || !fresh.hasAttribute("data-anchor")) return this.bail(`page view: unrenderable ${plan.body[newIndex]!.id}`);
-      fresh.removeAttribute("xmlns");
-      swaps.push({ old, fresh });
-    }
-    for (const { old, fresh } of swaps) {
-      const wasActive = this.activeBlock === old;
-      if (!this.replaceNode(old, fresh)) return this.bail("page view: swap failed");
-      this.wireBlock(fresh);
-      this.maybeRenumberNotes(fresh);
-      if (wasActive) this.activeBlock = fresh;
-    }
+    const endRender = startSpan("reconcile:render");
+    try {
+      for (const { oldIndex, newIndex } of diff.substituted) {
+        const old = oldNodes[oldIndex]!;
+        if ((count.get(old.getAttribute("data-anchor") ?? "") ?? 0) > 1) return this.bail("page view: a changed paragraph is split across pages");
+        if (DocxEditor.domKindOf(old) !== "p" || ["li", "tbl", "tr", "tc"].includes(plan.body[newIndex]!.kind)) return this.bail("page view: a table or list item changed");
+        const fresh = this.renderInto(plan.body[newIndex]!.id);
+        if (!fresh || !fresh.hasAttribute("data-anchor")) return this.bail(`page view: unrenderable ${plan.body[newIndex]!.id}`);
+        fresh.removeAttribute("xmlns");
+        swaps.push({ old, fresh });
+      }
+    } finally { endRender(); }
+    const endSwap = startSpan("reconcile:swap");
+    try {
+      for (const { old, fresh } of swaps) {
+        const wasActive = this.activeBlock === old;
+        if (!this.replaceNode(old, fresh)) return this.bail("page view: swap failed");
+        this.wireBlock(fresh);
+        this.maybeRenumberNotes(fresh);
+        if (wasActive) this.activeBlock = fresh;
+      }
+    } finally { endSwap(); }
     if (this.activeBlock && !this.activeBlock.isConnected) this.activeBlock = null;
     this.lastReconcileFallback = null;
     return true;
