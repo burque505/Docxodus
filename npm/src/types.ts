@@ -1830,6 +1830,12 @@ export interface DocxodusWasmExports {
      *  anchor-map refresh without marshaling the whole markdown projection.
      *  Optional: absent on older WASM bundles. */
     ListAnchors?: (handle: number) => string;
+    /** The anchor index's keys alone (a JSON string array), those outside the body
+     *  first: set each under its unid (the text after its second `:`) in order and a
+     *  unid several parts share resolves to the body's anchor. `null` when the keys
+     *  are not `kind:scope:unid` (read ListAnchors then). Optional: absent on older
+     *  WASM bundles. */
+    ListAnchorIds?: (handle: number) => string;
     /** Batch block render: `anchorIdsJson` is a JSON string array; returns a JSON
      *  object mapping each id to its HTML element (null when unresolvable), or
      *  `{"error": …}` on total failure — parse and check for `error`. One throwaway

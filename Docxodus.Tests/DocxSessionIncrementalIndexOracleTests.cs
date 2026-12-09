@@ -1149,6 +1149,87 @@ public class DocxSessionIncrementalIndexOracleTests
         Assert.True(large < 16 * 1024, $"{large} bytes per step at 4,000 paragraphs");
     }
 
+    // An Undo makes every part a new tree, so the index is built from scratch after it. It takes each
+    // block's entries, and whether the block has anything for the Unid pass to assign, from what is
+    // remembered about the block's XML (BlockFacts), and reads only blocks the Undo changed: before,
+    // it walked every element of the document again (most of an Undo's index time on a long one).
+    [Fact]
+    public void Index_rebuild_after_undo_or_redo_reads_no_block_it_has_read_before()
+    {
+        using var session = new DocxSession(Paragraphs(200));
+        var anchors = Anchors(session, "p");
+        Assert.True(session.ReplaceText(anchors[50], "Edited.").Success);
+        _ = session.AnchorIndex();
+
+        Assert.True(session.Undo());
+        IncrementalAnchorIndex.BlocksReadForTests = 0;
+        BlockFacts.ReadsForTests = 0;
+        _ = session.AnchorIndex();
+        Assert.Equal(0, IncrementalAnchorIndex.BlocksReadForTests);
+        Assert.Equal(0, BlockFacts.ReadsForTests);
+        AssertOracles(session, "after the undo");
+
+        Assert.True(session.Redo());
+        IncrementalAnchorIndex.BlocksReadForTests = 0;
+        BlockFacts.ReadsForTests = 0;
+        _ = session.AnchorIndex();
+        Assert.Equal(0, IncrementalAnchorIndex.BlocksReadForTests);
+        Assert.Equal(0, BlockFacts.ReadsForTests);
+        AssertOracles(session, "after the redo");
+    }
+
+    // A paragraph's kind also reads its style chain, so the entries remembered for a block hold only
+    // under the same list styles (IncrementalAnchorIndex.AnchorContext). A style edit that makes
+    // paragraphs list items must read them again, and so must its Undo and Redo, whose rebuilds
+    // reuse what is remembered for every block they did not change.
+    [Fact]
+    public void Remembered_index_entries_follow_the_list_styles()
+    {
+        using var session = new DocxSession(PlainAndNumberedStyles());
+        int ListItems() => session.AnchorIndex().Values.Count(t => t.Anchor.Scope == "body" && t.Anchor.Kind == "li");
+        Assert.Equal(0, ListItems());
+
+        Assert.True(session.SetStyle(new StyleDefinitionOp { StyleId = "Plain", BasedOn = "Numbered" }).Success);
+        Assert.Equal(5, ListItems());
+        AssertOracles(session, "after the style edit");
+
+        Assert.True(session.Undo());
+        Assert.Equal(0, ListItems());
+        AssertOracles(session, "after its undo");
+
+        Assert.True(session.Redo());
+        Assert.Equal(5, ListItems());
+        AssertOracles(session, "after its redo");
+    }
+
+    /// <summary>Five paragraphs in a "Plain" style, beside a "Numbered" style that numbers its
+    /// paragraphs.</summary>
+    private static byte[] PlainAndNumberedStyles()
+    {
+        const string ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            using (var writer = new StreamWriter(main.AddNewPart<StyleDefinitionsPart>().GetStream(FileMode.Create, FileAccess.Write)))
+                writer.Write(
+                    $"<w:styles {ns}>" +
+                    "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>" +
+                    "<w:style w:type=\"paragraph\" w:styleId=\"Numbered\"><w:name w:val=\"Numbered\"/><w:basedOn w:val=\"Normal\"/>" +
+                    "<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>" +
+                    "<w:style w:type=\"paragraph\" w:styleId=\"Plain\"><w:name w:val=\"Plain\"/><w:basedOn w:val=\"Normal\"/></w:style>" +
+                    "</w:styles>");
+            main.AddNewPart<DocumentSettingsPart>().Settings = new DocumentFormat.OpenXml.Wordprocessing.Settings();
+            var body = new StringBuilder();
+            for (var p = 1; p <= 5; p++)
+                body.Append($"<w:p><w:pPr><w:pStyle w:val=\"Plain\"/></w:pPr><w:r><w:t>Plain {p}.</w:t></w:r></w:p>");
+            using (var writer = new StreamWriter(main.GetStream(FileMode.Create, FileAccess.Write)))
+                writer.Write($"<w:document {ns}><w:body>{body}<w:sectPr/></w:body></w:document>");
+            doc.Save();
+        }
+        return stream.ToArray();
+    }
+
     private static byte[] TinyPng() => Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
 

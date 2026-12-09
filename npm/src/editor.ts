@@ -375,6 +375,7 @@ export interface DocxEditorExports {
     ListRenderedBlocks?: (handle: number, renderTrackedChanges: boolean) => string;
     ListNotes?: (handle: number, endnotes: boolean) => string;
     ListAnchors?: (handle: number) => string;
+    ListAnchorIds?: (handle: number) => string;
     RenderBlocksHtml?: (
       handle: number,
       anchorIdsJson: string,
@@ -4564,6 +4565,18 @@ export class DocxEditor {
    */
   private refreshAnchorMap(): void {
     const bridge = this.exports.DocxSessionBridge;
+    // ListAnchorIds is the same map in a third of the bytes (this refresh runs after every Undo):
+    // every anchor id, those outside the body first, so setting each under its unid in order
+    // leaves the body's anchor for a unid the body shares, and otherwise the last part's — the
+    // rule below. Null when the ids are not kind:scope:unid: then the index itself is read.
+    if (typeof bridge.ListAnchorIds === "function") {
+      const ids = JSON.parse(bridge.ListAnchorIds(this.handle)) as string[] | null;
+      if (ids) {
+        this.unidToFullId.clear();
+        for (const id of ids) this.unidToFullId.set(id.slice(id.indexOf(":", id.indexOf(":") + 1) + 1), id);
+        return;
+      }
+    }
     // ListAnchors returns the same {anchorIndex} object WITHOUT the markdown payload —
     // marshaling the full projection (a couple hundred KB on a real document) made
     // this refresh the single biggest term of every incremental repaint.

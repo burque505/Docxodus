@@ -42,14 +42,42 @@ namespace Docxodus.Internal;
 /// </remarks>
 internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, AnchorTarget>
 {
+    /// <summary>What a block's entries depend on besides the block's own XML: the scope and part
+    /// they name, the settings, and which styles make a paragraph a list item
+    /// (<see cref="WmlToMarkdownConverter.ListStyleKey"/>).</summary>
+    internal sealed record AnchorContext(string Scope, string PartUri, WmlToMarkdownConverterSettings Settings,
+        string ListStyles);
+
+    /// <summary>
+    /// What indexing one block found, in one <see cref="AnchorContext"/>. Remembered with the block's
+    /// other facts (<see cref="BlockFacts"/>): an Undo makes every part a new tree copied from blocks
+    /// indexed before, and the rebuild after it then reads only the blocks that changed, where it
+    /// walked every element of the document (most of an Undo's index time on a long document).
+    /// </summary>
+    internal sealed class BlockAnchors
+    {
+        internal required AnchorContext Context { get; init; }
+
+        /// <summary>The block's entries in walk order. Never changed once built, so any number of
+        /// indexes can hold the same array.</summary>
+        internal required AnchorTarget[] Entries { get; init; }
+
+        internal required string? BlockId { get; init; }
+
+        internal required bool HasContentControl { get; init; }
+
+        /// <summary>The block projects text box content, which takes the whole document's patch.</summary>
+        internal required bool HasTextbox { get; init; }
+    }
+
     private sealed class Segment
     {
-        internal Segment(XElement block, string scopeName, AnchorTarget[] entries, bool hasContentControl)
+        internal Segment(XElement block, string scopeName, BlockAnchors anchors)
         {
             Block = block;
-            Entries = entries;
-            HasContentControl = hasContentControl;
-            BlockId = WmlToMarkdownConverter.BlockAnchorId(block, scopeName);
+            Entries = anchors.Entries;
+            HasContentControl = anchors.HasContentControl;
+            BlockId = anchors.BlockId;
             NoteId = scopeName is "fn" or "en" ? (string?)block.Attribute(W.id) : null;
         }
 
@@ -79,6 +107,7 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
         internal required XDocument Document { get; init; }
         internal required XElement Container { get; init; }
         internal required PartChangeTracker Tracker { get; init; }
+        internal required AnchorContext Context { get; init; }
         internal LinkedList<Segment> Segments { get; } = new();
         internal Dictionary<XElement, Segment> SegmentOf { get; } = new(ReferenceEqualityComparer.Instance);
 
@@ -127,24 +156,29 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
         var main = document.MainDocumentPart
             ?? throw new InvalidOperationException("Document has no MainDocumentPart.");
         var index = new IncrementalAnchorIndex(document, settings) { _trackPatchChanges = trackPatchChanges };
+        var listStyles = WmlToMarkdownConverter.ListStyleKey(main);
         foreach (var (name, part) in WmlToMarkdownConverter.ProjectedScopes(main, settings))
         {
             var xml = part.GetXDocument();
             var root = xml.Root!;
-            UnidHelper.AssignToAllElementsDeterministic(root);
+            // After an Undo every element already has its Unid; asking each block, which mostly
+            // remembers the answer, is far cheaper than the whole-tree walk that finds nothing.
+            if (!NothingToAssign(root)) UnidHelper.AssignToAllElementsDeterministic(root);
             if (root.Annotation<OpenXmlPart>() == null) root.AddAnnotation(part);
             // Trust the tracker from here on: everything before this point is read in full below.
             var tracker = PartChangeTracker.For(xml);
             tracker.ForIndex.Activate();
             var container = PartChangeTracker.ContainerOf(xml)!;
+            var partUri = part.Uri.ToString();
             var scope = new Scope
             {
                 Name = name,
                 Part = part,
-                PartUri = part.Uri.ToString(),
+                PartUri = partUri,
                 Document = xml,
                 Container = container,
                 Tracker = tracker,
+                Context = new AnchorContext(name, partUri, settings, listStyles),
             };
             index._scopes.Add(scope);
             if (HasShellAnchor(root, container, name, settings))
@@ -329,25 +363,82 @@ internal sealed class IncrementalAnchorIndex : IReadOnlyDictionary<string, Ancho
         return null;
     }
 
-    /// <summary>The entries of one block, or null when it repeats an id within itself.</summary>
+    /// <summary>The entries of one block: remembered ones when the block's XML was indexed before in
+    /// the same context (<see cref="BlockAnchors"/>), otherwise read from it.</summary>
     private Segment? BuildSegment(Scope scope, XElement block)
     {
-        bool hasContentControl = false;
-        if (WmlToMarkdownConverter.IsSkippedNoteBlock(block, scope.Name))
-            return new Segment(block, scope.Name, Array.Empty<AnchorTarget>(), block.DescendantsAndSelf(W.sdt).Any());
+        var facts = BlockFacts.Of(block);
+        if (facts?.Anchors is not { } anchors || !anchors.Context.Equals(scope.Context))
+        {
+            anchors = ReadAnchors(scope, block, facts);
+            if (facts is not null) facts.Anchors = anchors;
+        }
+        if (anchors.HasTextbox) _hasProjectedTextboxes = true;
+        return new Segment(block, scope.Name, anchors);
+    }
 
+    /// <summary>Test seam, per thread: how many blocks' entries were read from their XML rather
+    /// than remembered.</summary>
+    [ThreadStatic]
+    internal static int BlocksReadForTests;
+
+    private BlockAnchors ReadAnchors(Scope scope, XElement block, BlockFacts.Facts? facts)
+    {
+        BlocksReadForTests++;
+        // A reserved note contributes no entries, whatever it holds.
+        bool skipped = WmlToMarkdownConverter.IsSkippedNoteBlock(block, scope.Name);
+        bool hasContentControl = false, hasTextbox = false, unidsComplete = true;
         List<AnchorTarget>? entries = null;
         foreach (var el in block.DescendantsAndSelf())
         {
             if (el.Name == W.sdt) hasContentControl = true;
-            if (el.Name == W.txbxContent) _hasProjectedTextboxes = true;
+            if (el.Attribute(PtOpenXml.Unid) is null) unidsComplete = false;
+            if (skipped) continue;
+            if (el.Name == W.txbxContent) hasTextbox = true;
             var id = WmlToMarkdownConverter.AnchorKeyFor(el, scope.Name, _settings, out var kind, out var unid);
             if (id is null) continue;
             entries ??= new List<AnchorTarget>();
             entries.Add(WmlToMarkdownConverter.CreateAnchorTarget(
                 el, id, kind!, scope.Name, unid!, scope.PartUri, enrich: false, _document));
         }
-        return new Segment(block, scope.Name, entries?.ToArray() ?? Array.Empty<AnchorTarget>(), hasContentControl);
+        if (facts is not null)
+        {
+            // (read on the way, for the next rebuild's NothingToAssign)
+            facts.UnidsComplete = unidsComplete;
+            facts.HasContentControl = hasContentControl;
+        }
+        return new BlockAnchors
+        {
+            Context = scope.Context,
+            Entries = entries?.ToArray() ?? Array.Empty<AnchorTarget>(),
+            BlockId = WmlToMarkdownConverter.BlockAnchorId(block, scope.Name),
+            HasContentControl = hasContentControl,
+            HasTextbox = hasTextbox,
+        };
+    }
+
+    /// <summary>Whether <see cref="UnidHelper.AssignToAllElementsDeterministic"/> would leave
+    /// <paramref name="root"/>'s tree exactly as it is: every element below the root carries a Unid,
+    /// and none is a content control (whose Unid that pass rewrites from its native id). Each block
+    /// answers for itself, mostly from memory (<see cref="BlockFacts.IdentityComplete"/>); the few
+    /// elements outside the blocks are read.</summary>
+    private static bool NothingToAssign(XElement root)
+    {
+        var container = PartChangeTracker.ContainerOf(root.Document!);
+        if (container is null) return false;
+        if (!ReferenceEquals(container, root))
+        {
+            if (container.Attribute(PtOpenXml.Unid) is null) return false;
+            foreach (var child in root.Elements())
+            {
+                if (ReferenceEquals(child, container)) continue;
+                foreach (var el in child.DescendantsAndSelf())
+                    if (el.Attribute(PtOpenXml.Unid) is null || el.Name == W.sdt) return false;
+            }
+        }
+        foreach (var block in container.Elements())
+            if (!BlockFacts.IdentityComplete(block)) return false;
+        return true;
     }
 
     private bool Add(Scope scope, Segment segment, LinkedListNode<Segment>? after)

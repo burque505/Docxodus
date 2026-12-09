@@ -177,6 +177,16 @@ public static partial class DocxSessionBridge
     public static string ListAnchors(int handle) => DocxSessionOps.ListAnchors(handle);
 
     /// <summary>
+    /// The anchor index's keys alone as a JSON array, those outside the body first: set each under
+    /// its unid (the text after its second <c>':'</c>) in order and a unid several parts share
+    /// resolves to the body's anchor. <c>null</c> when the keys are not <c>kind:scope:unid</c>
+    /// (read <see cref="ListAnchors"/> then). The editor's anchor-map refresh after an Undo, in a
+    /// third of <see cref="ListAnchors"/>' bytes.
+    /// </summary>
+    [JSExport]
+    public static string ListAnchorIds(int handle) => DocxSessionOps.ListAnchorIds(handle);
+
+    /// <summary>
     /// Batch block render: <paramref name="anchorIdsJson"/> is a JSON string array of
     /// anchor ids; returns a JSON object mapping each id to its HTML element (null for
     /// an id that failed to resolve). One throwaway document and one converter run for

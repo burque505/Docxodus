@@ -9,10 +9,12 @@ namespace Docxodus.Internal;
 
 /// <summary>
 /// Facts about a part's top-level block that depend on nothing but the block's own XML (its content
-/// hash, the note references in it), remembered so a render plan reads them again only for blocks
-/// that changed. On a 3,800-paragraph novel the plan hashed every paragraph and walked the whole body
-/// twice for note references on every call, most of its time; an Undo, which makes the part a new
-/// tree, made it do so even when one paragraph had changed.
+/// hash, the note references in it, whether every element has its Unid), or that carry what else
+/// they depend on (the block's anchor index entries, <see cref="IncrementalAnchorIndex.BlockAnchors"/>),
+/// remembered so a render plan or an anchor index reads them again only for blocks that changed. On a
+/// 3,800-paragraph novel the plan hashed every paragraph and walked the whole body twice for note
+/// references on every call, and the index walked every element twice after each Undo, most of their
+/// time: an Undo makes the part a new tree, so both did so even when one paragraph had changed.
 /// </summary>
 /// <remarks>
 /// <para>One <see cref="Facts"/> record describes one piece of XML, and is shared by what is known to
@@ -47,6 +49,16 @@ internal static class BlockFacts
     {
         internal string? ContentHash;
         internal NoteRef[]? NoteRefs;
+
+        /// <summary>Every element (the block included) carries a <c>pt:Unid</c>.</summary>
+        internal bool? UnidsComplete;
+
+        /// <summary>A <c>w:sdt</c> is among the elements (the block included).</summary>
+        internal bool? HasContentControl;
+
+        /// <summary>What the session's anchor index holds for the block, under the context it was
+        /// read in (<see cref="IncrementalAnchorIndex"/>).</summary>
+        internal IncrementalAnchorIndex.BlockAnchors? Anchors;
     }
 
     /// <summary>What one live part tree remembers, as an annotation on the tree: the records of its
@@ -72,8 +84,8 @@ internal static class BlockFacts
         internal Dictionary<XNode, Facts> ByBlock { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
-    /// <summary>Test seam: how many content hashes and note-reference lists have been worked out from
-    /// XML on this thread, rather than remembered.</summary>
+    /// <summary>Test seam: how many content hashes, note-reference lists and Unid checks have been
+    /// worked out from XML on this thread, rather than remembered.</summary>
     [ThreadStatic]
     internal static int ReadsForTests;
 
@@ -90,6 +102,42 @@ internal static class BlockFacts
     {
         if (FactsOf(block) is not { } facts) return ReadNoteRefs(block);
         return facts.NoteRefs ??= ReadNoteRefs(block);
+    }
+
+    /// <summary>The record of live top-level block <paramref name="block"/>, for a caller to read and
+    /// fill in its own facts: they must depend on nothing but the block's XML, or carry what else they
+    /// depend on with them. Null when <paramref name="block"/> is not a top-level block of a part tree.</summary>
+    internal static Facts? Of(XElement block) => FactsOf(block);
+
+    /// <summary>Whether every element of <paramref name="block"/> (itself included) carries a Unid and
+    /// none is a content control: then <see cref="UnidHelper.AssignToAllElementsDeterministic"/> has
+    /// nothing to change in it.</summary>
+    internal static bool IdentityComplete(XElement block)
+    {
+        // A tree that has no record yet and no undo snapshot (a document just opened) is only read,
+        // stopping at the first element that fails: the assignment that then follows would change
+        // nearly every block, and a tracker attached now would be told of every Unid it adds.
+        var document = block.Document;
+        var facts = document is not null
+            && (document.Annotation<LiveFacts>() is not null || document.Annotation<PartSnapshotCache.State>() is not null)
+            ? FactsOf(block)
+            : null;
+        if (facts?.UnidsComplete is { } known && facts.HasContentControl is { } knownControl)
+            return known && !knownControl;
+        ReadsForTests++;
+        bool complete = true, control = false;
+        foreach (var e in block.DescendantsAndSelf())
+        {
+            if (e.Attribute(PtOpenXml.Unid) is null) complete = false;
+            if (e.Name == W.sdt) control = true;
+            if (facts is null && (!complete || control)) return false;
+        }
+        if (facts is not null)
+        {
+            facts.UnidsComplete = complete;
+            facts.HasContentControl = control;
+        }
+        return complete && !control;
     }
 
     /// <summary>The records <paramref name="document"/>'s blocks keep of their own, current as of now,

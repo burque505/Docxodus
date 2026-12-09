@@ -2932,6 +2932,38 @@ internal static class DocxSessionJson
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Every key of the anchor index as a JSON array of strings, those outside the body first and
+    /// the body's after them, each group in index order: the editor's unid → anchor map in a third
+    /// of <see cref="SerializeAnchorIndex"/>'s bytes. A client that sets each id under its unid (the
+    /// text after the id's second <c>':'</c>), in order, ends with the map it built from the
+    /// index before: a unid that several parts share (Word's empty default, first and even header
+    /// stories, say) resolves to the body's anchor when the body has one, otherwise to the last
+    /// part's. <c>null</c> when a key does not end in its entry's own unid that way (an index keyed
+    /// other than <c>kind:scope:unid</c>): the client then reads <see cref="SerializeAnchorIndex"/>.
+    /// </summary>
+    public static string SerializeAnchorIds(IReadOnlyDictionary<string, AnchorTarget> index)
+    {
+        var sb = new StringBuilder(2 + index.Count * 48);
+        sb.Append('[');
+        bool first = true;
+        foreach (bool body in new[] { false, true })
+        {
+            foreach (var kv in index)
+            {
+                if ((kv.Value.Anchor.Scope == "body") != body) continue;
+                var key = kv.Key;
+                int scopeStart = key.IndexOf(':') + 1;
+                int unidStart = scopeStart == 0 ? -1 : key.IndexOf(':', scopeStart) + 1;
+                if (unidStart <= 0 || !key.AsSpan(unidStart).SequenceEqual(kv.Value.Unid)) return "null";
+                if (!first) sb.Append(',');
+                first = false;
+                AppendJsonString(sb, key);
+            }
+        }
+        return sb.Append(']').ToString();
+    }
+
     public static string SerializeRenderPlan(RenderPlan plan)
     {
         // (each value goes in as it is, not as a string of its own: a long document's plan is ~400 KB,

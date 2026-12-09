@@ -481,6 +481,14 @@ internal static class DocxSessionOps
     public static string ListAnchors(int handle) =>
         DocxSessionJson.SerializeAnchorIndex(SessionRegistry.Get(handle).AnchorIndex());
 
+    /// <summary>
+    /// The anchor index's keys alone, the body's last: the editor's unid → anchor map, which it
+    /// reads again after every Undo, in a third of <see cref="ListAnchors"/>' bytes. See
+    /// <see cref="DocxSessionJson.SerializeAnchorIds"/>.
+    /// </summary>
+    public static string ListAnchorIds(int handle) =>
+        DocxSessionJson.SerializeAnchorIds(SessionRegistry.Get(handle).AnchorIndex());
+
     public static string ProjectAnchor(int handle, string anchorId, ProjectionDepth? depth,
         PageCitationRequest? citationRequest = null) =>
         DocxSessionJson.SerializeProjection(

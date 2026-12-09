@@ -715,19 +715,46 @@ public static class WmlToMarkdownConverter
         if (part?.OpenXmlPackage is not WordprocessingDocument wDoc) return false;
         var stylesRoot = wDoc.MainDocumentPart?.StyleDefinitionsPart?.GetXDocument().Root;
         if (stylesRoot is null) return false;
+        return StyleChainHasNumPr(styleId,
+            id => stylesRoot.Elements(W.style).FirstOrDefault(s => (string?)s.Attribute(W.styleId) == id));
+    }
 
+    /// <summary>Whether the style <paramref name="styleId"/>, or one it is based on, gives a paragraph
+    /// numbering: <see cref="IsListItem"/>'s test for a paragraph with no numbering of its own.
+    /// <paramref name="find"/> returns the first style with an id, or null.</summary>
+    private static bool StyleChainHasNumPr(string styleId, Func<string, XElement?> find)
+    {
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        var current = styleId;
+        string? current = styleId;
         for (int i = 0; i < 16 && current is not null; i++)
         {
             if (!visited.Add(current)) return false;  // cycle
-            var style = stylesRoot.Elements(W.style)
-                .FirstOrDefault(s => (string?)s.Attribute(W.styleId) == current);
+            var style = find(current);
             if (style is null) return false;
             if (style.Element(W.pPr)?.Element(W.numPr) != null) return true;
             current = (string?)style.Element(W.basedOn)?.Attribute(W.val);
         }
         return false;
+    }
+
+    /// <summary>
+    /// The ids of every style <see cref="IsListItem"/> makes a paragraph styled with it a list item,
+    /// sorted, as one string: everything a paragraph's kind reads beyond its own XML. Equal keys mean
+    /// any paragraph gets the same <see cref="KindFor"/>.
+    /// </summary>
+    internal static string ListStyleKey(MainDocumentPart main)
+    {
+        var stylesRoot = main.StyleDefinitionsPart?.GetXDocument().Root;
+        if (stylesRoot is null) return string.Empty;
+        var firstById = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (var style in stylesRoot.Elements(W.style))
+            if ((string?)style.Attribute(W.styleId) is { } id) firstById.TryAdd(id, style);
+        var listStyles = new List<string>();
+        foreach (var id in firstById.Keys)
+            if (StyleChainHasNumPr(id, key => firstById.GetValueOrDefault(key))) listStyles.Add(id);
+        listStyles.Sort(StringComparer.Ordinal);
+        // (no XML text can hold U+0000, so the ids cannot run together)
+        return string.Join('\0', listStyles);
     }
 
     // ------------------------------------------------------------------
