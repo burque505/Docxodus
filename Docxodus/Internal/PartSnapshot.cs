@@ -33,6 +33,11 @@ internal sealed class FrozenBlock
     internal XNode Node { get; }
 
     internal long Bytes => _bytes ??= XmlMemoryEstimator.Estimate(Node);
+
+    /// <summary>What a render plan has learned about <see cref="Node"/>'s XML (its content hash, its
+    /// note references), shared with the live block it was copied from while that block holds the same
+    /// XML (<see cref="BlockFacts"/>); null until something is.</summary>
+    internal BlockFacts.Facts? Facts { get; set; }
 }
 
 /// <summary>
@@ -158,11 +163,14 @@ internal sealed class PartSnapshot
             var chunkByFirst = state.ChunkByFirst;
             var pending = state.Scratch;
             pending.Clear();
+            // A copy holds the XML its block holds now, so it can share what is known about it.
+            var remembered = BlockFacts.Remembered(document);
             for (var node = container.FirstNode; node is not null; node = node.NextNode)
             {
                 if (!state.FrozenByLive.TryGetValue(node, out var frozen))
                 {
                     frozen = new FrozenBlock(PartSnapshotCache.CloneNode(node));
+                    if (remembered is not null && remembered.TryGetValue(node, out var facts)) frozen.Facts = facts;
                     state.FrozenByLive[node] = frozen;
                 }
                 pending.Add(frozen);

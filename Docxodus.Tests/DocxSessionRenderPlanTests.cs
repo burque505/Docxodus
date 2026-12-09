@@ -163,6 +163,121 @@ public class DocxSessionRenderPlanTests
         Assert.Equal(origNoteUnit.Sig, shiftedNoteUnit.Sig);
     }
 
+    // The plan remembers each block's content hash and note references (BlockFacts): on the block's
+    // frozen copy in the undo snapshots, or on the live block until it changes, and reads them again
+    // only for blocks changed since. Undo and Redo make the body a new tree copied from frozen
+    // blocks, so the plan after them takes nearly every fact from memory. Its answers must be the
+    // ones read afresh: a stale signature would leave a changed paragraph on screen as it was, a
+    // stale reference list misnumber notes.
+    [Fact]
+    public void DS315_RememberedBlockFacts_MatchFreshOnes_AcrossEditsUndoRedo()
+    {
+        using var session = new DocxSession(DocxSession.CreateBlankDocxBytes());
+        session.ReplaceText(session.ListBlocks().Body[0].Id, "Paragraph 1.");
+        for (int i = 2; i <= 6; i++)
+            session.InsertParagraph(session.ListBlocks().Body[^1].Id, Position.After, $"Paragraph {i}.");
+        AssertPlanFresh(session);
+
+        var sigBefore = session.ListBlocks().Body[2].Sig;
+        Assert.True(session.ReplaceText(session.ListBlocks().Body[2].Id, "Paragraph 3, edited.").Success);
+        AssertPlanFresh(session);
+        var sigEdited = session.ListBlocks().Body[2].Sig;
+        Assert.NotEqual(sigBefore, sigEdited);
+
+        // A note cited from paragraph 5, then one from paragraph 2 (first in citation order).
+        Assert.True(session.InsertFootnote(session.ListBlocks().Body[4].Id, 3, "Later note.").Success);
+        AssertPlanFresh(session);
+        Assert.True(session.InsertFootnote(session.ListBlocks().Body[1].Id, 3, "Earlier note.").Success);
+        AssertPlanFresh(session);
+        var both = session.ListNotes();
+        Assert.Equal(2, both.Count);
+        Assert.Equal(new[] { 1, 2 }, both.Select(n => n.Ordinal));
+
+        Assert.True(session.Undo());   // the earlier note goes
+        AssertPlanFresh(session);
+        var one = Assert.Single(session.ListNotes());
+        Assert.Equal(both[1].DefAnchorId, one.DefAnchorId);
+        Assert.Equal(1, one.Ordinal);
+
+        Assert.True(session.Redo());   // and comes back, first again
+        AssertPlanFresh(session);
+        Assert.Equal(both.Select(n => n.DefAnchorId), session.ListNotes().Select(n => n.DefAnchorId));
+
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());   // back before the edit
+        AssertPlanFresh(session);
+        Assert.Equal(sigBefore, session.ListBlocks().Body[2].Sig);
+        Assert.Empty(session.ListNotes());
+
+        Assert.True(session.Redo());   // the edit again
+        AssertPlanFresh(session);
+        Assert.Equal(sigEdited, session.ListBlocks().Body[2].Sig);
+    }
+
+    // What the first plan read is not read again after the first Undo: the snapshot the edit takes
+    // hands each frozen copy the facts its live block remembers, and the blocks the Undo copies back
+    // out find them there. Before, the first Undo of a session hashed every paragraph again (on a
+    // 3,800-paragraph novel, most of the plan's time on a slow PC).
+    [Fact]
+    public void DS316_FirstUndoAfterOpening_ReadsNothingTheFirstPlanRead()
+    {
+        byte[] bytes;
+        using (var build = new DocxSession(DocxSession.CreateBlankDocxBytes()))
+        {
+            build.ReplaceText(build.ListBlocks().Body[0].Id, "Paragraph 1.");
+            for (int i = 2; i <= 30; i++)
+                build.InsertParagraph(build.ListBlocks().Body[^1].Id, Position.After, $"Paragraph {i}.");
+            Assert.True(build.InsertFootnote(build.ListBlocks().Body[2].Id, 3, "A note.").Success);
+            bytes = build.Save(persistAnchorIds: false);
+        }
+
+        // A session with no undo snapshot yet, as after opening a file.
+        using var session = new DocxSession(bytes);
+        var first = session.ListBlocks();   // the editor's first render
+        Assert.Equal(30, first.Body.Count);
+        Assert.Single(first.Footnotes);
+        Assert.True(session.ReplaceText(first.Body[7].Id, "Paragraph 8, edited.").Success);
+        Assert.True(session.Undo());
+
+        Docxodus.Internal.BlockFacts.ReadsForTests = 0;
+        var afterUndo = session.ListBlocks();
+        Assert.Equal(0, Docxodus.Internal.BlockFacts.ReadsForTests);
+        Assert.Equal(first.Body.Select(u => u.Sig), afterUndo.Body.Select(u => u.Sig));
+        Assert.Equal(first.Footnotes.Select(u => u.Sig), afterUndo.Footnotes.Select(u => u.Sig));
+        AssertPlanFresh(session);
+
+        // An edit after that is read again, and only it: its hash, and its note references.
+        Assert.True(session.ReplaceText(afterUndo.Body[3].Id, "Paragraph 4, edited.").Success);
+        Docxodus.Internal.BlockFacts.ReadsForTests = 0;
+        var afterEdit = session.ListBlocks();
+        Assert.Equal(2, Docxodus.Internal.BlockFacts.ReadsForTests);
+        Assert.NotEqual(afterUndo.Body[3].Sig, afterEdit.Body[3].Sig);
+        AssertPlanFresh(session);
+    }
+
+    /// <summary>Every unit's signature in both plans is the content hash of its element now.</summary>
+    private static void AssertPlanFresh(DocxSession session)
+    {
+        foreach (var renderTrackedChanges in new[] { true, false })
+        {
+            var plan = session.ListBlocks(renderTrackedChanges);
+            var main = session.LiveDocument.MainDocumentPart!;
+            static string UnidOf(string id) => id[(id.LastIndexOf(':') + 1)..];
+            var blocks = main.GetXDocument().Root!.Descendants()
+                .Where(e => e.Name == W.p || e.Name == W.tbl)
+                .Where(e => e.Attribute(PtOpenXml.Unid) is not null)
+                .GroupBy(e => (string)e.Attribute(PtOpenXml.Unid)!)
+                .ToDictionary(g => g.Key, g => g.First());
+            foreach (var unit in plan.Body)
+                Assert.Equal(UnidHelper.ContentHash(blocks[UnidOf(unit.Id)]), unit.Sig);
+            var notes = main.FootnotesPart?.GetXDocument().Root;
+            foreach (var unit in plan.Footnotes)
+                Assert.Equal(UnidHelper.ContentHash(notes!.Elements(W.footnote)
+                    .Single(e => (string?)e.Attribute(PtOpenXml.Unid) == UnidOf(unit.Id))), unit.Sig);
+        }
+    }
+
     private static string FirstCellParagraphAnchor(DocxSession session)
     {
         // A cell paragraph is a p:body anchor whose element sits inside w:tc — find one

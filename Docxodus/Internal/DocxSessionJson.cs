@@ -2834,9 +2834,23 @@ internal static class DocxSessionJson
     public static string JsonString(string s)
     {
         var sb = new StringBuilder(s.Length + 2);
+        AppendJsonString(sb, s);
+        return sb.ToString();
+    }
+
+    /// <summary>Append <paramref name="s"/> to <paramref name="sb"/> as the JSON string literal
+    /// <see cref="JsonString"/> makes of it, without a string of its own: the characters that need no
+    /// escape go in as runs.</summary>
+    public static StringBuilder AppendJsonString(StringBuilder sb, string s)
+    {
         sb.Append('"');
-        foreach (var c in s)
+        int run = 0;
+        for (int i = 0; i < s.Length; i++)
         {
+            char c = s[i];
+            if (c >= 0x20 && c != '"' && c != '\\') continue;
+            sb.Append(s, run, i - run);
+            run = i + 1;
             switch (c)
             {
                 case '"': sb.Append("\\\""); break;
@@ -2846,14 +2860,11 @@ internal static class DocxSessionJson
                 case '\t': sb.Append("\\t"); break;
                 case '\b': sb.Append("\\b"); break;
                 case '\f': sb.Append("\\f"); break;
-                default:
-                    if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("X4"));
-                    else sb.Append(c);
-                    break;
+                default: sb.Append("\\u").Append(((int)c).ToString("X4")); break;
             }
         }
-        sb.Append('"');
-        return sb.ToString();
+        sb.Append(s, run, s.Length - run);
+        return sb.Append('"');
     }
 
     /// <summary>UTC-normalized round-trip timestamp: the wire format never carries a
@@ -2923,6 +2934,8 @@ internal static class DocxSessionJson
 
     public static string SerializeRenderPlan(RenderPlan plan)
     {
+        // (each value goes in as it is, not as a string of its own: a long document's plan is ~400 KB,
+        // 3,800 units of three values each)
         var sb = new StringBuilder(256);
         void Units(string key, System.Collections.Generic.IReadOnlyList<RenderUnit> units)
         {
@@ -2930,10 +2943,10 @@ internal static class DocxSessionJson
             for (int i = 0; i < units.Count; i++)
             {
                 if (i > 0) sb.Append(',');
-                sb.Append("{\"id\":").Append(JsonString(units[i].Id))
-                  .Append(",\"kind\":").Append(JsonString(units[i].Kind));
+                AppendJsonString(sb.Append("{\"id\":"), units[i].Id);
+                AppendJsonString(sb.Append(",\"kind\":"), units[i].Kind);
                 if (units[i].Sig is { } sig)
-                    sb.Append(",\"sig\":").Append(JsonString(sig));
+                    AppendJsonString(sb.Append(",\"sig\":"), sig);
                 sb.Append(",\"section\":").Append(units[i].Section)
                   .Append(",\"group\":").Append(units[i].Group);
                 sb.Append('}');

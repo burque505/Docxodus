@@ -28,8 +28,9 @@ namespace Docxodus.Internal;
 /// on it. When a part's cached tree is replaced (undo, redo, rollback, package reopen), the new
 /// tree has no tracker, and every consumer sees a tree it has no record of and starts over. A
 /// clone (<c>new XDocument(doc)</c>) does not copy annotations, so snapshots never carry one.</para>
-/// <para>Each consumer reads and clears its own <see cref="Channel"/>, so the snapshot cache and
-/// the anchor index can consume changes at different moments.</para>
+/// <para>Each consumer reads and clears its own <see cref="Channel"/>, so the snapshot cache, the
+/// anchor index and the render plan's remembered block facts can consume changes at different
+/// moments.</para>
 /// </remarks>
 internal sealed class PartChangeTracker
 {
@@ -96,6 +97,10 @@ internal sealed class PartChangeTracker
 
     /// <summary>Changes not yet folded into the session's anchor index.</summary>
     internal Channel ForIndex { get; } = new();
+
+    /// <summary>Changes not yet folded into the block facts a render plan remembers
+    /// (<see cref="BlockFacts"/>).</summary>
+    internal Channel ForFacts { get; } = new();
 
     /// <summary>The tracker for <paramref name="document"/>, attached on first use. A tracker
     /// attached now has seen nothing that happened before, so a consumer must only trust it
@@ -168,6 +173,7 @@ internal sealed class PartChangeTracker
             {
                 ForSnapshot.AddBlock(current);
                 ForIndex.AddBlock(current);
+                ForFacts.AddBlock(current);
                 return;
             }
             if (parent is null)
@@ -183,5 +189,6 @@ internal sealed class PartChangeTracker
     {
         ForSnapshot.MarkShell();
         ForIndex.MarkShell();
+        ForFacts.MarkShell();
     }
 }

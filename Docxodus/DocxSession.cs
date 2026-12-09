@@ -742,7 +742,7 @@ public sealed partial class DocxSession : IDisposable
                     previousKey = key;
                     var unid = (string?)el.Attribute(PtOpenXml.Unid);
                     if (kind is not null && unid is not null)
-                        body.Add(new RenderUnit($"{kind}:body:{unid}", kind, UnidHelper.ContentHash(el), section, group));
+                        body.Add(new RenderUnit($"{kind}:body:{unid}", kind, BlockFacts.ContentHash(el), section, group));
                     if (closesSection) { section++; previousKey = null; }
                 }
             }
@@ -765,7 +765,7 @@ public sealed partial class DocxSession : IDisposable
             {
                 foreach (var n in cited)
                     list.Add(new RenderUnit(n.DefAnchorId, kindScope,
-                        ResolveNoteDef(root, noteName, n.Id) is { } def ? UnidHelper.ContentHash(def) : null));
+                        ResolveNoteDef(root, noteName, n.Id) is { } def ? BlockFacts.ContentHash(def) : null));
                 return list;
             }
             foreach (var n in root.Elements(noteName))
@@ -773,7 +773,7 @@ public sealed partial class DocxSession : IDisposable
                 if ((string?)n.Attribute(W.type) is "separator" or "continuationSeparator") continue;
                 var unid = (string?)n.Attribute(PtOpenXml.Unid);
                 if (unid is null) continue;
-                list.Add(new RenderUnit($"{kindScope}:{kindScope}:{unid}", kindScope, UnidHelper.ContentHash(n)));
+                list.Add(new RenderUnit($"{kindScope}:{kindScope}:{unid}", kindScope, BlockFacts.ContentHash(n)));
             }
             return list;
         }

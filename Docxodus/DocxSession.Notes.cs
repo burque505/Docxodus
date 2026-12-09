@@ -50,15 +50,31 @@ public sealed partial class DocxSession
         }
 
         int numbered = 0;
-        foreach (var r in bodyRoot.Descendants(refName))
+        void Cite(string? id, bool customMark)
         {
-            var id = (string?)r.Attribute(W.id);
-            if (id is null || !defsById.TryGetValue(id, out var def)) continue;
+            if (id is null || !defsById.TryGetValue(id, out var def)) return;
             var unid = (string?)def.Attribute(PtOpenXml.Unid);
-            if (unid is null) continue;
+            if (unid is null) return;
             // (a note with its own mark has no number, and the numbered notes count on without it)
-            var ordinal = WmlToHtmlConverter.HasCustomNoteMark(r) ? 0 : ++numbered;
+            var ordinal = customMark ? 0 : ++numbered;
             result.Add(new NoteListEntry(id, $"{kindScope}:{kindScope}:{unid}", ordinal));
+        }
+        // The references in document order, as bodyRoot.Descendants(refName) lists them: the body's
+        // blocks one by one, each read once and remembered while it does not change (BlockFacts: a
+        // walk of every node of the body, for each kind of note, was a good part of the render
+        // plan's time on a long document), and anything beside the body walked as it is.
+        var container = PartChangeTracker.ContainerOf(bodyRoot.Document!);
+        foreach (var child in bodyRoot.Elements())
+        {
+            if (!ReferenceEquals(child, container))
+            {
+                foreach (var r in child.DescendantsAndSelf(refName))
+                    Cite((string?)r.Attribute(W.id), WmlToHtmlConverter.HasCustomNoteMark(r));
+                continue;
+            }
+            foreach (var block in child.Elements())
+                foreach (var r in BlockFacts.NoteRefs(block))
+                    if (r.Endnote == endnotes) Cite(r.Id, r.CustomMark);
         }
         return result;
     }
