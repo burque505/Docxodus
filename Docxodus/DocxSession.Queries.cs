@@ -330,6 +330,18 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
+    /// Every body section's <see cref="SectionInfo"/>, in document order, read in one walk: the
+    /// answer <see cref="GetSectionInfo"/> gives for any block of that section, with the section's
+    /// own <c>sec</c> anchor as <see cref="SectionInfo.AnchorId"/>. Empty when the body has no
+    /// <c>w:sectPr</c>.
+    /// </summary>
+    public IReadOnlyList<SectionInfo> ListSections()
+    {
+        ThrowIfDisposed();
+        return Internal.BlockMetadataOps.ListSections(_doc!);
+    }
+
+    /// <summary>
     /// Enumerates the document's explicit paragraph, character, table, and numbering style
     /// definitions in declaration order. Each entry includes inheritance/gallery metadata and
     /// high-signal effective properties; returned style ids are the ids accepted by the matching

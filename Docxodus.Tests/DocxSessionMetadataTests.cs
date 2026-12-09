@@ -535,6 +535,49 @@ public class DocxSessionMetadataTests
         Assert.Equal(14000, session.GetSectionInfo(table)!.PageWidthTwips);
     }
 
+    /// <summary>ListSections reads every section in one walk; for each section it must say exactly
+    /// what GetSectionInfo says for any block of that section (the anchor aside: its own sec anchor),
+    /// inherited header and footer stories included.</summary>
+    [Fact]
+    public void BM030_ListSections_MatchesGetSectionInfoForEveryBlock()
+    {
+        using var session = new DocxSession(BuildFourSectionDocument());
+        var firstSec = session.Project().AnchorIndex.Values.First(v => v.Anchor.Kind == "sec").Anchor.Id;
+        // Stories on the first section only, so the later three inherit them.
+        Assert.True(session.SetHeaderText(firstSec, HeaderFooterKind.Default, "Running head").Success);
+        Assert.True(session.SetHeaderText(firstSec, HeaderFooterKind.First, "Title head").Success);
+        Assert.True(session.SetFooterText(firstSec, HeaderFooterKind.Default, "Running foot").Success);
+
+        var listed = session.ListSections();
+        Assert.Equal(new[] { 12240, 13000, 14000, 15840 }, listed.Select(s => s.PageWidthTwips));
+        Assert.All(listed.Skip(1), s => Assert.All(s.HeaderRefs, r => Assert.True(r.Inherited)));
+        static string Json(SectionInfo info) =>
+            DocxSessionJson.SerializeSectionInfoOrNull(info with { AnchorId = "" });
+
+        var index = session.Project().AnchorIndex.Values;
+        foreach (var block in index.Where(v => v.Anchor.Scope == "body" && v.Anchor.Kind is "p" or "tbl" or "sec"))
+        {
+            var info = session.GetSectionInfo(block.Anchor.Id)!;
+            var section = listed.Single(s => s.SectionUnid == info.SectionUnid);
+            Assert.Equal(Json(info), Json(section));
+        }
+        Assert.All(listed, s => Assert.Equal($"sec:body:{s.SectionUnid}", s.AnchorId));
+        Assert.All(listed, s => Assert.Contains(index, v => v.Anchor.Id == s.AnchorId));
+
+        // The bridge's JSON: one GetSectionInfo object per section, in order.
+        var handle = SessionRegistry.OpenSession(session.Save(), new DocxSessionSettings());
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(DocxSessionOps.ListSections(handle));
+            Assert.Equal(new[] { 12240, 13000, 14000, 15840 },
+                json.RootElement.EnumerateArray().Select(s => s.GetProperty("pageWidthTwips").GetInt32()));
+        }
+        finally
+        {
+            SessionRegistry.CloseSession(handle);
+        }
+    }
+
     [Fact]
     public void BM025_SectionEdits_OnAnEarlierSecAnchor_ChangeThatSectionOnly()
     {

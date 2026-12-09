@@ -2127,6 +2127,8 @@ export interface DocxodusWasmExports {
     GetBlockMetadatas: (handle: number, anchorIdsJson: string) => string;
     GetListMembership: (handle: number, anchorId: string) => string;
     GetSectionInfo: (handle: number, anchorId: string) => string;
+    /** Every body section's GetSectionInfo object, in document order, from one walk (a JSON array). */
+    ListSections?: (handle: number) => string;
     ListStyles: (handle: number) => string;
     GetFormatting: (handle: number, anchorId: string) => string;
     ListInlineSpans: (handle: number, anchorId: string) => string;

@@ -209,6 +209,9 @@ export interface DocxEditorExports {
     Redo: (handle: number) => boolean;
     /** Header/footer region: the section a body anchor belongs to (kind → part mapping). */
     GetSectionInfo: (handle: number, anchorId: string) => string;
+    /** Every body section's GetSectionInfo object, in document order, from one walk (a JSON array).
+     *  Optional so a bridge predating it still satisfies this type. */
+    ListSections?: (handle: number) => string;
     SetHeaderText: (handle: number, anchor: string, kind: string, markdown: string) => string;
     SetFooterText: (handle: number, anchor: string, kind: string, markdown: string) => string;
     InsertPageNumberField: (handle: number, anchor: string, field: string, format: string) => string;
@@ -9590,6 +9593,19 @@ export class DocxEditor {
   private sectionSignature(blocks?: HTMLElement[]): string {
     if (this.closed) return "";
     const bridge = this.exports.DocxSessionBridge;
+    // What the flow is laid out from, per section.
+    const layout = (i: SectionInfo): string => JSON.stringify([i.columns, i.columnSpaceTwips, i.columnSeparator,
+      i.sectionStart, i.pageWidthTwips, i.pageHeightTwips, i.marginTopTwips, i.marginBottomTwips, i.marginLeftTwips,
+      i.marginRightTwips, i.lineNumbering ?? null]);
+    // Every section in one call: asking per section walked the whole body each time (~5 ms a
+    // section on a slow PC, twice an Undo). It also sees a section with no block on screen.
+    if (typeof bridge.ListSections === "function") {
+      try {
+        return (JSON.parse(bridge.ListSections(this.handle)) as SectionInfo[]).map(layout).join(";");
+      } catch {
+        // (fall back to asking per section)
+      }
+    }
     const seen = new Set<string>();
     const out: string[] = [];
     // The first block of each section. Page view: from the elements that carry the section (every
@@ -9621,9 +9637,7 @@ export class DocxEditor {
       if (!fullId) continue;
       try {
         const i = JSON.parse(bridge.GetSectionInfo(this.handle, fullId)) as SectionInfo | null;
-        if (i) out.push(JSON.stringify([i.columns, i.columnSpaceTwips, i.columnSeparator, i.sectionStart,
-          i.pageWidthTwips, i.pageHeightTwips, i.marginTopTwips, i.marginBottomTwips, i.marginLeftTwips, i.marginRightTwips,
-          i.lineNumbering ?? null]));
+        if (i) out.push(layout(i));
       } catch {
         // (an engine without section info: nothing to compare)
       }

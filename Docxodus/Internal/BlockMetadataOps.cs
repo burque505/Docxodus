@@ -64,7 +64,35 @@ internal static class BlockMetadataOps
 
         var sectPr = FindGoverningSectPr(element);
         if (sectPr is null) return null;
+        var body = element.AncestorsAndSelf(W.body).FirstOrDefault();
+        return ReadSection(doc, target.Anchor.Id, sectPr,
+            body is null ? null : SectionBreaks(body).ToList());
+    }
 
+    /// <summary>
+    /// Every body section's <see cref="SectionInfo"/>, in document order, from ONE walk of the body:
+    /// what <see cref="GetSectionInfo"/> answers for any block in that section, with the section's own
+    /// <c>sec</c> anchor as <see cref="SectionInfo.AnchorId"/>. An editor that compares the sections'
+    /// layout before and after an Undo asked once per section, and every ask walked the whole body to
+    /// find the sections a header inherits from. Empty when the body has no <c>w:sectPr</c>.
+    /// </summary>
+    public static IReadOnlyList<SectionInfo> ListSections(WordprocessingDocument doc)
+    {
+        var body = doc.MainDocumentPart?.GetXDocument().Root?.Element(W.body);
+        if (body is null) return [];
+        var all = SectionBreaks(body).ToList();
+        var list = new List<SectionInfo>(all.Count);
+        foreach (var sectPr in all)
+            list.Add(ReadSection(doc, $"sec:body:{UnidHelper.ReadOrDeriveUnid(sectPr)}", sectPr, all));
+        return list;
+    }
+
+    /// <summary>The <see cref="SectionInfo"/> of one section break. <paramref name="allBreaks"/> are the
+    /// body's section breaks in order (<see cref="SectionBreaks"/>), for the header and footer stories
+    /// the section inherits; null when the section is in no body.</summary>
+    private static SectionInfo ReadSection(WordprocessingDocument doc, string anchorId, XElement sectPr,
+        IReadOnlyList<XElement>? allBreaks)
+    {
         var pgSz = sectPr.Element(W.pgSz);
         var pgMar = sectPr.Element(W.pgMar);
         var cols = sectPr.Element(W.cols);
@@ -99,7 +127,7 @@ internal static class BlockMetadataOps
             colCount = parsedCols;
 
         var (ownHeaderRefs, ownFooterRefs) = ResolveSectionHeaderFooterRefs(doc, sectPr);
-        var (headerRefs, footerRefs) = AddInheritedRefs(doc, element, sectPr, ownHeaderRefs, ownFooterRefs);
+        var (headerRefs, footerRefs) = AddInheritedRefs(doc, allBreaks, sectPr, ownHeaderRefs, ownFooterRefs);
 
         // Page numbering is reported per ATTRIBUTE, not per element: an absent w:start or w:fmt
         // means "inherit" and must read back as null, so a UI can tell it from an explicit value.
@@ -131,7 +159,7 @@ internal static class BlockMetadataOps
 
         return new SectionInfo
         {
-            AnchorId = target.Anchor.Id,
+            AnchorId = anchorId,
             SectionUnid = sectionUnid,
             PageWidthTwips = width,
             PageHeightTwips = height,
@@ -227,16 +255,15 @@ internal static class BlockMetadataOps
     /// an editor acting on that would mint a redundant part and break the inheritance.
     /// </summary>
     private static (IReadOnlyList<HeaderFooterRef> headers, IReadOnlyList<HeaderFooterRef> footers)
-        AddInheritedRefs(WordprocessingDocument doc, XElement element, XElement governing,
+        AddInheritedRefs(WordprocessingDocument doc, IReadOnlyList<XElement>? all, XElement governing,
             IReadOnlyList<HeaderFooterRef> ownHeaders, IReadOnlyList<HeaderFooterRef> ownFooters)
     {
-        var body = element.AncestorsAndSelf(W.body).FirstOrDefault();
-        if (body is null) return (ownHeaders, ownFooters);
-
-        // Every sectPr in document order — inline section breaks (w:pPr/w:sectPr) followed by the
-        // body's trailing one, which is exactly the order sections apply in.
-        var all = SectionBreaks(body).ToList();
-        int idx = all.IndexOf(governing);
+        // `all`: every sectPr in document order — inline section breaks (w:pPr/w:sectPr) followed
+        // by the body's trailing one, which is exactly the order sections apply in.
+        if (all is null) return (ownHeaders, ownFooters);
+        int idx = -1;
+        for (int i = 0; i < all.Count; i++)
+            if (ReferenceEquals(all[i], governing)) { idx = i; break; }
         if (idx <= 0) return (ownHeaders, ownFooters);
 
         var headers = ownHeaders.ToList();

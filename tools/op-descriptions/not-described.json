@@ -36,6 +36,7 @@
     "InsertPastedText": "Editor paste (dAHKxodus fork): Paste as Plain Text for the editor's paste handler; not yet described for the agent transports.",
     "AddReferenceBookmarkPart": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
     "InsertCaption": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "ListCaptions": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR."
+    "ListCaptions": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "ListSections": "Fork-only for now (dAHKxodus editor Undo): every section's GetSectionInfo in one walk; Python/stdio/MCP parity and a description come with the upstream PR."
   }
 }

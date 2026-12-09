@@ -1647,6 +1647,14 @@ public static partial class DocxSessionBridge
     public static string GetSectionInfo(int h, string anchorId) =>
         DocxSessionOps.GetSectionInfo(h, anchorId);
 
+    /// <summary>
+    /// Bridge for <see cref="DocxSession.ListSections"/>: a JSON array with one
+    /// <see cref="GetSectionInfo"/> object per body section, in document order, read in one walk
+    /// (each object's <c>anchorId</c> is the section's own <c>sec</c> anchor).
+    /// </summary>
+    [JSExport]
+    public static string ListSections(int h) => DocxSessionOps.ListSections(h);
+
     /// <summary>All explicit document styles with resolved high-signal properties.</summary>
     [JSExport]
     public static string ListStyles(int h) => DocxSessionOps.ListStyles(h);

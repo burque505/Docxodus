@@ -3426,6 +3426,20 @@ internal static class DocxSessionJson
         return sb.ToString();
     }
 
+    /// <summary>A JSON array of <see cref="SerializeSectionInfoOrNull"/> objects, one per section.</summary>
+    public static string SerializeSectionList(IReadOnlyList<SectionInfo> sections)
+    {
+        var sb = new StringBuilder(2 + sections.Count * 512);
+        sb.Append('[');
+        for (int i = 0; i < sections.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(SerializeSectionInfoOrNull(sections[i]));
+        }
+        sb.Append(']');
+        return sb.ToString();
+    }
+
     public static string SerializeSectionInfoOrNull(SectionInfo? info)
     {
         if (info is null) return "null";

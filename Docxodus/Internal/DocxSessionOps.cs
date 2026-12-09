@@ -721,6 +721,11 @@ internal static class DocxSessionOps
     public static string GetSectionInfo(int handle, string anchorId) =>
         DocxSessionJson.SerializeSectionInfoOrNull(SessionRegistry.Get(handle).GetSectionInfo(anchorId));
 
+    /// <summary>Every body section's info in document order, from one walk (see
+    /// <see cref="DocxSession.ListSections"/>): a JSON array of <see cref="GetSectionInfo"/>'s objects.</summary>
+    public static string ListSections(int handle) =>
+        DocxSessionJson.SerializeSectionList(SessionRegistry.Get(handle).ListSections());
+
     public static string ListStyles(int handle) =>
         DocxSessionJson.SerializeStyles(SessionRegistry.Get(handle).ListStyles());
 
