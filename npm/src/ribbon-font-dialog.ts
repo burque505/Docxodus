@@ -75,23 +75,30 @@ export const FONT_DIALOG_HTML = `
 </dialog>
 `;
 
+/** The longest font list whose names are each drawn in their own font. A list of the computer's fonts (hundreds)
+ *  is drawn in the plain face: the browser loads every font a list shows the first time it opens, 1.5-2 s on a
+ *  slower PC for 300 fonts (0.25 s for 40). */
+export const FONTS_IN_THEIR_FACE_MAX = 60;
+
 /** Fill a font list: the recently used fonts first (when there are any, under `labels.recent`), then the fonts
  *  given, `current` among them (added when missing), chosen. */
 export function fillFontList(select: HTMLSelectElement, fonts: string[], current: string | undefined,
   recent: string[] = [], labels: { recent: string; all: string } = { recent: "Recently used fonts", all: "All fonts" }): void {
   const names = current && !fonts.some((f) => f.toLowerCase() === current.toLowerCase()) ? [current, ...fonts] : fonts;
-  const option = (name: string) => {
+  const allInTheirFace = names.length <= FONTS_IN_THEIR_FACE_MAX;
+  const option = (name: string, inItsFont = true) => {
     const opt = Object.assign(document.createElement("option"), { value: name, textContent: name });
-    opt.style.fontFamily = `"${name}", sans-serif`;
+    if (inItsFont) opt.style.fontFamily = `"${name}", sans-serif`;
     return opt;
   };
+  const listed = (name: string) => option(name, allInTheirFace);
   const blank = Object.assign(document.createElement("option"), { value: "", hidden: true });
-  if (recent.length === 0) select.replaceChildren(blank, ...names.map(option));
+  if (recent.length === 0) select.replaceChildren(blank, ...names.map(listed));
   else {
     const recentGroup = Object.assign(document.createElement("optgroup"), { label: labels.recent });
-    recentGroup.append(...recent.map(option));
+    recentGroup.append(...recent.map((name) => option(name)));
     const allGroup = Object.assign(document.createElement("optgroup"), { label: labels.all });
-    allGroup.append(...names.map(option));
+    allGroup.append(...names.map(listed));
     select.replaceChildren(blank, recentGroup, allGroup);
   }
   // (the current font chosen in the full list, so the recent group stays as it is)

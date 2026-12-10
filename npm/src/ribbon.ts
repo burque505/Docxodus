@@ -66,7 +66,7 @@ import { LIST_DIALOG_CSS, LIST_DIALOG_HTML, ListDialog } from "./ribbon-list-dia
 import { COLUMNS_DIALOG_CSS, COLUMNS_DIALOG_HTML, ColumnsDialog } from "./ribbon-columns-dialog.js";
 import { LINE_NUMBERS_DIALOG_CSS, LINE_NUMBERS_DIALOG_HTML, LineNumbersDialog } from "./ribbon-linenumbers-dialog.js";
 import { TABS_DIALOG_CSS, TABS_DIALOG_HTML, TabsDialog } from "./ribbon-tabs-dialog.js";
-import { FONT_DIALOG_CSS, FONT_DIALOG_HTML, FontDialog } from "./ribbon-font-dialog.js";
+import { FONT_DIALOG_CSS, FONT_DIALOG_HTML, FONTS_IN_THEIR_FACE_MAX, FontDialog } from "./ribbon-font-dialog.js";
 import { STYLE_DIALOG_CSS, STYLE_DIALOG_HTML, StyleDialog, paragraphDifference, paragraphOf, runDifference } from "./ribbon-style-dialog.js";
 import { COPY_STYLES_DIALOG_CSS, COPY_STYLES_DIALOG_HTML, CopyStylesDialog } from "./ribbon-copy-styles-dialog.js";
 import { BOOKMARK_DIALOG_CSS, BOOKMARK_DIALOG_HTML, BookmarkDialog } from "./ribbon-bookmark-dialog.js";
@@ -912,14 +912,16 @@ class RibbonSurface implements RibbonEditor {
     placeholder.value = "";
     placeholder.textContent = "Font…";
     select.appendChild(placeholder);
-    const add = (name: string, group: HTMLElement | HTMLSelectElement) => {
+    // (Each name drawn in its own font, except the computer's whole list: drawing hundreds of
+    // fonts makes the first opening of the box take 1.5-2 s on a slower PC.)
+    const add = (name: string, group: HTMLElement | HTMLSelectElement, inItsFont = true) => {
       const key = name.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
       const opt = document.createElement("option");
       opt.value = name;
       opt.textContent = name;
-      opt.style.fontFamily = `"${name}", sans-serif`;
+      if (inItsFont) opt.style.fontFamily = `"${name}", sans-serif`;
       group.appendChild(opt);
     };
     if (this.recentFonts.length > 0) {
@@ -948,7 +950,7 @@ class RibbonSurface implements RibbonEditor {
     if (this.systemFonts.length > 0) {
       const all = document.createElement("optgroup");
       all.label = this.translateText(RIBBON_STATUS_TEXTS.allFonts);
-      for (const name of this.systemFonts) add(name, all);
+      for (const name of this.systemFonts) add(name, all, this.systemFonts.length <= FONTS_IN_THEIR_FACE_MAX);
       select.appendChild(all);
     }
     this.showFont(shown);

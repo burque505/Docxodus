@@ -166,6 +166,31 @@ test('the fonts on the computer are offered in the Font box and both dialogs, wh
   await expect(styleDialog(page).locator('[data-sd="font"] option[value="Bodoni Test"]')).toHaveCount(1);
 });
 
+test('a long list of the computer\'s fonts is drawn in the plain face; recent and common fonts keep their own', async ({ page }) => {
+  await mount(page);
+  const many = Array.from({ length: 200 }, (_, i) => `Test Font ${String(i).padStart(3, '0')}`);
+  await page.evaluate((names) => {
+    const r = (window as any).__ribbon;
+    r.setSystemFonts(names);
+    r.setRecentFonts(['Arial']);
+  }, many);
+  const box = page.locator(`${HOST} [data-dxr="fontfamily"]`);
+  const face = (option: import('@playwright/test').Locator) => option.evaluate((o: HTMLElement) => o.style.fontFamily);
+  expect(await face(box.locator('option[value="Test Font 007"]'))).toBe('');
+  expect(await face(box.locator('optgroup').first().locator('option[value="Arial"]'))).toContain('Arial');
+  expect(await face(box.locator('option[value="Calibri"]').first())).toContain('Calibri');
+  await page.locator(blocks).first().click();
+  await page.keyboard.press('Control+d');
+  const font = fontDialog(page).locator('[data-fd="font"]');
+  expect(await face(font.locator('option[value="Test Font 007"]'))).toBe('');
+  expect(await face(font.locator('optgroup').first().locator('option[value="Arial"]'))).toContain('Arial');
+
+  // (a short list keeps every name in its own font)
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => (window as any).__ribbon.setSystemFonts(['Zephyr Sans', 'Bodoni Test']));
+  expect(await face(box.locator('option[value="Zephyr Sans"]'))).toContain('Zephyr Sans');
+});
+
 test('a font applied goes first among the recently used fonts, at the top of the Font box and the dialogs', async ({ page }) => {
   await mount(page);
   await page.evaluate(() => {
