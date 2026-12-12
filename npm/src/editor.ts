@@ -13340,18 +13340,34 @@ export class DocxEditor {
     const at = this.caretCell();
     if (this.closed || !at) return false;
     const rows = at.table.rows.length;
+    const now = this.tableAgain(at.table);
     return this.asOneStep(() => {
+      // (after each new row the caret is put back in its own cell: a re-render places it by the
+      // paragraph's index, which the new cells before it have moved)
       this.insertTableRow("above");
+      if (!this.caretInCell(now(), at.row + 1, at.column)) return false;
       this.insertTableRow("below");
-      const table = this.caretCell()?.table;
-      if (!table || table.rows.length !== rows + 2) return false;
-      // (the table looked up again after each edit: a re-render may have drawn it anew)
-      const now = (): HTMLTableElement => this.caretCell()?.table ?? table;
-      if (!this.putInCell(table.rows[at.row + 2]?.cells[0], after)) return false;
-      if (!this.putInCell(now().rows[at.row]?.cells[0], before)) return false;
-      this.finishInCell(now(), at.row + 1, at.column, body);
+      if (now()?.rows.length !== rows + 2) return false;
+      if (!this.putInCell(now()?.rows[at.row + 2]?.cells[0], after)) return false;
+      if (!this.putInCell(now()?.rows[at.row]?.cells[0], before)) return false;
+      const table = now();
+      if (table) this.finishInCell(table, at.row + 1, at.column, body);
       return true;
     });
+  }
+
+  /** Finds `table` again after edits (a re-render may draw it anew): the table at its place in the document. */
+  private tableAgain(table: HTMLTableElement): () => HTMLTableElement | undefined {
+    const index = Array.from(this.container.querySelectorAll("table")).indexOf(table);
+    return () => this.container.querySelectorAll("table")[index] ?? undefined;
+  }
+
+  /** The caret at the start of a cell's first paragraph; false when there is no such cell. */
+  private caretInCell(table: HTMLTableElement | undefined, row: number, column: number): boolean {
+    const block = this.cellBlock(table?.rows[row]?.cells[column]);
+    if (!block) return false;
+    this.caretAtCommitted(block, 0);
+    return true;
   }
 
   /**
@@ -13365,17 +13381,19 @@ export class DocxEditor {
     const at = this.caretCell();
     if (this.closed || !at) return false;
     const width = at.table.rows[at.row].cells.length;
+    const now = this.tableAgain(at.table);
     return this.asOneStep(() => {
       this.insertTableColumn("left");
+      if (!this.caretInCell(now(), at.row, at.column + 1)) return false;    // (as in wrapTableRow)
       this.insertTableColumn("right");
-      const table = this.caretCell()?.table;
-      if (!table || table.rows[at.row]?.cells.length !== width + 2) return false;
-      const now = (): HTMLTableElement => this.caretCell()?.table ?? table;    // (as in wrapTableRow)
-      for (let r = 0; r < table.rows.length; r++) {
-        if ((now().rows[r]?.cells.length ?? 0) <= at.column + 2) continue;
-        if (!this.putInCell(now().rows[r].cells[at.column + 2], after) || !this.putInCell(now().rows[r].cells[at.column], before)) return false;
+      const rows = now()?.rows.length ?? 0;
+      if (now()?.rows[at.row]?.cells.length !== width + 2) return false;
+      for (let r = 0; r < rows; r++) {
+        if ((now()?.rows[r]?.cells.length ?? 0) <= at.column + 2) continue;
+        if (!this.putInCell(now()?.rows[r].cells[at.column + 2], after) || !this.putInCell(now()?.rows[r].cells[at.column], before)) return false;
       }
-      this.finishInCell(now(), at.row, at.column + 1, body);
+      const table = now();
+      if (table) this.finishInCell(table, at.row, at.column + 1, body);
       return true;
     });
   }

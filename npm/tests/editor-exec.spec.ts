@@ -284,4 +284,33 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
     await exec(page, 'moveCaret', { to: 'documentEnd' });
     expect(await execError(page, 'wrapTableRow', { before: 'a', after: 'b' })).toMatchObject({ code: 'refused' });
   });
+
+  test('wrapTableColumn and wrapTableRow from a cell below the first row: the tags and body in the right cells', async ({ page }) => {
+    await openBlank(page);
+    await exec(page, 'table', { rows: 2, columns: 1 });
+    await exec(page, 'insertText', { text: 'Lender' });
+    // the caret in the empty cell of the second row
+    const toSecondRow = () => page.evaluate(() => {
+      const cells = Array.from(document.querySelectorAll<HTMLElement>('#ex-editor table [data-anchor][contenteditable="true"]'));
+      const block = cells[cells.length - 1];
+      block.focus();
+      const range = document.createRange();
+      range.setStart(block, 0);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    await toSecondRow();
+    const before = await saved(page);
+    await exec(page, 'wrapTableColumn', { before: '{%tc for b in bs %}', after: '{%tc endfor %}', body: '{{ b }}' });
+    expect(await exec(page, 'paragraphText')).toBe('{{ b }}');
+    expect((await saved(page)).split('\n').filter((l) => l !== '')).toEqual(
+      ['{%tc for b in bs %}', 'Lender', '{%tc endfor %}', '{%tc for b in bs %}', '{{ b }}', '{%tc endfor %}']);
+    await exec(page, 'undo');
+    expect(await saved(page)).toBe(before);
+    await toSecondRow();
+    await exec(page, 'wrapTableRow', { before: '{%tr for b in bs %}', after: '{%tr endfor %}', body: '{{ b }}' });
+    expect(await exec(page, 'paragraphText')).toBe('{{ b }}');
+    expect((await saved(page)).split('\n').filter((l) => l !== '')).toEqual(['Lender', '{%tr for b in bs %}', '{{ b }}', '{%tr endfor %}']);
+  });
 });
