@@ -13184,6 +13184,202 @@ export class DocxEditor {
     return true;
   }
 
+  // ─── Own lines and wraps (template tags, markers) ───────────────────
+
+  /** `edit` as one undo step (a session transaction, when the bundle has them). Committed even when
+   *  it stops part-way: what was done shows, and one undo takes it all back (as a paste over a
+   *  selection across paragraphs). */
+  private asOneStep(edit: () => boolean): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    try {
+      return edit();
+    } finally {
+      if (tx) bridge.CommitTransaction!(tx);
+    }
+  }
+
+  /** The caret at `offset` in `el`'s committed text (the offsets a session op and selectionSpanIn use). */
+  private caretAtCommitted(el: HTMLElement, offset: number): void {
+    // (focused too: insertText follows the focus to the paragraph a split makes)
+    if (el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true });
+    this.activeBlock = el;
+    placeCaretAtOffset(el, trimBounds(el).leading + offset);
+  }
+
+  /** The selection (or the caret) in the active block, in its committed text, and that text's length;
+   *  null with no active block or a selection across blocks. */
+  private spanInActive(): { block: HTMLElement; start: number; length: number; total: number } | null {
+    const block = this.activeBlock;
+    if (this.closed || !block?.isConnected || this.selectedBlocks().length > 1) return null;
+    const total = trimBounds(block).trimmedLen;
+    const span = selectionSpanIn(block)
+      ?? { start: trimmedSplitOffset(block, caretOffsetIn(block) ?? blockContentText(block).length), length: 0 };
+    return { block, start: span.start, length: span.length, total };
+  }
+
+  /**
+   * Put `text` in as a paragraph of its own at the caret (at the selection's start), as one undo
+   * step: the paragraph is split there when the caret is inside it; at its start or end only the
+   * new paragraph is added, and an empty paragraph takes the text. Each line break starts another
+   * paragraph. The caret ends after it (the start of the paragraph that follows, if any). False
+   * when there is no caret in the document or the engine refused.
+   */
+  insertOwnLine(text: string): boolean {
+    const at = this.spanInActive();
+    if (!at) return false;
+    return this.asOneStep(() => {
+      this.caretAtCommitted(at.block, at.start);
+      return this.insertText((at.start > 0 ? "\n" : "") + text + (at.start < at.total ? "\n" : ""));
+    });
+  }
+
+  /**
+   * Put `before` and `after` around the selection, as one undo step. Whole paragraphs (a selection
+   * across paragraphs, or all of one): each on a paragraph of its own, before the first and after
+   * the last, the caret at the end of the last paragraph wrapped. Part of a paragraph: around it in
+   * the line, the caret after it. Nothing selected: `before`, `body` and `after` each on a
+   * paragraph of its own at the caret (as insertOwnLine), the caret at the end of `body`'s. False
+   * when there is no caret, the selection runs out of a table cell or into one, or the engine
+   * refused.
+   */
+  wrapSelection(before: string, after: string, body = ""): boolean {
+    if (this.closed) return false;
+    const blocks = this.crossBlockSelection();
+    if (blocks) {
+      const first = blocks[0], last = blocks[blocks.length - 1];
+      if (first.closest("td, th") !== last.closest("td, th")) return false;
+      return this.asOneStep(() => this.ownLinesAround(first, last, before, after));
+    }
+    const at = this.spanInActive();
+    if (!at) return false;
+    if (at.length > 0 && at.start === 0 && at.start + at.length >= at.total)
+      return this.asOneStep(() => this.ownLinesAround(at.block, at.block, before, after));
+    if (at.length > 0) {
+      return this.asOneStep(() => {
+        this.caretAtCommitted(at.block, at.start + at.length);
+        if (!this.insertInBlock(after) || !this.activeBlock) return false;
+        this.caretAtCommitted(this.activeBlock, at.start);
+        if (!this.insertInBlock(before) || !this.activeBlock) return false;
+        this.caretAtCommitted(this.activeBlock, at.start + before.length + at.length);
+        return true;
+      });
+    }
+    return this.asOneStep(() => {
+      const story = this.storyBlocks(at.block);
+      const index = story.indexOf(at.block) + (at.start > 0 ? 1 : 0);    // (where `before`'s paragraph will be)
+      this.caretAtCommitted(at.block, at.start);
+      if (!this.insertText((at.start > 0 ? "\n" : "") + before + "\n" + body + "\n" + after + (at.start < at.total ? "\n" : ""))) return false;
+      const bodyBlock = this.activeBlock ? this.storyBlocks(this.activeBlock)[index + 1] : undefined;
+      if (bodyBlock) this.caretAtCommitted(bodyBlock, trimBounds(bodyBlock).trimmedLen);
+      return true;
+    });
+  }
+
+  // `before` on a paragraph of its own before `first`, `after` on one after `last` (both of one story;
+  // the same block when one paragraph is wrapped); the caret at the end of `last`.
+  private ownLinesAround(first: HTMLElement, last: HTMLElement, before: string, after: string): boolean {
+    const story = this.storyBlocks(first);
+    const firstIndex = story.indexOf(first), lastIndex = story.indexOf(last);
+    if (firstIndex < 0 || lastIndex < firstIndex) return false;
+    // (the selection let go first, or a caret placed would bring it back; then the end: the blocks
+    // before it keep their places)
+    this.lastCrossBlockSelection = null;
+    this.extendedSelection = null;
+    window.getSelection()?.removeAllRanges();
+    this.caretAtCommitted(last, trimBounds(last).trimmedLen);
+    if (!this.insertText("\n" + after) || !this.activeBlock) return false;
+    const start = this.storyBlocks(this.activeBlock)[firstIndex];
+    if (!start) return false;
+    this.caretAtCommitted(start, 0);
+    if (!this.insertText(before + "\n") || !this.activeBlock) return false;
+    const end = this.storyBlocks(this.activeBlock)[lastIndex + 1];
+    if (end) this.caretAtCommitted(end, trimBounds(end).trimmedLen);
+    return true;
+  }
+
+  /** The table, row and column of the caret's cell (the row's cells as the DOM has them), or null. */
+  private caretCell(): { table: HTMLTableElement; row: number; column: number } | null {
+    const cell = this.activeBlock?.closest<HTMLTableCellElement>("td, th");
+    const tr = cell?.parentElement as HTMLTableRowElement | null;
+    const table = tr?.closest("table");
+    if (!cell || !tr || !table) return null;
+    return { table, row: Array.from(table.rows).indexOf(tr), column: Array.from(tr.cells).indexOf(cell) };
+  }
+
+  /** The first editable paragraph of a cell. */
+  private cellBlock(cell: HTMLTableCellElement | undefined): HTMLElement | null {
+    return cell ? Array.from(cell.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((b) => b.closest("td, th") === cell) ?? null : null;
+  }
+
+  /** `text` put at the start of a cell's first paragraph. */
+  private putInCell(cell: HTMLTableCellElement | undefined, text: string): boolean {
+    const block = this.cellBlock(cell);
+    if (!block) return false;
+    this.caretAtCommitted(block, 0);
+    return this.insertInBlock(text);
+  }
+
+  // After the caret's cell (row, column) is put back: `body` in it when it is empty, the caret at its end.
+  private finishInCell(table: HTMLTableElement, row: number, column: number, body: string): void {
+    const block = this.cellBlock(table.rows[row]?.cells[column]);
+    if (!block) return;
+    this.caretAtCommitted(block, 0);
+    if (body !== "" && plainBlockText(block).trim() === "") this.insertInBlock(body);
+    else this.caretAtCommitted(block, trimBounds(block).trimmedLen);
+  }
+
+  /**
+   * Put a new row above the caret's table row with `before` in its first cell, and one below it
+   * with `after` (a template's row tags: the row between is what is repeated or kept), as one undo
+   * step; `body` goes in the caret's cell when it is empty, and the caret ends there. False when
+   * the caret is not in a table or a row could not be added.
+   */
+  wrapTableRow(before: string, after: string, body = ""): boolean {
+    const at = this.caretCell();
+    if (this.closed || !at) return false;
+    const rows = at.table.rows.length;
+    return this.asOneStep(() => {
+      this.insertTableRow("above");
+      this.insertTableRow("below");
+      const table = this.caretCell()?.table;
+      if (!table || table.rows.length !== rows + 2) return false;
+      // (the table looked up again after each edit: a re-render may have drawn it anew)
+      const now = (): HTMLTableElement => this.caretCell()?.table ?? table;
+      if (!this.putInCell(table.rows[at.row + 2]?.cells[0], after)) return false;
+      if (!this.putInCell(now().rows[at.row]?.cells[0], before)) return false;
+      this.finishInCell(now(), at.row + 1, at.column, body);
+      return true;
+    });
+  }
+
+  /**
+   * Put a new column left of the caret's table column with `before` in each row's cell, and one
+   * right of it with `after` (a template's cell tags: the column between is what is repeated or
+   * kept), as one undo step; a row whose cells are merged across them is left as it is. `body` goes
+   * in the caret's cell when it is empty, and the caret ends there. False when the caret is not in
+   * a table or a column could not be added.
+   */
+  wrapTableColumn(before: string, after: string, body = ""): boolean {
+    const at = this.caretCell();
+    if (this.closed || !at) return false;
+    const width = at.table.rows[at.row].cells.length;
+    return this.asOneStep(() => {
+      this.insertTableColumn("left");
+      this.insertTableColumn("right");
+      const table = this.caretCell()?.table;
+      if (!table || table.rows[at.row]?.cells.length !== width + 2) return false;
+      const now = (): HTMLTableElement => this.caretCell()?.table ?? table;    // (as in wrapTableRow)
+      for (let r = 0; r < table.rows.length; r++) {
+        if ((now().rows[r]?.cells.length ?? 0) <= at.column + 2) continue;
+        if (!this.putInCell(now().rows[r].cells[at.column + 2], after) || !this.putInCell(now().rows[r].cells[at.column], before)) return false;
+      }
+      this.finishInCell(now(), at.row, at.column + 1, body);
+      return true;
+    });
+  }
+
   // ─── Paste ───────────────────────────────────────────────────────────
 
   /**

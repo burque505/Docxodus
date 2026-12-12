@@ -454,6 +454,19 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     args: { text: "string" },
     run: (e, a) => must(e.insertText(a.string("text")), "insertText", "there is no caret in the document, or the selection spans paragraphs"),
   },
+  insertOwnLine: {
+    group: "insert",
+    description: "Put text in as a paragraph of its own at the caret (the paragraph split there), as one undo step; each line break starts another paragraph.",
+    args: { text: "string" },
+    run: (e, a) => must(e.insertOwnLine(a.string("text")), "insertOwnLine", "there is no caret in the document, or the selection spans paragraphs"),
+  },
+  wrapSelection: {
+    group: "insert",
+    description: "Put text before and after the selection, as one undo step: whole paragraphs on paragraphs of their own, part of one in the line; nothing selected: before, body and after each on a paragraph of its own at the caret.",
+    args: { before: "string", after: "string", "body?": "string" },
+    run: (e, a) => must(e.wrapSelection(a.string("before"), a.string("after"), a.optString("body") ?? ""), "wrapSelection",
+      "there is no caret in the document, or the selection runs out of a table cell"),
+  },
   newParagraph: {
     group: "insert", description: "Start a new paragraph at the caret (Enter).", args: {},
     run: (e) => must(e.insertText("\n"), "newParagraph", "there is no caret in the document"),
@@ -733,6 +746,18 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   // ── table ──
   insertRow: { group: "table", description: "Insert a table row.", args: { where: "above|below" }, run: (e, a) => e.insertTableRow(a.oneOf("where", ["above", "below"] as const)) },
   insertColumn: { group: "table", description: "Insert a table column.", args: { where: "left|right" }, run: (e, a) => e.insertTableColumn(a.oneOf("where", ["left", "right"] as const)) },
+  wrapTableRow: {
+    group: "table",
+    description: "Add a row above the caret's row with before in its first cell and one below it with after, as one undo step; body goes in the caret's cell when it is empty.",
+    args: { before: "string", after: "string", "body?": "string" },
+    run: (e, a) => must(e.wrapTableRow(a.string("before"), a.string("after"), a.optString("body") ?? ""), "wrapTableRow", "the caret is not in a table"),
+  },
+  wrapTableColumn: {
+    group: "table",
+    description: "Add a column left of the caret's column with before in each row and one right of it with after, as one undo step; body goes in the caret's cell when it is empty.",
+    args: { before: "string", after: "string", "body?": "string" },
+    run: (e, a) => must(e.wrapTableColumn(a.string("before"), a.string("after"), a.optString("body") ?? ""), "wrapTableColumn", "the caret is not in a table"),
+  },
   deleteRow: { group: "table", description: "Delete the table row at the caret.", args: {}, run: (e) => e.deleteTableRow() },
   deleteColumn: { group: "table", description: "Delete the table column at the caret.", args: {}, run: (e) => e.deleteTableColumn() },
   mergeCells: {
