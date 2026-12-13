@@ -236,6 +236,12 @@ du -sh "$WASM_DIST"
 # bytes on its build, build-npm and compare jobs, up to 3,115 over 5992 KiB, against 6,131,871 for main on the
 # compare job; the same code measured up to 8 KB apart on different runners. 12 KiB more covers the change and
 # that spread; assembly roots, dependencies and the AOT profile are unchanged.
+# The editor's field follow-ups (#1898: the side of a picture or an empty field, and its review round: a link's and a
+# move source's edges, an empty field result), with the in-place editing of a merge-built link (#1899) above it: CI
+# measured #1898 at 6,145,444 bytes on build and build-npm and 6,147,803 on compare, 293 under 6004 KiB, and #1899's
+# previous head at up to 6,147,878; the review round adds about 2.3 KB to #1899 on a local build, which measured it at
+# 6,150,300, 2,204 over. 8 KiB more covers the stack and the spread between runners; assembly roots, dependencies and
+# the AOT profile are unchanged.
 # (#1773/#1776 era) Both together: 5928 + 64 + 8 KiB.
 # 2026-11-19 (dAHKxodus fork): section breaks, page/column breaks and the fork's M5 editor ops
 # measured 6,145,117 bytes, 1,117 over 6000 KiB; 16 KiB more covers it and the next small ops.
@@ -259,7 +265,9 @@ du -sh "$WASM_DIST"
 # 6,235,599 bytes, 1,487 over 6088 KiB; 16 KiB more covers them and the next small ops.
 # 2026-12-01 (dAHKxodus fork): merging upstream 17.1.0 (budget 6004 KiB, 12 KiB over 5992 for the shared move
 # rules above) keeps the fork's own budget with those 12 KiB on top: 6104 + 12 KiB.
-WIRE_BUDGET_BYTES=$((6116 * 1024))
+# 2026-12-13 (dAHKxodus fork): merging upstream 17.2.0 (budget 6012 KiB, 8 KiB over 6004 for #1898/#1899 above)
+# keeps the fork's own budget with those 8 KiB on top: 6116 + 8 KiB.
+WIRE_BUDGET_BYTES=$((6124 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

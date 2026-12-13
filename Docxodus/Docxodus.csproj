@@ -55,8 +55,8 @@
 
   <!-- SkiaSharp dependencies (only for non-WASM builds) -->
   <ItemGroup Condition="'$(WASM_BUILD)' != 'true'">
-    <PackageReference Include="SkiaSharp" Version="4.156.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.156.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
   </ItemGroup>
 
   <!-- Line endings (issue #1659): BannedSymbols.txt bans the APIs that take Environment.NewLine,
@@ -81,6 +81,9 @@
     <InternalsVisibleTo Include="docxodus-mcp" />
     <InternalsVisibleTo Include="DocxodusNativeBridge" />
     <InternalsVisibleTo Include="Docxodus.Tests" />
+    <!-- The redline CLI asks DocxCompare whether a comparison accepted its inputs' pending
+         tracked changes, so it can say so. -->
+    <InternalsVisibleTo Include="redline" />
     <!-- Out-of-solution perf harness (benchmarks/docxdiff-stress); times internal
          pipeline stages directly. Never referenced by shipped code. -->
     <InternalsVisibleTo Include="DocxDiffStress" />

@@ -951,10 +951,56 @@ Inside an edited label the desktop word processor writes the deletion before the
 Docxodus writes the insertion first for every replacement, with or without this setting.
 Accepting and rejecting are unaffected.
 
+### An edited entry beside the renumbering (#1892)
+
+Keeping the labels off the spine was not enough when an entry is added or removed and a later
+entry's text is also edited. The edited text is not exact, so it is not an anchor either, and
+the gap around it holds, for an entry added before it:
+
+| Original | Revised |
+| --- | --- |
+| `R3` | `R4` |
+| Slate protects the wall. | Slate covers the wall. |
+| `R4` | `R5` |
+
+The gap fill pairs the identical `R4` labels first, then the edited texts by similarity. The
+two pairs cross: `R4` comes after the text in the original and before it in the revision. The
+crossing cut that keeps the in-place pairs in order (`EnforceInPlaceOrderMonotonicity`)
+weighed an exact pair above an edited one, so it kept the labels and released the text, which
+was then deleted whole and inserted again. The leftover `R3` labels became a move. This held
+for an entry removed before the edited one too, in either comparison direction and inside a
+table cell.
+
+Under the minimum, a paragraph below it is weaker evidence of where the documents line up, as
+the caller has said. In that cut a pair of two labels (paragraphs with words, but fewer than
+the minimum) now counts as one block instead of two, so one label pair never outweighs a pair
+of real content, an edited one included, while several still outweigh one paragraph that moved
+past them; a pair of two blank lines between entries counts for no blocks, as an unchanged pair
+of blank spacers already did. The edited text keeps its pair and the label pair is released.
+Then each part of a gap, between two in-place pairs, that holds a label left deleted and one
+left inserted that differ only in their numbers (each run of digits read as one numeral, in the
+text the tokenizer reads, so a SEQ field's result counts) is
+filled again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is
+edited in place as it is beside an unchanged entry. The same refill places the labels when two
+adjacent entries are added or removed together and no label crossed anything. Labels that
+differ in more than their numbers are not renumbered: a one-word heading that moved past an
+edited paragraph keeps its move, and one renamed to a new word stays a deletion and an
+insertion.
+
+Without the minimum nothing changes. Under it, the repository's `DiffFuzzer` comparisons
+(seeds 1–1500 at minimums 2 and 3) and the 184 comparisons of the `TestFiles/WC` pairs at
+minimum 2 gave byte-identical redlines. A label can still show as moved where entries were
+both added and removed, or removed on both sides of a kept one, in the same stretch: the kept
+entry's label is then the same paragraph in a new position. Lettered and roman-numeral labels
+(`(a)`, `iv.`) are not read as numbers, and a label that is only a number (`12`, `12.`) whose
+digits are formatted differently (one bold, one not) still shows as moved, as before.
+
 ### Relevant code
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
-  before `DetectCrossGapMoves` that turns a recorded exact pair into a move.
+  before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
+  `EnforceInPlaceOrderMonotonicity`, which under the minimum weighs a pair of blank
+  paragraphs as a blank spacer and a pair of labels as one block, and `RefillShortLeftovers`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 
@@ -1035,7 +1081,10 @@ as Combine-shaped: an input with 176 revisions by another author keeps them in t
 revisions. (Word's **Compare** treats them as accepted instead — the flatten above.)
 `DocxDiffSettings.PreserveInputRevisions` reproduces this (equal blocks + whole-block inserts, in the body
 and in footnote/endnote bodies, in v1; it WINS
-over `PreAcceptInputRevisions` when both are set). The `DocxCompare` front door does **not** enable it: the
+over `PreAcceptInputRevisions` when both are set). When the left document carries pending revisions of its
+own, the right document's are not preserved on their own, which would keep one side's history and flatten
+the other's: only a block whose two originals carry the same pending change keeps it (see the
+`PreserveInputRevisions` doc comment). The `DocxCompare` front door does **not** enable it: the
 oracle batch this was decoded from turned out to be Word *Combine* output, and the front door models Compare,
 so it only pre-accepts — see the next section.
 
@@ -1106,6 +1155,14 @@ tracked insertion in the redline, so in the "rejected" row Word's accept-all giv
 revised document's `quick fox`. (Docxodus cannot run Word; the Word column is the reported behavior, not a
 measurement made here.)
 
+**Identical inputs follow the same policy (issue #1894).** Comparing a document with an exact copy of itself
+returns its accepted view, so the earlier author's pending changes are resolved just as they are when the two
+documents differ by one word. Before the fix, `DocxCompare`'s exact no-op shortcut returned the input
+unchanged, pending changes and all: whether they survived a comparison depended on whether the other input
+differed by a byte, and the `redline` CLI counted them as revisions it had found. The shortcut now applies only
+when the input has nothing for the accept to resolve. A document without pending changes still comes back byte
+for byte, and so does one with them when `PreserveInputRevisions` turns the accept off.
+
 ### Analysis — why the difference is deliberate
 
 Every Docxodus comparison surface promises one contract: **accept all ≡ the revised document, reject all ≡
@@ -1114,8 +1171,10 @@ the semantic change set all rest on it. Retaining the original's pending inserti
 "rejected" rows: accept-all keeps text the revised document removed, and reject-all removes text both
 documents' accepted views contain. A redline that cannot be reversed to either input is the wrong default for
 a comparison API, so the front door keeps resolving input revisions as accepted. A caller who needs the inputs'
-own revisions carried through can use the raw `DocxDiff` API with `PreserveInputRevisions` (which preserves
-the *revised* document's pending changes; see the section above and its one-sided round trip). Reproducing
+own revisions carried through can set `PreserveInputRevisions`, which wins over the pre-accept, on the API or with
+the `redline` CLI's `--preserve-input-revisions` (it preserves the *revised* document's pending changes within
+the limits the section above describes, including its one-sided round trip). Without it the CLI notes on stderr
+how many of each input's pending changes were accepted (issue #1895). Reproducing
 Word's exact retention as an opt-in profile is possible later if a caller needs Word's accept-all semantics.
 
 N-way consolidation follows the same policy (issue #1020). `DocxCompare.Consolidate`, and every
@@ -1129,13 +1188,17 @@ changes no longer reproduced either the base or its accepted view in those parts
 
 - `Docxodus/DocxCompare.cs` — `ApplyFrontDoorRevisionPolicy` (pre-accept only) and its N-way counterpart
   `ApplyFrontDoorConsolidatePolicy`, which `Consolidate` and `Internal/DocxDiffOps.cs` apply.
+  `ExactNoOpResult` / `CanReturnExactNoOp` take the identical-input shortcut only when that policy has
+  nothing to accept, which `RevisionProcessor.HasRevisionsToAccept` answers for every part the accept walks.
 - `Docxodus/DocxDiff.cs` — `PreAcceptInputRevisions`, `PreserveInputRevisions`.
 
 ### Tests
 
 `Docxodus.Tests/DocxCompareOriginalPendingRevisionsTests.cs` pins every row above through the front door
 (redline markup, accept-all, reject-all, and that no change by the earlier author survives);
-`DocxCompareTests.FrontDoorPolicy_*` pin the policy flags themselves.
+`DocxCompareTests.FrontDoorPolicy_*` pin the policy flags themselves, and `DocxCompareTests.ByteIdentical*`
+the identical-input cases (body, header and note changes, a style change alone, a strict package, and the
+`PreserveInputRevisions` clone). `McpCompareFrontDoorTests` pins them through the transports' front doors.
 `ConsolidateFrontDoorTests` pins the N-way policy through `DocxCompare.Consolidate`, the facade, the
 stdio host and the MCP consolidate form.
 
@@ -1487,7 +1550,7 @@ stateless `RevisionProcessor` reverses `w:del` only under `w:p`, `w:hyperlink`, 
 deletions are written per run inside their carriers and never as `w:del > w:sdt` or under
 `w:customXml`.
 
-## Office Math: revision wrappers nested inside `m:r` are invalid, and Docxodus preserves them
+## Office Math: revision wrappers nested inside `m:r` are invalid, and the engine preserves them
 
 **Status:** Deliberate — not repaired (decided 2026-09-02, issue #642)
 
@@ -1523,7 +1586,8 @@ is `m:rPr?`, `w:rPr?`, then the text elements, and revision marking on a math ru
 |---|---|
 | `OpenXmlValidator` | 1 schema finding |
 | LibreOffice 25.8 | loads and renders the document without complaint |
-| `DocxDiff` / `DocxCompare` | returns the input's bytes unchanged, finding included |
+| `DocxDiff` (exact comparison, input revisions not accepted) | returns the input's bytes unchanged, finding included |
+| `DocxCompare` | accepts the wrapper as a pending revision, as it accepts any other (issue #1894); the accepted view happens to be valid |
 | `WmlComparer` (removed in v11.0.0) | emitted a repaired package — 0 findings, different bytes |
 
 ### The decision
@@ -1535,22 +1599,26 @@ document from its own model — the same whole-package reserialization that made
 elsewhere (it also took this document's validator findings from 80 to 29 on unrelated markup). That
 is not a property worth reconstructing deliberately.
 
-The consequence is stated rather than implicit: an invalid input stays invalid on the way out, and
-Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
+The consequence is stated rather than implicit: an invalid input the engine passes through stays
+invalid on the way out (the front door's accept resolves this one only because it is a pending
+revision), and Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
 inputs before feeding them in. If a consumer is ever found that genuinely fails on this markup, the
 right home for a repair is `StrictOoxmlNormalizer`, so every entry point benefits rather than only
 comparison.
 
-This also explains why `DocxCompare.CanReturnExactNoOp` is now plain byte equality. Through v10 it
-deliberately refused the exact-clone shortcut for this shape, so the document would be routed
-through the repairing legacy path instead. With no engine repairing it, that guard only bought a
-full comparison that returned the same bytes and the same finding.
+This also explains why `DocxCompare.CanReturnExactNoOp` no longer looks for this shape. Through v10
+it deliberately refused the exact-clone shortcut for it, so the document would be routed through
+the repairing legacy path instead. With no engine repairing it, that guard only bought a full
+comparison that returned the same bytes and the same finding. The front door does still route this
+document through the engine, for another reason: the wrapper is a pending revision, and the front
+door compares every input as accepted (issue #1894). That is the revision policy, not a repair.
 
 ### Tests
 
 `Docxodus.Tests/DocxCompareTests.cs` —
-`ByteIdenticalMalformedMathRevision_PassesThroughUnrepaired` pins the behavior: the shortcut is
-taken, and the schema finding survives on both sides.
+`ByteIdenticalMalformedMathRevision_PassesThroughTheEngineUnrepaired` pins the behavior: an exact
+`DocxDiff` comparison returns the input's bytes, schema finding included, and the front door returns
+the accepted view.
 
 ---
 
@@ -10122,26 +10190,65 @@ read at the text holding them, since one run can hold a separate character and t
 merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
-field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
-when the field's begin character shares a run with the text before it). The editor keeps each atom's
+field's text wherever the insertion left it (before #1886 the engine put text inserted at a field's start after
+the field when the field's begin character shared a run with the text before it). The editor keeps each atom's
 element with its place in the committed text (its length without the converter's direction marks). An atom is still
 there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
-before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
-for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
-removed field (#1887). An atom an edit took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
-same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
-beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
-atom taken out and touching no other, else widens to cover it. A field
+before it or after it is as it was: Chromium swaps the element of the atom after a link holding only an atom (as a
+link built from a merged address was until #1899) for a copy during some key presses that change nothing (ArrowRight,
+then Delete), and an edit must not read that as a removed field (#1887). The editor commits a block's change part by part (#1886): each atom the edit left divides the committed text and
+the block's text, and each part between atoms that changed is one span, from its first changed character to its
+last (`editSpans`); the spans go to the session last first, in one undo step. As one span from the first changed
+character to the last, edits on both sides of an atom, made before the block committed, covered it and rewrote the
+field as text, its hidden code included, and deleting literal text alike the next atom's counted text could take
+that atom's characters instead of the literal. An atom an edit took out goes whole: the text diff is bounded to cover
+it, so no character of its counted text is matched with the same character beside it or typed in its place. Only
+when the atoms left are not in their recorded order is the edit one span; one the diff then puts partly inside an
+atom still there moves to the atom's edge, still covering every atom taken out and touching no other, else widens to
+cover it. A selection holding an atom, and a link built around one, are not dragged: dropped, the atom would be the
+text it shows, a copy that is no field. The editor also handles the keys and the pointer beside an atom itself
+(#1886): Backspace just after, or Delete just before, an atom removes the atom's box (with a link holding nothing
+else), as a tab's box is removed, where Chromium's own deletion took the atoms after it and the text beyond them,
+even with the atom alone selected, and in a right-to-left paragraph took only the converter's direction mark; a click
+inside an atom puts the caret beside it on the side clicked, and a double click selects it, where typing went
+nowhere. Any edit of a selection holding an atom is made by script: the selection is taken, each atom's whole box with
+it, then typed or pasted text goes in at the caret, and an IME composition starts there. Chromium composes nothing over
+a non-editable box, and with a link built around an atom on each side of the selection
+(`<a href><span contenteditable="false" data-field>…</span></a><span contenteditable="false" data-field>b</span><a
+href><span contenteditable="false" data-field>…</span></a>`, the middle atom selected) its own typing, deletion, paste
+or cut removed the selected atom, the second link and the rest of the paragraph, with no script running, and inserted
+nothing. Only a selection within the atom's paragraph is taken so: one reaching other paragraphs is left to the browser,
+as the editor commits only the paragraph it is in. Backspace and Delete take an atom only when nothing that shows lies
+between it and the caret: an image beside an atom takes no offset. ArrowRight over a link built around an atom stops inside the link, past the
+atom, and Shift+ArrowRight from there selects only the link's edge, over which Chromium's own typing inserted nothing:
+such a selection is a caret at its end outside the link. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
-or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
+or cut across paragraphs writes each field as the text it shows too, and puts one line break between paragraphs, an
+empty paragraph an empty line, a copy each list item's number; the browser's own copy put a blank line between them,
+and the space an empty paragraph renders as was its text in a cut (#1886). The editor writes the clipboard of every
+copy or cut that spans paragraphs or touches a paragraph holding a field, also one that starts in the editor outside
+every paragraph (fired at the document), with each element's formatting in its style and without `data-committed-text`
+or `data-field-cached`, which hold the text the page hides. A copy of a selection that starts outside the editor, in
+the host page, is the browser's own, and its HTML still carries those attributes; keeping hidden text out of the
+page's attributes altogether would close that too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
-fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
-to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
+fields. The editor, reading the session's own text to know it is the placeholder (#1887), makes it the break Chromium
+holds the caret with on a line that shows nothing, which no offset or commit counts (#1886). The block's text is then
+the session's from the start: a command right after typing there (bold, a font size, a comment, Tab, find and replace,
+a selection into the next paragraph) acts on the typed text, where it was refused or landed one character late, and
+nothing is taken out of the paragraph by script later, which had put the browser's own undo history out of step with
+the page. Backspace at the end of such a paragraph takes the field, as beside any field that shows nothing. The break
+Chromium puts before such fields when a deletion leaves the paragraph showing nothing (Backspace taking the only
+character shown beside them) goes to the paragraph's end right after the deletion, where it is that placeholder too;
+before, it was saved as a line break, at once or once text was typed beside it. A field inside a rendered tracked
+deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
-groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
-grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
-(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+groups its fields when one hides code text. Hidden code text converted outside any field's grouping is still
+counted, by an empty `<span data-field="code" data-field-cached="…">` (`HiddenFieldCode`). A HYPERLINK field not
+inside a `w:hyperlink` is no atom (#1899): its code converts this way, so a link built from a merged address is a
+link whose start holds such markers for the address, one for each merged part, and its display text is edited in
+place. Other HTML leaves hidden content out with no marker.
 Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
 result, in `data-field-cached`. A tab in a field's code is hidden with
 the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
@@ -10161,6 +10268,28 @@ Bookmarks, comment ranges and revision marks in a field's code are not run child
 in place (a bookmark there stays a link target); a comment or note reference run there is hidden, as it
 already was in parts with evaluated fields.
 
+Edits at a field's edges (#1886). Generated documents often put a field character in the run of the text beside
+it: `<w:r><w:t>Page </w:t><w:fldChar w:fldCharType="begin"/></w:r>`, or `<w:fldChar w:fldCharType="end"/><w:t> of</w:t>`
+in one run. An insertion at that text's edge (`InsertTextAtBoundary`) resolves to the whole run, and stepping out of
+the field from a run that holds a field character carried the text to the field's far side, or past the end
+character to the end of the run's text (`Page 7X`, `Page 7 ofY`, whether an agent or the editor sent the edit). The
+run is now cut at the boundary (`CutRunBefore`, which `PlaceBesideFieldMark` shares) when the boundary is outside
+every field, inside the insertion's one undo step, and the text goes on its own side. Stepping out of a field counts
+every field character of a run (`FieldEndAfter`, `FieldBeginBefore`): they read only each run's first, so in a
+generated "Page X of Y" whose `<w:fldChar end/><w:t> of </w:t><w:fldChar begin/>` is one run, text typed after the
+NUMPAGES result went inside it. An edit that takes all of a field's text (a deletion, or a replacement whose text goes
+before the field: the span starts before the field's text, or in its code and reaches past it) takes the whole field: its code and field
+characters go too, or under tracking are marked deleted, so rejecting brings the field back (`WholeFieldsIn`,
+`RemoveWholeFields`). Left behind, the emptied field showed its result again at the next field update: a deleted page
+number came back. A field holding anything besides its text, code, nested fields and markers (a comment or note
+reference, a picture, an equation, a permission range, a tracked or formatting change, a simple field, a form field)
+keeps its field, and only its text goes, as before: taken whole, it would lose what it holds, or under tracking leave
+its characters deleted on both sides of it, two revisions that review can restore one at a time. A bookmark in the
+result is a marker and stays where it was when the field goes. A replacement written into a field's result, or wholly
+in its code, keeps the field, as a link's display text or a form field's value must; a form field is never taken; and
+a field in another field's code, also one begun in an earlier paragraph, is edited in place. Simple fields
+(`w:fldSimple`) are edited as before.
+
 Known limits:
 
 - A nested field is not recalculated: in a paginated header `{ IF { PAGE } > 1 "Later" "First" }` shows its
@@ -10171,19 +10300,43 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- A replace-all that deletes a field's text in pieces (`ReplaceTextRange` deleting each `7` of a page number `77`)
+  leaves the emptied field, as before: no one piece holds all of its text.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
-  shows nothing, and an edit there stays in the code, where it does not show either.
+  shows nothing. The converter marks it `data-docx-field-code` in an editor's HTML (from the field annotations,
+  `ReadRenderableFields`: a paragraph's annotation is the field state where it starts, so an empty paragraph in the
+  code is marked too; a field left open has no code region, and text written directly in a field's code shows, so
+  neither marks one). The editor refuses text put there (typing, Tab, Enter, a picture, a selection replaced from
+  there), as it went into the field's code (#1886). It stays editable, so joining it with a neighbour or a selection
+  across it acts as for any paragraph.
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
-- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
-  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
-  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
-  code with empty results, which is valid and which Word fills in again on an update.
-- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
-  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
-  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
-  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
-  the same.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not. A link built from a
+  merged address is no atom (#1899): its display text is edited in place, after the hidden code markers that count
+  the address. Removed alone, a marker would take its part of the address from the field's code, and the browser
+  removes an empty element with the text beside it (a word deletion, a selection from before the link or from the
+  paragraph before). So the editor records each link's markers when it commits a block and, before reading the
+  next edit, puts back at the link's start, in their order, the markers of a link that still shows text; across
+  paragraphs, the parts of the selection beside the markers are replaced and the markers kept, unless it starts at
+  the display text's start and so holds all the link shows. Deleting all of the display text removes the link's
+  field whole, unless it holds a note citation: then the session keeps the address, and a list item, which is not
+  shown again after a commit, gets the markers back where the paragraph as the session renders it has them. The
+  text alone cannot place them: with `#harbor` typed right before a link to `#harbor`, either place reads
+  `#harbor#harbor`, and a marker put before the typed text sent the next edit of that text into the field's code.
+  Nor can the markers alone: before a link to the same address that still shows text, the render's first marker reads
+  as that link's, so of a marker the page shows and a link's dropped ones that could each come next, the one first in
+  the paragraph as last committed does. Text typed at the very start of the display text, or between two markers, goes into the link, after
+  the markers, where Chromium types before an ordinary link's start. Backspace, Delete and Enter beside the markers
+  act past them, so Enter at the display text's start splits before the link; as for any HYPERLINK field, Enter
+  inside the display text is refused, since the split would cut the field. They do not act past a note citation that a
+  link before still shows: Backspace or Delete beside it does nothing, as beside a note's number, where Chromium's own
+  deletion of a citation between two links' markers took the second link and the rest of the paragraph. (Taking the
+  citation's box from the page alone hid a citation the saved document keeps, and the editor, which numbers the page's
+  citations by the session's notes in order, then gave the citations after it the notes before theirs.)
+  A hidden comment marker they do act past. Chromium composed an IME's first text
+  twice right after an empty non-editable element with text before it, so the editor gives each empty field box an
+  empty child element, after which it composes once. Still: from just before the link one ArrowRight passes the
+  markers without moving the caret visibly, and Shift+ArrowLeft at the display text's start selects nothing.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

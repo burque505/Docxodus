@@ -165,7 +165,107 @@ const budgetsKiB = {
   // session's offset (#1887), adds 78/82/84 gzip bytes to embed/IIFE/editor over the previous commit:
   // 165.148/165.183/144.010 KiB. Raise only the exhausted gates, IIFE and editor, to the next 0.1 KiB with at least
   // 0.05 KiB to spare; the ESM embed bundle keeps 0.052 KiB under its gate.
-  'embed.bundle.js': 165.2,
+  // Committing a block's edit as one span per part between the field atoms it left, and keeping a selection that holds
+  // an atom from being dragged (#1886), add 587/629/601 gzip bytes to embed/IIFE/editor over main a0e37584:
+  // 165.148/165.183/144.010 -> 165.722/165.797/144.597 KiB. Raise the three gates to the next 0.1 KiB with at least
+  // 0.05 KiB to spare.
+  // Backspace or Delete beside a field atom taking that atom only, a click inside one putting the caret beside it, and
+  // an edit or IME composition over a selection holding one, or over the edge of a link built around one, made by
+  // script (#1886) add 823/797/876 gzip bytes over that: 166.525/166.575/145.452 KiB. Raise the three gates to the next
+  // 0.1 KiB with at least 0.05 KiB to spare.
+  // The review of those on main (#1886): the caret kept where a removed atom was, an IME composition cancelled over one
+  // putting it back, emoji kept whole in a commit, and a refused part reported after the rest is undone, add about
+  // 330/330/340 gzip bytes: 166.847/166.897/145.784 KiB. Raised the same way.
+  // A paragraph that shows only fields holding the caret's placeholder break instead of a placeholder space (#1886) adds
+  // 68/72/82 gzip bytes over that: 166.913/166.969/145.864 KiB. Raise the three gates by the same rule.
+  // A link around an atom taken as its box only when it holds nothing else, and a note citation keeping Backspace off an
+  // atom (#1886, the review of #1902 on main), bring them to 166.963/167.019/145.896 KiB: this gate by the same rule.
+  // Copy and cut written by the editor (a line per paragraph, list numbers, formatting in the style, no hidden text) and
+  // edits refused in a paragraph wholly in a field's code (#1886) add 465/465/454 gzip bytes over that:
+  // 167.417/167.473/146.340 KiB. Raise the three gates by the same rule.
+  // Their review on main (#1886): copied text read from the page (no hidden text, a symbol's glyph, capitals as shown in
+  // the run's language, no number for a list item the selection only touches), a heading's STYLEREF text kept out of the
+  // HTML, and a selection reaching a paragraph the editor does not edit left to the browser, bring them to
+  // 167.758/167.789/146.636 KiB.
+  // Clearing render signatures of an edited block and its signed ancestors, so undo repaints a table cell or
+  // note (#1893), adds about 133/153/122 gzip bytes over that: 167.888/167.938/146.755 KiB for embed/IIFE/editor. Raise the
+  // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Undo and Redo committing the focused paragraph's pending typing first, every swap of a block alone dropping its
+  // container's signature, and the caret and ribbon found again after a repaint (#1893, its review) add about
+  // 282/293/305 gzip bytes: 168.163/168.224/147.053 KiB. Raised the same way.
+  // A picture removed with Backspace or Delete saved to the document, the removal checked against what the paragraph
+  // then shows, and text typed beside a picture kept with it (#1906), with its four review rounds (pictures told apart
+  // by size and look-alikes refused unless all go, page view's floating pictures, pictures kept from a drag, a split
+  // paragraph's head compared with the pictures on its later pages), add 1121/1139/1107 gzip bytes over main 9373dd27:
+  // 169.258/169.336/148.134 KiB, and its fifth (a paragraph whose floating picture the page view placed on the page
+  // redrawn with the page) adds 22/24/21: 169.279/169.359/148.154 KiB, and its sixth (a link holding a picture kept from
+  // a drag) 16/10/8: 169.295/169.369/148.162 KiB, and its seventh (a picture removal refused where the session bridge
+  // cannot undo a step, a find-bar replacement keeping its focus through a page redraw) 78/76/77: 169.371/169.443/148.237
+  // KiB, and its eighth (typing in another paragraph saved before a page redraw, replaceAll finding its matches again
+  // after one) 87/87/85: 169.456/169.528/148.320 KiB. Raised the same way.
+  // The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
+  // caret break, a typed space after a field, hidden text kept off the page in every block) add 626/628/635 gzip
+  // bytes: 170.067/170.142/148.940 KiB. Raised the same way. Its review round (each editor's field texts let go when it
+  // closes, fields kept when the ribbon moves a document it opens into its surface) adds 105/102/83: 170.170/170.241/
+  // 149.021 KiB. Raised the same way. Its next review round (a picture between two texts of one run, the side of two
+  // pictures a space apart told by the one the typed text touches, a pasted U+00A0 noted from `beforeinput`) adds
+  // 35/38/46: 170.205/170.279/149.066 KiB, which embed still fits with 0.09 KiB to spare; IIFE and editor are raised the
+  // same way. Its fourth (each entered U+00A0 recorded where it sits, not per paragraph; fields kept off the page in the
+  // task that shows them and when the editor closes) adds 391/388/408: 170.587/170.658/149.465 KiB. Raised the same way.
+  // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
+  // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
+  // field whole, an IME composition beside them) adds 831/828/821 gzip bytes over #1898's review rounds:
+  // 171.398/171.467/150.267 KiB. Raised the same way. Its review round (a link split around a note citation read as
+  // all of its pieces, a marker Chromium copied counted once, the address the session kept put back after a commit that
+  // renders nothing again) adds 438/411/402: 171.826/171.868/150.660 KiB. Raised the same way. Its second (code markers
+  // kept as each edit's input is read, an address the session kept put back where it rebuilds the session's text,
+  // markers outside any link recorded, a join across paragraphs read from the session, such an edit committed as a
+  // command's is, a marker copy kept by the link that took it) adds 460/467/455: 172.275/172.324/151.104 KiB. Raised
+  // the same way. Its third (the addresses of one edit put back together, a marker copy keeping the original's place in
+  // their order, the caret put back before the host's onEdit) adds 138/126/130: 172.410/172.447/151.231 KiB. Raised the
+  // same way. Merging #1922, which it is stacked on, adds 13/-1/26: 172.423/172.446/151.257 KiB; embed and IIFE still
+  // fit with 0.05 KiB to spare, and the editor is raised to the next 0.1 KiB that leaves that much. Its fourth (bare
+  // markers kept together and apart from another link's across a citation, markers settled as a composition ends, a
+  // cancelled composition's cut link joined again) adds 330/337/341: 172.745/172.775/151.590 KiB. Raised the same way.
+  // Its fifth (a page-break mark before a field's end in a shared run, the addresses an edit took put back exactly
+  // however alike they are) adds 213/200/202: 172.953/172.971/151.787 KiB. Raised the same way. Its follow-up (the
+  // addresses put back by reading the session's render of the block, Enter not stepping over a citation, a link with no
+  // target owning its markers, a cancelled composition's selection put back, Backspace or Delete beside a note citation
+  // doing nothing, a note paragraph the page splits read only up to the next page, an item the page cannot give the
+  // addresses back to shown again from the session) measures 173.338/173.329/152.109 KiB: each is set to the next 0.1
+  // KiB that leaves 0.05 KiB to spare. Its next review round (a header's or footer's paragraph found again in its band, the
+  // part of a paragraph the page view splits where the page ends marked by the paginator as split, a stopped replacement
+  // across paragraphs keeping its edit and naming its paragraph, Backspace and Delete beside a note citation not acting
+  // past it, nor stepping over a shown deletion past it) adds 215/214/207 gzip bytes: 173.548/173.538/152.312 KiB. Raised
+  // the same way; pagination still fits. Reading the links of a block the page no longer holds as the block's, and a
+  // format across blocks finding a block again by its anchor, bring them to 173.568/173.559/152.332 KiB, so embed and
+  // IIFE, left 0.032 and 0.041 KiB, go up.
+  // Shift+Enter before content that holds no caret saving one break, a direction mark holding the caret (put back after a
+  // deletion that empties its line), the arrow keys, Backspace and Delete beside it, and a lone break in a paragraph that
+  // was empty (#1912, #1914) add 866/848/863 gzip bytes over main 206c73bf: 173.799/173.799/152.630 KiB. Raised the same
+  // way.
+  // A list item redrawn after an edit while tracked changes are shown (#1916) adds 3/3/3 gzip bytes over that:
+  // 173.802/173.802/152.633 KiB, which all three still fit.
+  // A paste's bold, italic, links and pictures given to the session when the paragraph commits, and the pictures it
+  // cannot insert taken out as it lands, and the refusals of a commit reported once it is finished (#1911), add
+  // 2009/2052/2075 gzip bytes over that: 175.764/175.806/154.659 KiB. Raised the same way.
+  // The caret-holding mark left out of a copy or a cut, list items redrawn as a link's code markers settle, and a
+  // paragraph that looks empty but holds a link of the document's committed beside the link, and a no-break space read
+  // as itself where text follows it (#1933) add 399/384/377 gzip bytes over that: 176.153/176.181/155.027 KiB. Raised
+  // the same way.
+  // The #1915 follow-up (#1923, above), merged with these, adds 637/638/601 gzip bytes over that: 176.775/176.804/155.614
+  // KiB. Raised the same way; pagination still fits.
+  // A paragraph's leading spaces counted as its text (#1925) and the caret put back on the side of a tracked deletion it
+  // was on after Enter (#1926) add 295/295/287 gzip bytes over that: 177.063/177.092/155.895 KiB. Raised the same way.
+  // The caret kept after a format with a collapsed caret, on its side of a picture and after the spaces a paragraph
+  // ends with (#1927), adds 195/179/187 gzip bytes over that: 177.254/177.267/156.077 KiB. Raised the same way.
+  // Tab before content that holds no caret, the breaks at the end of an empty paragraph's text, ArrowUp/ArrowDown between
+  // paragraphs and a click on a list item's number (#1928) add 702/724/726 gzip bytes over that: 177.939/177.974/156.786
+  // KiB. Raised the same way.
+  // A list item drawn again after it lost a note citation (#1924) adds 53/35/44 gzip bytes over that:
+  // 177.991/178.008/156.829 KiB. IIFE and the editor still hold with 0.05 KiB to spare; this gate is raised the same
+  // way.
+  'embed.bundle.js': 178.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -190,7 +290,22 @@ const budgetsKiB = {
   // Field atoms in the editor (#1875, above).
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887, above).
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
-  'embed.iife.js': 165.3,
+  // Committing an edit part by part between field atoms (#1886, above).
+  // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
+  // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
+  // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
+  // Undo repaints a table cell or note (#1893, above).
+  // A picture removed with Backspace or Delete saved to the document (#1906, above).
+  // The editor's field follow-ups (#1898, above), and their review rounds.
+  // A link built from a merged address edited in place (#1899, above).
+  // Shift+Enter before content that holds no caret (#1912, #1914, above).
+  // A list item redrawn with its tracked changes (#1916, above).
+  // A paste's formatting, links and pictures kept (#1911, above).
+  // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up, above).
+  // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926, above).
+  // The caret after a format (#1927, above).
+  // The typing and caret follow-ups (#1928, above).
+  'embed.iife.js': 178.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -202,7 +317,22 @@ const budgetsKiB = {
   // Field atoms in the editor (#1875): see the embed budget.
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887): see the embed budget.
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
-  'editor.bundle.js': 144.1,
+  // Committing an edit part by part between field atoms (#1886): see the embed budget.
+  // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
+  // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
+  // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
+  // Undo repaints a table cell or note (#1893): see the embed budget.
+  // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
+  // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
+  // A link built from a merged address edited in place (#1899): see the embed budget.
+  // Shift+Enter before content that holds no caret (#1912, #1914): see the embed budget.
+  // A list item redrawn with its tracked changes (#1916): see the embed budget.
+  // A paste's formatting, links and pictures kept (#1911): see the embed budget.
+  // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up): see the embed budget.
+  // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926): see the embed budget.
+  // The caret after a format (#1927): see the embed budget.
+  // The typing and caret follow-ups (#1928): see the embed budget.
+  'editor.bundle.js': 156.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

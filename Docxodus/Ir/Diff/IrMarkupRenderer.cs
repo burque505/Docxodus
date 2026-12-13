@@ -11037,11 +11037,12 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>The RAW formatting payload of a style definition: its direct <c>pPr</c>/<c>rPr</c>
-    /// minus tracked-change markers and rsid noise.</summary>
+    /// minus tracked-change markers, rsid noise and the indentation between elements (issue #1939).</summary>
     private static XElement RawStylePayload(XName name, XElement style)
     {
         var props = style.Element(name);
         var clone = props is null ? new XElement(name) : new XElement(props);
+        IrHasher.RemoveInsignificantWhitespace(clone);
         clone.Descendants().Where(d => d.Name == W.rsid || d.Name == W.pPrChange || d.Name == W.rPrChange)
             .Remove();
         clone.DescendantsAndSelf().Attributes().Where(at => at.Name.LocalName.StartsWith("rsid", StringComparison.Ordinal))
@@ -11564,7 +11565,8 @@ internal static partial class IrMarkupRenderer
         /// <summary>The ORIGINAL right group of a content-equal pair when both inputs' originals carry the
         /// same revision markup — a pending change the two documents share — or null. Keeping it is
         /// symmetric, unlike keeping a revision only the right input has. The comparison ignores what each
-        /// package numbers independently: revision ids, rsids and paragraph ids.</summary>
+        /// package numbers independently (revision ids, rsids and paragraph ids) and how its XML is laid out
+        /// (the indentation between elements, issue #1938).</summary>
         internal List<XElement>? SharedPreservedGroup(XElement leftSrc, XElement rightSrc)
         {
             if (SharedRightPreservedOriginals == null || LeftPreservedOriginals == null ||
@@ -11581,6 +11583,7 @@ internal static partial class IrMarkupRenderer
         private static XElement SharedRevisionIdentity(XElement original)
         {
             var clone = new XElement(original);
+            IrHasher.RemoveInsignificantWhitespace(clone);
             foreach (var e in clone.DescendantsAndSelf())
             {
                 bool tracked = TrackedRevisionNames.Contains(e.Name);

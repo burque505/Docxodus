@@ -4181,7 +4181,9 @@ namespace Docxodus
         /// link's target and style, and the anchor stays as it is (issue #1878). A piece that would draw
         /// nothing, such as the empty spans a field's code leaves before a note, would be a link a
         /// keyboard user could tab onto and see nothing; its content goes into the piece beside it, past
-        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).</summary>
+        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).
+        /// The pieces of a link split so carry <c>data-link-piece</c>, <c>first</c> on the first and <c>next</c>
+        /// on the rest, so an editor can tell them from separate links to the same target (issue #1899).</summary>
         private static object DocumentLink(XElement a)
         {
             if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
@@ -4193,6 +4195,12 @@ namespace Docxodus
             pieces = new List<XElement>();
             var split = new XElement(Xhtml.span, Around(TakeNodes(a)));
             MergeEmptyPieces(split, pieces);
+            // The pieces of one link are marked as such, the first `first` and the rest `next`, so an editor can tell
+            // them from separate links to the same target (issue #1899).
+            var kept = pieces.Where(piece => piece.Parent != null).ToList();
+            if (kept.Count > 1)
+                for (var i = 0; i < kept.Count; i++)
+                    kept[i].SetAttributeValue("data-link-piece", i == 0 ? "first" : "next");
             return TakeNodes(split);
 
             // Each stretch of content with no anchor in it becomes a piece of the link; an element that holds one
@@ -8038,6 +8046,11 @@ namespace Docxodus
                 ? new XAttribute("data-anchor", (string)paragraph.Attribute(PtOpenXml.Unid)!)
                 : null;
             var sourceAnchorAttr = implied ? null : SourceAnchorIdentityAttribute(settings, paragraph);
+            // A paragraph wholly in the code of a field begun in an earlier paragraph shows nothing and holds nothing an
+            // editor can edit: typed there, text went into the code (issue #1886). Marked, the editor keeps it read-only.
+            var fieldCodeAttr = anchorAttr != null && IsWhollyFieldCode(paragraph)
+                ? new XAttribute("data-docx-field-code", "true")
+                : null;
             var styleSourceAttrs = paragraph.Attribute(StyleReferenceSourceAttribute) is { } sourceStyle
                 ? new[] { new XAttribute("data-paragraph-style", sourceStyle.Value),
                     new XAttribute("data-styleref-text", (string?)paragraph.Attribute(StyleReferenceTextAttribute) ?? "") }
@@ -8082,6 +8095,7 @@ namespace Docxodus
                     rtl,
                     firstMark,
                     anchorAttr,
+                    fieldCodeAttr,
                     sourceAnchorAttr,
                     styleSourceAttrs,
                     ConvertContentThatCanContainFields(wordDoc, settings, paragraph.Elements()));
@@ -8116,6 +8130,7 @@ namespace Docxodus
                 implied ? new[] { new XAttribute("data-docx-implied-table-end", "true"),
                     new XAttribute("contenteditable", "false"), new XAttribute("aria-hidden", "true") } : null,
                 anchorAttr,
+                fieldCodeAttr,
                 sourceAnchorAttr,
                 styleSourceAttrs,
                 alignedTabContent ?? new List<object?> { txElementsPrecedingTab,
@@ -12862,6 +12877,33 @@ namespace Docxodus
             return kind(prefix.ToString());
         }
 
+        /// <summary>Whether a paragraph of <paramref name="root"/> starts while a field is open in its code, as one in the code
+        /// of a field begun in an earlier paragraph does: the annotation pass then marks the paragraphs that lie wholly in a
+        /// field's code (<see cref="FieldCodeParagraphAttribute"/>).</summary>
+        private static bool HasParagraphInFieldCode(XElement root)
+        {
+            var open = new Stack<bool>(); // For each open field: whether its code is still running.
+            foreach (var element in root.Descendants())
+            {
+                if (element.Name == W.p && open.Contains(true)) return true;
+                if (element.Name != W.fldChar) continue;
+                switch ((string?)element.Attribute(W.fldCharType))
+                {
+                    case "begin":
+                        open.Push(true);
+                        break;
+                    case "separate" when open.Count > 0:
+                        open.Pop();
+                        open.Push(false);
+                        break;
+                    case "end" when open.Count > 0:
+                        open.Pop();
+                        break;
+                }
+            }
+            return false;
+        }
+
         /// <summary>Whether a field's code holds something a nested field would show: a nested field's result (from its
         /// separate character on), or a simple field. That content is part of the code and does not show (issue #1875).
         /// A nested field with no result, such as the data field a citation manager nests in its citation's code, shows
@@ -12904,15 +12946,33 @@ namespace Docxodus
         }
 
         /// <summary>Hidden code content in HTML an editor addresses (<see cref="WmlToHtmlConverterSettings.StampAnchors"/>)
-        /// that no field atom (<see cref="FieldAtom"/>) holds, a safety net for content converted outside its field's
-        /// grouping. It renders as an empty field marker whose <c>data-field-cached</c> holds the session's text for it,
-        /// which the editor counts, so its offsets stay the session's (issue #1875). An atom drops these.</summary>
+        /// that no field atom (<see cref="FieldAtom"/>) holds: the code of a HYPERLINK field, which is no atom, as a merged
+        /// address is (issue #1899), and otherwise content converted outside its field's grouping. It renders as an empty
+        /// field marker whose <c>data-field-cached</c> holds the session's text for it, which the editor counts, so its
+        /// offsets stay the session's (issue #1875). An atom drops these.</summary>
         private static XElement? HiddenFieldCode(XElement hidden) =>
             HiddenCodeText(hidden) is { Length: > 0 } text
                 ? new XElement(Xhtml.span, new XAttribute("data-field", HiddenCodeKind), new XAttribute("data-field-cached", text), new XText(""))
                 : null;
 
         private const string HiddenCodeKind = "code";
+
+        /// <summary>Whether <paramref name="paragraph"/> lies wholly in the code of a field begun in an earlier paragraph
+        /// (<see cref="FieldCodeParagraphAttribute"/>).</summary>
+        private static bool IsWhollyFieldCode(XElement paragraph) => paragraph.Attribute(FieldCodeParagraphAttribute) != null;
+
+        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph that starts in the code of a field that closes and
+        /// whose run content, if any, is all what the code hides (<see cref="HiddenInFieldCode"/>). An attribute, unlike the
+        /// annotations, survives the tree rewrites before the paragraph is converted.</summary>
+        private static readonly XName FieldCodeParagraphAttribute = PtOpenXml.pt + "FieldCodeParagraph";
+
+        /// <summary>Whether a run's child <paramref name="element"/> is something a field's code hides: code text, or a field
+        /// character or a result the converter hides in the code of a field around it.</summary>
+        private static bool HiddenInFieldCode(XElement element) =>
+            element.Name == W.instrText || element.Name == W.delInstrText
+            || element.Attribute(HiddenFieldInstructionAttribute) != null
+            || (element.Name == W.fldChar && element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.FirstOrDefault()
+                ?.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText);
 
         private const string FieldAtomKind = "atom";
 
@@ -13017,7 +13077,8 @@ namespace Docxodus
                 && !(part is FootnotesPart or EndnotesPart && !settings.RenderFootnotesAndEndnotes)
                 && part.GetXDocument().Root != null).ToList();
             var resolving = rendered.Where(part => HasResolvableFields(part.GetXDocument().Root!)).ToList();
-            var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)).ToList();
+            var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)
+                || HasParagraphInFieldCode(part.GetXDocument().Root!)).ToList();
             if (parts.Count == 0) return;
             // Main is also the source of running style references. Its field annotations are
             // always required by body conversion, even if it has no supported field of its own.
@@ -13082,6 +13143,18 @@ namespace Docxodus
                     if (!index.TryGetValue(owner.Id, out var list)) index[owner.Id] = list = new List<XElement>();
                     list.Add(element);
                 }
+            }
+            // A paragraph that starts in the code of a field that closes (a paragraph's annotation is the field state where it
+            // starts), and whose run content, if any, is all what that code hides, lies wholly in the code: an empty paragraph
+            // there too. Text written directly in a field's code shows, and a field left open has no code region.
+            foreach (var paragraph in root.Descendants(W.p))
+            {
+                var codeOf = paragraph.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                    .Where(i => i.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText).ToList();
+                if (codeOf is { Count: > 0 } && codeOf.All(i => complete.Contains(i.Id))
+                    && paragraph.Descendants(W.r).Where(run => run.Ancestors(W.p).First() == paragraph)
+                        .SelectMany(run => run.Elements()).Where(e => e.Name != W.rPr).All(HiddenInFieldCode))
+                    paragraph.SetAttributeValue(FieldCodeParagraphAttribute, true);
             }
             var fields = root.Descendants().Where(e => e.Name == W.fldSimple
                 || (e.Name == W.fldChar && (string?)e.Attribute(W.fldCharType) == "begin")).ToList();
@@ -13428,10 +13501,10 @@ namespace Docxodus
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
                     // bookmark or comment range inside the link keeps its rendering, and its tabs too. The link
                     // goes where Word's does: to the address a field nested in the code gives (issue #1875).
-                    // The atom goes inside the link: a link in an editable block stays inert to a click, one
-                    // inside the atom's non-editable island would be followed.
-                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
-                        FieldAtom(settings, g, () => instrText, id => id == key, Nested(link: true)));
+                    // A link is no atom, even when its code holds hidden text (a merged address): that code
+                    // converts to the hidden code markers that count the text, at the link's start, and the
+                    // display text after them is edited in place, as any link's is (issue #1899).
+                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()), Nested(link: true));
                 })
                 .ToList();
 

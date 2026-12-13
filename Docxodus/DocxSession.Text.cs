@@ -155,7 +155,7 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// <see cref="ReplaceTextAtSpanWithFormat(string, int, int, string, FormatOp)"/> with the side
-    /// of tracked deleted text a zero-length insertion goes on; see
+    /// of content that takes no room in the offsets a zero-length insertion goes on; see
     /// <see cref="ReplaceTextAtSpan(string, int, int, string, DeletedTextSide)"/>.
     /// </summary>
     public EditResult ReplaceTextAtSpanWithFormat(
@@ -205,12 +205,12 @@ public sealed partial class DocxSession
         ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, null);
 
     /// <summary>
-    /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to tracked
-    /// deleted text, which takes no room in the offsets: <paramref name="deletedTextSide"/> puts the
-    /// insertion immediately before or after that deleted text, so it lands on the side an editor's
-    /// caret was on (issue #1290). Range markers between the deleted text and the live text beside
-    /// it stay with the live text. With no deleted text at the offset, or a non-empty span, the side
-    /// has no effect.
+    /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to content
+    /// that takes no room in the offsets: tracked deleted text (issue #1290), a picture or a field that
+    /// counts no text (issue #1898). <paramref name="deletedTextSide"/> puts the insertion immediately
+    /// before or after all such content at the offset, a field whole, so it lands on the side an
+    /// editor's caret was on. Range markers between that content and the live text beside it stay
+    /// with the live text. With none of it at the offset, or a non-empty span, the side has no effect.
     /// </summary>
     public EditResult ReplaceTextAtSpan(
         string anchorId, int spanStart, int spanLength, string replace, DeletedTextSide deletedTextSide) =>
@@ -243,21 +243,9 @@ public sealed partial class DocxSession
                 "textbox alternatives have different text or structure; reconcile them before editing", target.Anchor.Id);
         var revisionDate = RevisionDateNow();
         if (targets.Count == 1 && format is null)
-        {
-            // (a field whose whole result the edit takes goes with it, as in Word: a caption's number, a
-            // cross-reference; else its markers would stay behind, an empty field still counted)
-            var swallowed = FieldsWithResultIn(target, spans);
-            var replaced = ReplaceTextSpansCore(target, spans, replace, deletedTextSide, revisionDate, out _);
-            if (replaced.Success && swallowed.Count > 0)
-            {
-                foreach (var field in swallowed) RemoveFieldMarkers(field);
-                InvalidateProjectionCache();
-                if (FindAnchor(target.Anchor.Id) is { } after)
-                    replaced = new EditResult { Success = true, Created = replaced.Created, Removed = replaced.Removed,
-                        Modified = replaced.Modified, Patch = PatchFor(after), Caret = replaced.Caret };
-            }
-            return replaced;
-        }
+            // (dAHKxodus fork: its own removal of a field whose whole result the edit took is gone since upstream 17.2,
+            // whose WholeFieldsIn takes a field whole on a deletion and keeps it on a replacement, issue #1886)
+            return ReplaceTextSpansCore(target, spans, replace, deletedTextSide, revisionDate, out _);
 
         // Every physical branch keeps its own runs and revision ids. Roll back all branches
         // if any existing text/format boundary check refuses, and publish only one patch.
@@ -383,7 +371,7 @@ public sealed partial class DocxSession
         if (element is null) return EditResult.Fail(EditErrorCode.AnchorNotFound, "element null", anchorId);
 
         var map = Internal.RunTextMap.Build(element);
-        var matches = new List<TextMatch>(spans.Count);
+        var parts = new List<(int Start, int Length, string Text, (int Start, int Length)? Span)>(spans.Count);
         foreach (var span in spans.OrderByDescending(s => s.Start))
         {
             var spanStart = span.Start;
@@ -399,55 +387,87 @@ public sealed partial class DocxSession
 
             if (spanLength == 0)
                 return InsertTextAtBoundary(target, element, map, spanStart, replace, deletedTextSide);
+            var spanParts = PartsOfSpan(element, spanStart, spanLength, replace);
+            parts.AddRange(spanParts.Select(p => (p.Start, p.Length, p.Text,
+                p.Text.Length > 0 && (p.Start, p.Length) != (spanStart, spanLength) ? ((int, int)?)(spanStart, spanLength) : null)));
+        }
 
-            var pieces = Internal.RunTextMap.ResolveRange(map, spanStart, spanLength);
-            if (pieces.Count == 0)
+        var runsByUnid = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (var run in InlineRuns(element))
+            if ((string?)run.Attribute(PtOpenXml.Unid) is { } unid) runsByUnid[unid] = run;
+        // The text of a span split around addresses it leaves goes where the whole span's would (OutsideFieldCode), not
+        // where its first part's would: before a link whose address the span starts at, or before a field from whose code
+        // it reaches past the address of a link in the field's result. That field is named by its begin character's
+        // position among the paragraph's field characters and found again as the part is applied: a part applied before it
+        // can rebuild the run holding that character, as where a generated document writes two links in one run, but never
+        // moves it. The span's first run lends the text its formatting, as for a span not split, which a rebuilt run's copy
+        // has too.
+        var fieldMarks = element.Descendants(W.fldChar).ToList();
+        var matches = new List<(TextMatch Match, string Text, (int Mark, bool After, XElement Format)? Placed)>(parts.Count);
+        foreach (var (partStart, partLength, text, whole) in parts.OrderByDescending(p => p.Start))
+        {
+            if (Synthetic(partStart, partLength) is not { } synthetic)
                 return EditResult.Fail(EditErrorCode.OffsetOutOfRange, "span resolved to no runs", anchorId);
+            if (text.Length > 0 && ReplacementLandsInMove(element, synthetic))
+                return MoveDestinationRefusal(anchorId);
+            var placed = whole is { } span && Synthetic(span.Start, span.Length) is { } all
+                && OutsideFieldCode(element, runsByUnid, all) is { } outside
+                ? (fieldMarks.IndexOf(outside.Mark), outside.After, runsByUnid[all.Fragments[0].Unid])
+                : ((int, bool, XElement)?)null;
+            matches.Add((synthetic, text, placed));
+        }
 
-            // Synthesize fragments from the resolved pieces. The replacement helper only
-            // reads Unid + SpanInElement, so the other fields are placeholders.
-            var fragments = new List<RunFragment>(pieces.Count);
-            foreach (var (seg, offsetInRun, len) in pieces)
+        // A match for [start, start+length): the replacement helpers read only its fragments' Unid and SpanInElement.
+        TextMatch? Synthetic(int start, int length)
+        {
+            var pieces = Internal.RunTextMap.ResolveRange(map, start, length);
+            if (pieces.Count == 0) return null;
+            return new TextMatch
             {
-                var runUnid = (string?)seg.Run.Attribute(PtOpenXml.Unid) ?? string.Empty;
-                fragments.Add(new RunFragment
-                {
-                    Unid = runUnid,
-                    Text = string.Empty,
-                    SpanInElement = new CharSpan(offsetInRun, len),
-                    Formatting = new RunFormatting(),
-                });
-            }
-            var synthetic = new TextMatch
-            {
-                Text = map.FlatText.Substring(spanStart, spanLength),
+                Text = map.FlatText.Substring(start, length),
                 EnclosingAnchor = target,
-                Span = new CharSpan(spanStart, spanLength),
-                Fragments = fragments,
+                Span = new CharSpan(start, length),
+                Fragments = pieces.Select(p => new RunFragment
+                {
+                    Unid = (string?)p.Segment.Run.Attribute(PtOpenXml.Unid) ?? string.Empty,
+                    Text = string.Empty,
+                    SpanInElement = new CharSpan(p.OffsetInRun, p.Length),
+                    Formatting = new RunFormatting(),
+                }).ToList(),
                 ContextBefore = string.Empty,
                 ContextAfter = string.Empty,
             };
-            if (replace.Length > 0 && ReplacementLandsInMove(element, synthetic))
-                return MoveDestinationRefusal(anchorId);
-            matches.Add(synthetic);
         }
+
+        // An edit that takes all of a field's text takes the whole field, code and field characters too; left empty, the
+        // field would show its result again at the next update (issue #1886). Fields are named by position among the
+        // paragraph's field characters, which the edit does not change.
+        var wholeFields = spans.Where(s => s.Length > 0)
+            .SelectMany(s => WholeFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
+        bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
 
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            foreach (var match in matches)
+            foreach (var (match, text, at) in matches)
             {
+                (XElement Mark, bool After, XElement Format)? placed = at is { } p
+                    ? (element.Descendants(W.fldChar).ElementAt(p.Mark), p.After, p.Format)
+                    : null;
                 var moved = _trackedChanges == TrackedChangeMode.RenderInline
                     ? ApplyFragmentReplacementTracked(
                         element,
                         match,
-                        replace,
+                        text,
                         _revisionAuthor ?? "docxodus",
-                        revisionDate)
-                    : ApplyFragmentReplacement(element, match, replace);
+                        revisionDate,
+                        placed)
+                    : ApplyFragmentReplacement(element, match, text, placed);
                 if (moved is not null)
                     placedAt = Internal.RunTextMap.Build(element).Segments.First(s => ReferenceEquals(s.Run, moved)).StartOffsetInBlock;
             }
+            if (wholeFields.Count > 0)
+                RemoveWholeFields(element, wholeFields, tracked ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
             InvalidateProjectionCache();
             return new EditResult
             {
@@ -470,7 +490,8 @@ public sealed partial class DocxSession
     /// where Word's next field update would discard them. The new run copies the formatting of
     /// the run it follows (or precedes, at offset 0), minus any revision marker, and lands
     /// OUTSIDE any field whose chrome surrounds the boundary — after the field's <c>end</c> run,
-    /// or before its <c>begin</c>. Interior insertion accepts runs of text and tabs,
+    /// or before its <c>begin</c> — except at a boundary inside a HYPERLINK field's shown text,
+    /// where it goes into that text (<see cref="PointInLinkText"/>). Interior insertion accepts runs of text and tabs,
     /// outside fields, directly in the paragraph or inside a tracked insertion the text is not to
     /// join (which is then cut around it), and must not split a UTF-16 surrogate pair. Inside a
     /// move destination it is refused.
@@ -496,6 +517,28 @@ public sealed partial class DocxSession
         // tracked text joins only the session author's own: Word never nests one author's
         // insertion in another's (issue #1318).
         Func<XElement, bool> mayJoin = tracked ? envelope => IsOwnInsertion(envelope, author) : _ => false;
+        // A generated document can write a picture, or a field that counts no text, between two texts of one run:
+        // `<w:t>Lead </w:t><w:drawing/><w:t> tail</w:t>`. With a side asked for, a boundary there is no ordinary
+        // character boundary to split at, so the run is cut before that content, and the boundary is between runs, where
+        // the side places the text (issue #1898). A field's character there is cut before with no side too, as where a
+        // merged link's address and display text share a run: between runs, the fields' edges and a link's shown text
+        // place the text (review of issue #1899). The cut belongs to the insertion's undo step, as the cuts below do.
+        DocumentSnapshot? preOp = null;
+        EditResult Refused(EditResult refusal)
+        {
+            if (preOp is not null) RestoreSnapshot(preOp);
+            return refusal;
+        }
+        if (map.Segments.FirstOrDefault(s => s.StartOffsetInBlock < offset && offset < s.EndOffsetInBlock) is { Run: { } straddled } within
+            && ContentTakingNoRoomAt(straddled, offset - within.StartOffsetInBlock) is { } cutBefore
+            // A field's character can come after a mark that takes no room either, as a page-break mark Word leaves.
+            && (deletedTextSide is not null || cutBefore.ElementsAfterSelf().Prepend(cutBefore)
+                .TakeWhile(c => TakesNoRoomInARun(c) && !IsPicture(c)).Any(c => c.Name == W.fldChar)))
+        {
+            preOp = TakeSnapshot();
+            CutRunBefore(cutBefore);
+            map = Internal.RunTextMap.Build(element);
+        }
         foreach (var seg in map.Segments)
         {
             if (seg.Length == 0) continue;
@@ -520,8 +563,19 @@ public sealed partial class DocxSession
         }
         if (after is null && before is null && offset != 0 && map.FlatText.Length != 0)
             return EditResult.Fail(EditErrorCode.OffsetOutOfRange, "span resolved to no runs", anchorId);
-
+        // A boundary inside a link field's shown text, as right after a merged link's hidden address or between two runs
+        // of its display text, is no edge of the field: the text goes into the display text there, not past the field's
+        // end (issue #1899). `inLink` is the point, as the run child the text goes after; formatting comes from the run
+        // before the boundary unless that run is the field's code, as the address is. Only an edge is stepped out of.
+        LinkTextPoint? inLink = null;
         var rPrSource = (after ?? before)?.Element(W.rPr);
+        if (after is not null && !splitRun
+            && map.Segments.FirstOrDefault(seg => seg.Length > 0 && seg.StartOffsetInBlock == offset).Run is { } next
+            && PointInLinkText(element, after, next, deletedTextSide) is { } point)
+        {
+            inLink = point;
+            if (point.AfterInCode) rPrSource = next.Element(W.rPr);
+        }
         XElement? rPr = null;
         if (rPrSource is not null)
         {
@@ -541,37 +595,125 @@ public sealed partial class DocxSession
         // wraps its runs in a hyperlink (every TOC entry does) is still stepped out of.
         var afterBeforeFieldStep = after;
         var beforeBeforeFieldStep = before;
+        // A run can hold a field character beside text, as generated documents write `<w:t>Page </w:t><w:fldChar
+        // w:fldCharType="begin"/>` or `<w:fldChar w:fldCharType="end"/><w:t> of</w:t>`. A boundary at that text's edge
+        // is then inside the run and outside the field, and stepped out of the field whole, the run would carry the text
+        // to the field's far side (issue #1886). A picture can share a run with text too, as python-docx writes one; with
+        // a side asked for, its run is cut the same way, so the side can put the text beside the picture (issue #1898).
+        // `cutAt` is the run's first child past the boundary; the run is cut there once nothing can refuse the insertion.
+        XElement? cutAt = null;
+        if (inLink is { Child: var child })
+        {
+            // Cut where the point is inside a run, as between a field character and the display text sharing its run;
+            // past a run's last child the text goes after the run, or after removed text the run ends.
+            // A simple field the point ends is stepped out of, as at its end elsewhere: its result is no editable text.
+            if (child.ElementsAfterSelf().FirstOrDefault() is { } rest) (after, before, cutAt) = (null, child.Parent!, rest);
+            else (after, before) = (StepOutOfFieldsAtEnd(OutOfRemovedText(child.Parent!), element), null);
+            // Accepting a move deletes all its source range holds, so text the side puts past content there goes past the
+            // range's end, as beside such content outside a link, and the side is refused where the range goes on.
+            if (deletedTextSide == DeletedTextSide.After)
+            {
+                var placed = after ?? before!;
+                if (OutsideMoveSourceRange(placed, forward: true) is not { } end || (after is null && !ReferenceEquals(end, placed)))
+                    return Refused(EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                        "the requested side of a move source is outside this paragraph; resolve the move first", anchorId));
+                if (after is not null) after = end;
+            }
+            // Past a range's end or the last point, the text would still be in removed text that goes on there, as text the
+            // move or deletion takes; the side is refused, as where a move's range goes on.
+            if ((after ?? before)!.Ancestors().TakeWhile(a => !ReferenceEquals(a, element)).Any(IsRemovedText))
+                return Refused(EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                    "the requested side is inside a tracked deletion or move source; resolve it first", anchorId));
+            (afterBeforeFieldStep, beforeBeforeFieldStep) = (after, before);
+        }
         // A run being split straddles the boundary, so it is no container's edge.
-        if (after is not null && !splitRun) after = FieldEndRunOrSelf(StepOutOfContainersAtEnd(after, element));
-        if (before is not null) before = FieldBeginRunOrSelf(StepOutOfContainersAtStart(before, element));
+        else if (after is not null && !splitRun)
+        {
+            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(ShowsText)?.ElementsAfterSelf().FirstOrDefault() : null;
+            if (pastText is not null && OutsideEveryField(pastText)
+                && ((pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
+                    && (string?)opens.Attribute(W.fldCharType) == "begin")
+                    || (deletedTextSide is not null && pastText.ElementsAfterSelf().Prepend(pastText).TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
+                cutAt = pastText;
+            else
+            {
+                after = StepOutOfContainersAtEnd(after, element);
+                if (FieldEndAfter(after) is { } closes)
+                {
+                    after = closes.Parent!;
+                    if (closes.ElementsAfterSelf().FirstOrDefault() is { } pastEnd && OutsideEveryField(pastEnd))
+                        cutAt = pastEnd;
+                }
+            }
+        }
+        if (before is not null && inLink is null)
+        {
+            var text = before.Name == W.r ? before.Elements().FirstOrDefault(ShowsText) : null;
+            if (text is not null && OutsideEveryField(text)
+                && (text.ElementsBeforeSelf(W.fldChar).Any()
+                    || (deletedTextSide is not null && text.ElementsBeforeSelf().Reverse().TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
+                cutAt = text;
+            else
+            {
+                before = StepOutOfContainersAtStart(before, element);
+                if (FieldBeginBefore(before) is { } opens)
+                {
+                    before = opens.Parent!;
+                    if (opens.ElementsBeforeSelf().Any(e => e.Name != W.rPr))
+                        cutAt = opens;
+                }
+            }
+        }
         // A move destination is atomic, as in SplitParagraph: text cannot go strictly inside one
         // (the resolvers disagree on text there; see docs/ooxml_corner_cases.md). At its edge the
         // text goes past the move's range marker too, so it is outside the moved range.
-        if ((after ?? before) is { } edge && InsideMoveDestination(edge, element)) return MoveDestinationRefusal(anchorId);
+        if ((after ?? before) is { } edge && InsideMoveDestination(edge, element)) return Refused(MoveDestinationRefusal(anchorId));
         // A tracked insertion does not make a field's cached result an editable text container.
         // At the field's edges the container step above has already moved the anchor outside it.
         if ((after ?? before)?.Ancestors(W.fldSimple).Any() == true)
-            return EditResult.Fail(EditErrorCode.OffsetOutOfRange,
-                "text cannot be inserted inside a simple field's result; type before or after the field", anchorId);
+            return Refused(EditResult.Fail(EditErrorCode.OffsetOutOfRange,
+                "text cannot be inserted inside a simple field's result; type before or after the field", anchorId));
         if (after is not null && after.Name == W.moveTo) after = PastMoveRangeMarker(after, forward: true);
         if (before is not null && before.Name == W.moveTo) before = PastMoveRangeMarker(before, forward: false);
-        if (!splitRun && deletedTextSide is { } side)
+
+        // The cut belongs to the insertion's undo step: the snapshot is taken before it. It comes before the side is
+        // looked for, so what takes no room past the cut is beside the boundary.
+        if (cutAt is not null)
         {
-            if (BesideDeletedText(element, after, before, side) is not { } beside)
-                return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
-                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId);
+            preOp ??= TakeSnapshot();
+            var tail = CutRunBefore(cutAt);
+            if (before is not null) before = beforeBeforeFieldStep = tail;
+        }
+
+        // A boundary inside a run being split has nothing that takes no room beside it, and in a link's text the side
+        // has picked the point already.
+        if (!splitRun && inLink is null && deletedTextSide is { } side)
+        {
+            // Past the boundary, what takes no room can end in a run with the text after it, as `<w:fldChar
+            // w:fldCharType="end"/><w:t> tail</w:t>` or a picture before its run's text. That run is cut before the text, so
+            // what takes no room is passed whole.
+            if (side == DeletedTextSide.After && after is not null && TextSharingARunPastContentTakingNoRoom(after) is { } shared)
+            {
+                preOp ??= TakeSnapshot();
+                CutRunBefore(shared);
+            }
+            if (BesideContentTakingNoRoom(element, after, before, side) is not { } beside)
+                return Refused(EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId));
             if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
             {
-                // A run reached this way was not stepped to out of a field, so it may be extended.
-                (after, before) = beside;
+                // A run reached this way was not stepped to out of a field, so it may be extended. At a link's edge the
+                // text still goes outside the link, as it does at the edge of the link's text.
                 (afterBeforeFieldStep, beforeBeforeFieldStep) = beside;
+                after = beside.After is { } last ? StepOutOfContainersAtEnd(last, element) : null;
+                before = beside.Before is { } first ? StepOutOfContainersAtStart(first, element) : null;
             }
         }
 
         // Tracked text typed inside the session author's own pending insertion extends it.
         if (tracked && (after ?? before) is { } own && OwnPendingInsertion(own, author) is not null
             && NeedsToLeaveInsertion(element, own, mayJoin) == false)
-            return ExtendOwnInsertion(target, splitRun ? after! : null, splitAt, after, before, rPr, replace);
+            return ExtendOwnInsertion(target, splitRun ? after! : null, splitAt, after, before, rPr, replace, preOp);
 
         // Coalesce into the adjacent run rather than fragmenting the paragraph. Appending "foo"
         // after a run should extend that run's text, not drop a sibling run beside it: a separate
@@ -600,7 +742,7 @@ public sealed partial class DocxSession
 
             if (mergeInto is not null)
             {
-                _history.RecordPreOp(TakeSnapshot());
+                _history.RecordPreOp(preOp ?? TakeSnapshot());
                 try
                 {
                     var text = appendAtEnd
@@ -622,7 +764,7 @@ public sealed partial class DocxSession
             }
         }
 
-        _history.RecordPreOp(TakeSnapshot());
+        _history.RecordPreOp(preOp ?? TakeSnapshot());
         try
         {
             if (splitRun) SplitRunsAtOffset(element, offset, NextRevisionId);
@@ -671,37 +813,53 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
-    /// Re-anchor a zero-length insertion so it sits immediately on <paramref name="side"/> of the
-    /// tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>) found among the zero-width siblings
-    /// between <paramref name="after"/> (the content ending at the offset) and the next content,
-    /// or before <paramref name="before"/>, or in a paragraph with no text at all. Range markers
-    /// passed over stay beside the live text. Unchanged when no deleted text is there.
+    /// Re-anchor a zero-length insertion so it sits immediately on <paramref name="side"/> of the content
+    /// that takes no room in the offsets, found among the siblings between <paramref name="after"/> (the
+    /// content ending at the offset) and the next content, or before <paramref name="before"/>, or in a
+    /// paragraph with no text at all: tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>), a picture,
+    /// a field that counts no text (issue #1898). A field goes whole or not at all. Range markers passed
+    /// over stay beside the live text. Unchanged when nothing of the kind is there.
     /// </summary>
-    private static (XElement? After, XElement? Before)? BesideDeletedText(
+    private static (XElement? After, XElement? Before)? BesideContentTakingNoRoom(
         XElement paragraph, XElement? after, XElement? before, DeletedTextSide side)
     {
-        var zeroWidth = (after is not null ? after.ElementsAfterSelf()
-                : before is not null ? before.ElementsBeforeSelf().Reverse()
-                : paragraph.Elements().Where(e => e.Name != W.pPr))
-            .TakeWhile(e => IsInlineMarker(e) || IsRemovedText(e)
-                || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd);
-        var removed = zeroWidth.Where(IsRemovedText).ToList();
-        if (removed.Count == 0) return (after, before);
-        // In document order, whichever direction the siblings were read in.
-        var first = before is not null && after is null ? removed[^1] : removed[0];
-        var last = before is not null && after is null ? removed[0] : removed[^1];
-        // Accepting a native move deletes everything between its source range markers, even
-        // plain text outside w:moveFrom. Stay outside that range, as for a move destination.
-        if (side == DeletedTextSide.Before && first.Name == W.moveFrom)
+        // Read away from the offset: forward after `after`, backward before `before`.
+        bool forward = after is not null || before is null;
+        var siblings = after is not null ? after.ElementsAfterSelf()
+            : before is not null ? before.ElementsBeforeSelf().Reverse()
+            : paragraph.Elements().Where(e => e.Name != W.pPr);
+        var content = new List<XElement>();
+        var inField = new List<XElement>();
+        int depth = 0;
+        foreach (var e in siblings)
         {
-            var start = PastMoveRangeMarker(first, forward: false);
-            if (ReferenceEquals(start, first)) return null;
+            if (IsInlineMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
+            if (!TakesNoRoom(e)) break;
+            inField.Add(e);
+            // Removed text is passed whole, so a field character in it, of a deleted field that can span paragraphs,
+            // opens or closes nothing here, as for OutsideEveryField.
+            var marks = (IsRemovedText(e) ? [] : e.Descendants(W.fldChar)).Select(mark => (string?)mark.Attribute(W.fldCharType));
+            foreach (var kind in forward ? marks : marks.Reverse())
+                depth += kind == (forward ? "begin" : "end") ? 1 : kind == (forward ? "end" : "begin") ? -1 : 0;
+            if (depth < 0) break;
+            if (depth > 0) continue;
+            content.AddRange(inField);
+            inField.Clear();
+        }
+        if (content.Count == 0) return (after, before);
+        // In document order, whichever direction the siblings were read in.
+        var first = forward ? content[0] : content[^1];
+        var last = forward ? content[^1] : content[0];
+        // Accepting a native move deletes everything between its source range markers, even
+        // plain text or a picture outside w:moveFrom. Stay outside that range, as for a move destination.
+        if (side == DeletedTextSide.Before)
+        {
+            if (OutsideMoveSourceRange(first, forward: false) is not { } start) return null;
             first = start;
         }
-        if (side == DeletedTextSide.After && last.Name == W.moveFrom)
+        if (side == DeletedTextSide.After)
         {
-            var end = PastMoveRangeMarker(last, forward: true);
-            if (ReferenceEquals(end, last)) return null;
+            if (OutsideMoveSourceRange(last, forward: true) is not { } end) return null;
             last = end;
         }
         // Already adjacent on the requested side: keep the run anchor, which an untracked
@@ -718,6 +876,80 @@ public sealed partial class DocxSession
     private static bool IsRemovedText(XElement e) => e.Name == W.del || e.Name == W.moveFrom;
 
     /// <summary>
+    /// <paramref name="edge"/>, content taking no room, when no move's source range is open beside it; else the markers of
+    /// the open ranges just past it (<paramref name="forward"/>: after it), across bookmarks and the like, the last of them
+    /// returned; else null, a range going on past this paragraph's content. A range is open when its start is before
+    /// <paramref name="edge"/> in the story and its end is not, so a range begun or ended in another paragraph counts.
+    /// </summary>
+    private static XElement? OutsideMoveSourceRange(XElement edge, bool forward)
+    {
+        var open = new HashSet<string?>();
+        foreach (var e in StoryOf(edge).DescendantsTrimmed(W.txbxContent))
+        {
+            if (ReferenceEquals(e, edge)) break;
+            if (e.Name == W.moveFromRangeStart) open.Add((string?)e.Attribute(W.id));
+            else if (e.Name == W.moveFromRangeEnd) open.Remove((string?)e.Attribute(W.id));
+        }
+        if (open.Count == 0) return edge;
+        var closes = forward ? W.moveFromRangeEnd : W.moveFromRangeStart;
+        foreach (var e in forward ? edge.ElementsAfterSelf() : edge.ElementsBeforeSelf().Reverse())
+        {
+            if (e.Name == closes ? !open.Remove((string?)e.Attribute(W.id)) : !IsInlineMarker(e)) break;
+            if (open.Count == 0) return e;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/>, a paragraph's child, takes no room in the offsets and shows nothing an insertion's
+    /// side passes (<see cref="BesideContentTakingNoRoom"/>): removed text, or a run (or a tracked insertion or simple
+    /// field of runs) holding only pictures, empty text and a field's characters and code. A note or comment reference
+    /// shows its mark, and a content control, math or a move destination's range marker is not passed either.
+    /// </summary>
+    private static bool TakesNoRoom(XElement e) => IsRemovedText(e)
+        || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
+            : (e.Name == W.ins || e.Name == W.fldSimple)
+                && e.Elements().All(c => c.Name == W.rPr || c.Name == W.fldData || IsInlineMarker(c) || (c.Name == W.r && TakesNoRoom(c))));
+
+    /// <summary>The child of <paramref name="run"/> just past its first <paramref name="length"/> characters of text, when
+    /// that child takes no room (<see cref="TakesNoRoomInARun"/>): a picture, a field's characters or code; else null.</summary>
+    private static XElement? ContentTakingNoRoomAt(XElement run, int length)
+    {
+        if (run.Name != W.r) return null;
+        int seen = 0;
+        foreach (var child in run.Elements())
+        {
+            if (seen == length && child.Name != W.rPr && !HoldsText(child)) return TakesNoRoomInARun(child) ? child : null;
+            seen += TextOf(child).Length;
+            if (seen > length) return null;
+        }
+        return null;
+    }
+
+    /// <summary>Whether a run's child <paramref name="c"/> holds text that takes room in the offsets: unlike
+    /// <see cref="HoldsText"/>, an empty text does not, so it is not the edge of the run's text.</summary>
+    private static bool ShowsText(XElement c) => TextOf(c).Length > 0;
+
+    private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
+        || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak
+        || (c.Name == W.t && c.Value.Length == 0);
+
+    /// <summary>
+    /// The text in the first of <paramref name="after"/>'s following siblings that does not take no room, when that sibling
+    /// is a run whose text follows content taking no room in it, outside every field; else null.
+    /// </summary>
+    private static XElement? TextSharingARunPastContentTakingNoRoom(XElement after) =>
+        after.ElementsAfterSelf().FirstOrDefault(e => !(IsInlineMarker(e) || e.Name == W.moveFromRangeStart
+            || e.Name == W.moveFromRangeEnd || TakesNoRoom(e))) is { } next && next.Name == W.r
+        && next.Elements().FirstOrDefault(c => !TakesNoRoomInARun(c)) is { } text
+        && text.ElementsBeforeSelf().Any(c => c.Name != W.rPr) && OutsideEveryField(text) ? text : null;
+
+    /// <summary>Whether a run's child <paramref name="e"/> is a picture: a drawing, VML, an embedded object, or markup
+    /// compatibility content holding one.</summary>
+    private static bool IsPicture(XElement e) =>
+        e.Name == W.drawing || e.Name == W.pict || e.Name == W._object || e.Name == MC.AlternateContent;
+
+    /// <summary>
     /// True when <paramref name="run"/> is an ordinary text run — a <c>w:r</c> carrying only its
     /// optional <c>w:rPr</c> and one or more <c>w:t</c>, with no field char, break, tab, drawing,
     /// symbol or other run content. Only such a run can safely absorb inserted text by extending
@@ -732,47 +964,166 @@ public sealed partial class DocxSession
     private static bool CanSplitTextRun(XElement run) =>
         run.Name == W.r && run.Elements().Where(e => e.Name != W.rPr).All(HoldsText);
 
-    // Complex fields can cross paragraphs. Text boxes, notes and comments have separate stories.
-    private static bool IsInsideComplexField(XElement run)
+    private static bool IsInsideComplexField(XElement run) => !OutsideEveryField(run);
+
+    /// <summary>Whether no complex field is open just before <paramref name="node"/> (a run, or a run's child) in its
+    /// story. Complex fields can cross paragraphs. Text boxes, notes and comments have separate stories.</summary>
+    private static bool OutsideEveryField(XElement node)
     {
-        var root = run.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
-            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
-            ?? run.Ancestors().Last();
         int depth = 0;
-        foreach (var element in root.DescendantsTrimmed(e =>
+        foreach (var element in StoryOf(node).DescendantsTrimmed(e =>
             e.Name == W.txbxContent || e.Name == W.del || e.Name == W.moveFrom))
         {
-            if (ReferenceEquals(element, run)) break;
+            if (ReferenceEquals(element, node)) break;
             if (element.Name != W.fldChar) continue;
             var kind = (string?)element.Attribute(W.fldCharType);
             if (kind == "begin") depth++;
             else if (kind == "end" && depth > 0) depth--;
         }
-        return depth > 0;
+        return depth == 0;
     }
 
-    /// <summary>If <paramref name="run"/> sits inside a complex field (between a <c>begin</c> and
-    /// its <c>end</c> <c>w:fldChar</c> among its siblings), the field's <c>end</c> run; else the run.</summary>
-    private static XElement FieldEndRunOrSelf(XElement run)
+    /// <summary>The story <paramref name="node"/> is in: its text box, note or comment, else its part's root.</summary>
+    private static XElement StoryOf(XElement node) =>
+        node.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+        ?? node.Ancestors().Last();
+
+    /// <summary>If the end of <paramref name="run"/>'s text sits inside a complex field (between a <c>begin</c> and its
+    /// <c>end</c> <c>w:fldChar</c> among its siblings), the <c>end</c> character that closes the outermost such field;
+    /// else null. Every field character of a run counts, in order: a run can hold several (issue #1886), as in a generated
+    /// "Page X of Y" whose <c>&lt;w:fldChar end/&gt;&lt;w:t&gt; of &lt;/w:t&gt;&lt;w:fldChar begin/&gt;</c> is one run.</summary>
+    private static XElement? FieldEndAfter(XElement run)
     {
+        var lastText = run.Elements().LastOrDefault(HoldsText);
         int depth = 0;
-        foreach (var sibling in run.ElementsBeforeSelf(W.r))
+        void Count(XElement mark)
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "begin") depth++;
             else if (kind == "end" && depth > 0) depth--;
         }
-        var self = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
-        if (self == "begin") depth++;
-        else if (self == "end" && depth > 0) depth--;
-        if (depth == 0) return run;
-        foreach (var sibling in run.ElementsAfterSelf(W.r))
+        foreach (var mark in run.ElementsBeforeSelf(W.r).SelectMany(r => r.Elements(W.fldChar)))
+            Count(mark);
+        foreach (var mark in run.Elements(W.fldChar).Where(m => lastText is null || m.IsBefore(lastText)))
+            Count(mark);
+        if (depth == 0) return null;
+        foreach (var mark in run.Elements(W.fldChar).Where(m => lastText is not null && m.IsAfter(lastText))
+            .Concat(run.ElementsAfterSelf(W.r).SelectMany(r => r.Elements(W.fldChar))))
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "begin") depth++;
-            else if (kind == "end" && --depth == 0) return sibling;
+            else if (kind == "end" && --depth == 0) return mark;
         }
-        return run;
+        return null;
+    }
+
+    /// <summary>A point in a link field's shown text (<see cref="PointInLinkText"/>): text goes right after
+    /// <paramref name="Child"/>, a run's child; <paramref name="AfterInCode"/> when the text before the boundary is a
+    /// field's code, as a merged link's address is.</summary>
+    private readonly record struct LinkTextPoint(XElement Child, bool AfterInCode);
+
+    /// <summary>
+    /// Where text inserted at the boundary between <paramref name="after"/>'s text and <paramref name="next"/>'s goes when
+    /// the boundary lies inside fields and is in a HYPERLINK field's shown result (issue #1899): right after a merged
+    /// link's hidden address (past the nested field's end and the link's separate character, before its display text),
+    /// between two runs of its display text, or beside a field nested in that text (before its begin, after its end).
+    /// The fields open at the boundary are read from the field characters before it, in document order, through tracked
+    /// insertions and other containers, removed text skipped; those between the two texts are walked run child by run
+    /// child, a point after each but a run's properties. A point is in the link's shown result when every open field shows
+    /// its result and is a HYPERLINK: a link in another field's result, as an entry in a table of contents or an IF's
+    /// result, is in text that updating the field replaces. Of several such points (removed text or a picture between
+    /// them), <paramref name="side"/> <see cref="DeletedTextSide.After"/> picks the last, else the first: the one before
+    /// what lies between, or the one after it all. Null when the boundary is a field's edge (a point between the texts is
+    /// in no field) or no point is in a link's shown result, as inside a field's code or another field's result: the
+    /// caller steps out of the field there, as before. The paragraph is read first, and only a point found there is checked
+    /// against the fields open from earlier paragraphs, so the story is walked only for a boundary in a link's text; a
+    /// link field begun in an earlier paragraph is not seen, and stepped out of. Null at once in a paragraph with no field
+    /// character.
+    /// </summary>
+    private static LinkTextPoint? PointInLinkText(XElement paragraph, XElement after, XElement next, DeletedTextSide? side)
+    {
+        if (!paragraph.Descendants(W.fldChar).Any()
+            || after.Elements().LastOrDefault(ShowsText) is not { } from
+            || next.Elements().FirstOrDefault(ShowsText) is not { } to)
+            return null;
+        // Each run child from `after`'s text up to `next`'s, but a run's properties: a point after them would cut the run
+        // before its first content, leaving an empty run. The texts are the last and first that count a character: an
+        // empty text beside a field character in the same run is walked past like the field character.
+        var children = from.ElementsAfterSelf()
+            .Concat(paragraph.DescendantsTrimmed(e => e.Name == W.txbxContent || IsPicture(e)).Where(e => e.Name == W.r
+                && e.IsAfter(after) && e.IsBefore(next)).SelectMany(r => r.Elements()))
+            .Concat(to.ElementsBeforeSelf())
+            .Where(e => e.Name != W.rPr)
+            .ToList();
+        if (PointFrom(paragraph) is null) return null;
+        var root = paragraph.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
+            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+            ?? paragraph.Ancestors().LastOrDefault() ?? paragraph;
+        return PointFrom(root);
+
+        // The point, reading the fields open at the boundary from the start of `scope`.
+        LinkTextPoint? PointFrom(XElement scope)
+        {
+            // The fields open at a point, outermost first: each with whether the point is in its code, and its code so far.
+            var open = new List<(bool InCode, StringBuilder Code)>();
+            void Step(XElement child)
+            {
+                if (child.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(child.Value);
+                if (child.Name != W.fldChar) return;
+                switch ((string?)child.Attribute(W.fldCharType))
+                {
+                    case "begin": open.Add((true, new StringBuilder())); break;
+                    case "separate" when open.Count > 0: open[^1] = (false, open[^1].Code); break;
+                    case "end" when open.Count > 0: open.RemoveAt(open.Count - 1); break;
+                }
+            }
+            bool InLinkText() => open.Count > 0 && open.All(f => !f.InCode
+                && f.Code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase));
+            // The state at the boundary's start: everything up to the end of `after`'s text.
+            foreach (var element in scope.DescendantsTrimmed(e => e.Name == W.txbxContent || IsRemovedText(e)))
+            {
+                Step(element);
+                if (ReferenceEquals(element, from)) break;
+            }
+            if (open.Count == 0) return null;
+            var afterInCode = open.Any(f => f.InCode);
+            // Then each run child up to `next`'s text, a point after each, up to content that shows something, as a note
+            // or comment reference, which the side does not pass (as in BesideContentTakingNoRoom).
+            var points = new List<XElement>();
+            if (InLinkText()) points.Add(from);
+            var passable = true;
+            foreach (var child in children)
+            {
+                Step(child);
+                if (open.Count == 0) return null;
+                passable = passable && (TakesNoRoomInARun(child) || child.Ancestors().Any(IsRemovedText));
+                if (passable && InLinkText()) points.Add(child);
+            }
+            if (points.Count == 0) return null;
+            return new LinkTextPoint(side == DeletedTextSide.After ? points[^1] : points[0], afterInCode);
+        }
+    }
+
+    /// <summary><paramref name="node"/>, or the outermost simple field (<c>w:fldSimple</c>) short of
+    /// <paramref name="paragraph"/> it is the last content of, through any container between them it also ends, as a
+    /// tracked insertion holding the simple field's result.</summary>
+    private static XElement StepOutOfFieldsAtEnd(XElement node, XElement paragraph)
+    {
+        var stepped = node;
+        for (var at = node; at.Parent is { } parent && !ReferenceEquals(parent, paragraph)
+            && !at.ElementsAfterSelf().Any(e => !IsInlineMarker(e)); at = parent)
+            if (parent.Name == W.fldSimple) stepped = parent;
+        return stepped;
+    }
+
+    /// <summary><paramref name="run"/>, or the removed text (a tracked deletion or move source) it is the last content of,
+    /// climbing while it is: text placed after a run of removed text goes after the removal, not into it.</summary>
+    private static XElement OutOfRemovedText(XElement run)
+    {
+        var node = run;
+        while (node.Parent is { } parent && IsRemovedText(parent) && !node.ElementsAfterSelf().Any(e => !IsInlineMarker(e)))
+            node = parent;
+        return node;
     }
 
     /// <summary>Range markers and proofing marks — siblings that do not make a run anything but
@@ -806,28 +1157,31 @@ public sealed partial class DocxSession
         return node;
     }
 
-    /// <summary>The mirror of <see cref="FieldEndRunOrSelf"/>: the field's <c>begin</c> run when
-    /// <paramref name="run"/> sits inside one, else the run.</summary>
-    private static XElement FieldBeginRunOrSelf(XElement run)
+    /// <summary>The mirror of <see cref="FieldEndAfter"/>: if the start of <paramref name="run"/>'s text sits inside a
+    /// complex field, the <c>begin</c> character that opens the outermost such field; else null.</summary>
+    private static XElement? FieldBeginBefore(XElement run)
     {
+        var firstText = run.Elements().FirstOrDefault(HoldsText);
         int depth = 0;
-        foreach (var sibling in run.ElementsAfterSelf(W.r))
+        void Count(XElement mark)
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "end") depth++;
             else if (kind == "begin" && depth > 0) depth--;
         }
-        var self = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
-        if (self == "end") depth++;
-        else if (self == "begin" && depth > 0) depth--;
-        if (depth == 0) return run;
-        foreach (var sibling in run.ElementsBeforeSelf(W.r).Reverse())
+        foreach (var mark in run.ElementsAfterSelf(W.r).SelectMany(r => r.Elements(W.fldChar)).Reverse())
+            Count(mark);
+        foreach (var mark in run.Elements(W.fldChar).Where(m => firstText is null || m.IsAfter(firstText)).Reverse())
+            Count(mark);
+        if (depth == 0) return null;
+        foreach (var mark in run.Elements(W.fldChar).Where(m => firstText is not null && m.IsBefore(firstText)).Reverse()
+            .Concat(run.ElementsBeforeSelf(W.r).Reverse().SelectMany(r => r.Elements(W.fldChar).Reverse())))
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "end") depth++;
-            else if (kind == "begin" && --depth == 0) return sibling;
+            else if (kind == "begin" && --depth == 0) return mark;
         }
-        return run;
+        return null;
     }
 
     /// <summary>The field whose code (between its begin and separate characters) holds <paramref name="node"/> (a
@@ -918,22 +1272,219 @@ public sealed partial class DocxSession
     /// it), and the text goes out of every container that run is the first (last) content of, and out of a tracked
     /// insertion <paramref name="mayJoin"/> rejects. <paramref name="wrap"/> gives what goes there for the parent
     /// the text lands in (a tracked insertion's envelope, unless that parent is the author's own insertion).</summary>
+    /// <summary>Cut <paramref name="child"/>'s run in two before it: the child and every child after it go to a new run,
+    /// with a copy of the run's properties, right after the run, which keeps the rest. Returns the new run.</summary>
+    private XElement CutRunBefore(XElement child)
+    {
+        var run = child.Parent!;
+        var tail = new XElement(W.r, run.Attributes().Where(a => a.Name != PtOpenXml.Unid),
+            run.Element(W.rPr) is { } rPr ? new XElement(rPr) : null);
+        foreach (var e in child.ElementsAfterSelf().Prepend(child).ToList()) { e.Remove(); tail.Add(e); }
+        UnidHelper.AssignToSelfAndDescendants(tail);
+        Internal.RevisionOps.RenumberCopiedRevisions(tail, NextRevisionId);
+        run.AddAfterSelf(tail);
+        return tail;
+    }
+
+    /// <summary>
+    /// The complex fields of <paramref name="paragraph"/> an edit of the span [<paramref name="start"/>,
+    /// <paramref name="start"/>+<paramref name="length"/>) takes whole, outermost only, as the positions of their begin
+    /// and end characters among the paragraph's field characters (issue #1886). An edit takes a field whole when the span
+    /// holds all of its text and the field keeps none of the edit's text: the edit is a deletion (not
+    /// <paramref name="replacing"/>), or its text goes before the field because the span starts before the field's text or
+    /// in its code and reaches past it (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>). A replacement
+    /// written into a field's result (a link's display text, a page number) or wholly in its code keeps the field. The
+    /// field must begin and end in the paragraph, and not be in another field's code, so a span wholly in a field's code
+    /// (part of a merged address) is edited in place (issue #1875). A form field is never taken: its result is the form's
+    /// value. Nor is a field holding anything besides its text, code, nested fields and markers (a note or comment
+    /// reference, a picture, an equation, a permission range, a tracked change, a simple field, a form field): only its
+    /// text goes, as before, so nothing it holds is lost and no field character is deleted on one side of what stays, where
+    /// review would restore one side at a time. A field nested in another field's code keeps its field too: the edit takes
+    /// only its text.
+    /// </summary>
+    private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
+    {
+        var chars = paragraph.Descendants(W.fldChar).ToList();
+        var whole = ReadFields(paragraph)
+            .Where(field => !field.InOthersCode && field.Covered(start, length) && !field.Kept(paragraph)
+                && (!replacing || start < field.First || (field.FirstInCode && start + length > field.CodeEnd)))
+            .Select(field => (Begin: chars.IndexOf(field.Begin), End: chars.IndexOf(field.End))).ToList();
+        return whole.Where(f => !whole.Exists(o => o.Begin < f.Begin && f.End < o.End)).ToList();
+    }
+
+    /// <summary>
+    /// The parts of the span [<paramref name="start"/>, <paramref name="start"/>+<paramref name="length"/>) an edit
+    /// takes, each with the text that takes its place: the span, less the merged address of every link field it takes the
+    /// address of but leaves, as one whose display text it leaves some of, or one it takes all the text of but must keep
+    /// (<see cref="FieldText.Kept"/>), as a link holding a note reference: taken, the address would leave the link that
+    /// stays going nowhere. The address is the code's text, a nested merge field's result; a span wholly in it is the
+    /// link's own to edit (issue #1875). <paramref name="replace"/> takes the place of the first part, where the whole
+    /// span's text would go (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>): when the span starts at such a
+    /// link's address, before the link, as text typed over a field from its code goes (issue #1875).
+    /// </summary>
+    private static List<(int Start, int Length, string Text)> PartsOfSpan(XElement paragraph, int start, int length, string replace)
+    {
+        var parts = new List<(int Start, int Length, string Text)>();
+        int from = start;
+        foreach (var field in ReadFields(paragraph).Where(field => field.FirstInCode && field.IsLink && !field.InOthersCode
+            && start <= field.First && start + length >= field.CodeEnd && (start < field.First || start + length > field.CodeEnd)
+            && (!field.Covered(start, length) || field.Kept(paragraph))).OrderBy(field => field.First))
+        {
+            if (field.First > from) parts.Add((from, field.First - from, parts.Count == 0 ? replace : string.Empty));
+            from = Math.Max(from, field.CodeEnd);
+        }
+        // A span of nothing but such addresses edits them, as a span of exactly one does (issue #1875); one ending at an
+        // address it keeps leaves nothing after it to take.
+        if (parts.Count == 0 && from >= start + length) return [(start, length, replace)];
+        if (from < start + length) parts.Add((from, start + length - from, parts.Count == 0 ? replace : string.Empty));
+        return parts;
+    }
+
+    /// <summary>The complex fields that begin and end in <paramref name="paragraph"/>, each with where its text starts and
+    /// ends, its code, where its code's text ends, and what it holds (<see cref="FieldText"/>).</summary>
+    private static List<FieldText> ReadFields(XElement paragraph)
+    {
+        var fields = new List<FieldText>();
+        var open = new List<FieldText>();
+        int offset = 0;
+        foreach (var run in InlineRuns(paragraph))
+            foreach (var child in run.Elements())
+            {
+                if (child.Name == W.fldChar)
+                {
+                    switch ((string?)child.Attribute(W.fldCharType))
+                    {
+                        case "begin":
+                            open.Add(new FieldText(child, open.Exists(f => f.InCode) || CodeField(child) is not null));
+                            break;
+                        case "separate" when open.Count > 0:
+                            open[^1].InCode = false;
+                            open[^1].CodeEnd = offset;
+                            break;
+                        case "end" when open.Count > 0:
+                            var field = open[^1];
+                            open.RemoveAt(open.Count - 1);
+                            if (field.CodeEnd < 0) field.CodeEnd = offset;
+                            field.End = child;
+                            fields.Add(field);
+                            break;
+                    }
+                    continue;
+                }
+                if (child.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(child.Value);
+                int textLength = TextOf(child).Length;
+                if (textLength == 0)
+                {
+                    if (!IsFieldChrome(child))
+                        open.ForEach(field => field.HoldsOther = true);
+                    continue;
+                }
+                foreach (var field in open)
+                {
+                    if (field.First < 0)
+                    {
+                        field.First = offset;
+                        field.FirstInCode = field.InCode;
+                    }
+                    field.Last = offset + textLength;
+                }
+                offset += textLength;
+            }
+        return fields;
+    }
+
+    /// <summary>Whether a tracked change (a formatting change too), a form field or other inline content lies between a
+    /// field's begin and end characters, or holds them; an edit takes such a field's text alone
+    /// (<see cref="WholeFieldsIn"/>). Inline content is anything beside the runs but the markers revision review reads
+    /// past (<see cref="Internal.RevisionOps.IsIgnorableBetween"/>): a bookmark stays where it is when the field goes, but
+    /// a permission range, an equation or a simple field would part the field's deleted characters into revisions that
+    /// review restores one at a time.</summary>
+    private static bool HoldsKeptContent(XElement paragraph, XElement begin, XElement end)
+    {
+        bool IsKept(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo
+            || e.Name == W.rPrChange || e.Name == W.fldSimple || e.Name == W.ffData
+            || (e.Parent is { } parent && (parent == paragraph || parent.Name == W.hyperlink || parent.Name == W.smartTag)
+                && e.Name != W.r && e.Name != W.hyperlink && !Internal.RevisionOps.IsIgnorableBetween(e));
+        return paragraph.Descendants().SkipWhile(e => e != begin).TakeWhile(e => e != end).Any(IsKept)
+            || begin.Ancestors().Concat(end.Ancestors()).TakeWhile(a => a != paragraph).Any(IsKept)
+            || begin.Parent?.Element(W.rPr)?.Element(W.rPrChange) is not null;
+    }
+
+    /// <summary>A field read by <see cref="ReadFields"/>: where its text starts and ends, its code, where its code's text
+    /// ends, and whether it holds anything besides text and code.</summary>
+    private sealed class FieldText(XElement begin, bool inOthersCode)
+    {
+        public XElement Begin { get; } = begin;
+        public XElement End { get; set; } = begin;
+        public bool InOthersCode { get; } = inOthersCode;
+        public bool InCode { get; set; } = true;
+        public int First { get; set; } = -1;
+        public bool FirstInCode { get; set; }
+        public int Last { get; set; } = -1;
+        public int CodeEnd { get; set; } = -1;
+        public bool HoldsOther { get; set; }
+        public StringBuilder Code { get; } = new();
+
+        public bool IsLink => Code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether the span [<paramref name="start"/>, <paramref name="start"/>+<paramref name="length"/>) holds
+        /// all of the field's text.</summary>
+        public bool Covered(int start, int length) => First >= 0 && First >= start && Last <= start + length;
+
+        /// <summary>Whether an edit taking all of the field's text leaves the field (<see cref="WholeFieldsIn"/>): it is a
+        /// form field, or holds anything besides its text, code, nested fields and markers.</summary>
+        public bool Kept(XElement paragraph) =>
+            HoldsOther || Begin.Element(W.ffData) is not null || HoldsKeptContent(paragraph, Begin, End);
+    }
+
+    /// <summary>A field character, field code, empty text or a run's properties: what is left of a field's runs once an
+    /// edit took its text. A run holding only these is the field's to take.</summary>
+    private static bool IsFieldChrome(XElement e) => e.Name == W.rPr || e.Name == W.fldChar || e.Name == W.instrText
+        || e.Name == W.delInstrText || e.Name == W.lastRenderedPageBreak || (e.Name == W.t && e.Value.Length == 0);
+
+    /// <summary>Take out whole each field of <paramref name="paragraph"/> named by the positions of its begin and end
+    /// characters (see <see cref="WholeFieldsIn"/>): every run from the begin character to the end character that holds
+    /// only field characters and code (<see cref="IsFieldChrome"/>) goes, or with <paramref name="stamp"/> is deleted as a
+    /// tracked change, once a run holding text beside either character is cut there so the text stays. A field holding
+    /// other content is never taken (<see cref="WholeFieldsIn"/>).</summary>
+    private void RemoveWholeFields(XElement paragraph, IReadOnlyList<(int Begin, int End)> fields, RevisionStamp? stamp)
+    {
+        var chars = paragraph.Descendants(W.fldChar).ToList();
+        foreach (var (beginAt, endAt) in fields.OrderByDescending(f => f.Begin))
+        {
+            var (begin, end) = (chars[beginAt], chars[endAt]);
+            if (begin.ElementsBeforeSelf().Any(e => e.Name != W.rPr)) CutRunBefore(begin);
+            if (end.ElementsAfterSelf().FirstOrDefault() is { } past) CutRunBefore(past);
+            var story = begin.Ancestors(W.p).First();
+            var runs = paragraph.Descendants(W.r).Where(r => ReferenceEquals(r.Ancestors(W.p).First(), story))
+                .SkipWhile(r => !ReferenceEquals(r, begin.Parent)).ToList();
+            foreach (var run in runs.Take(runs.IndexOf(end.Parent!) + 1).Where(run => run.Elements().All(IsFieldChrome)))
+            {
+                if (stamp is { } revision)
+                {
+                    DeleteInlineElementInPlace(run, revision, keepMarkers: false);
+                    continue;
+                }
+                var parent = run.Parent;
+                run.Remove();
+                while (parent is not null && (parent.Name == W.ins || parent.Name == W.del || parent.Name == W.hyperlink)
+                    && !parent.HasElements)
+                {
+                    var emptied = parent;
+                    parent = emptied.Parent;
+                    emptied.Remove();
+                }
+            }
+        }
+    }
+
     private void PlaceBesideFieldMark(XElement paragraph, int markIndex, bool after, Func<XElement, bool> mayJoin,
         Func<XElement, XElement> wrap)
     {
         var mark = paragraph.Descendants(W.fldChar).ElementAt(markIndex);
         var run = mark.Parent!;
-        var moving = (after ? mark.ElementsAfterSelf() : mark.ElementsAfterSelf().Prepend(mark)).ToList();
-        if (after ? moving.Count > 0 : mark.ElementsBeforeSelf().Any(e => e.Name != W.rPr))
-        {
-            var tail = new XElement(W.r, run.Attributes().Where(a => a.Name != PtOpenXml.Unid),
-                run.Element(W.rPr) is { } rPr ? new XElement(rPr) : null);
-            foreach (var e in moving) { e.Remove(); tail.Add(e); }
-            UnidHelper.AssignToSelfAndDescendants(tail);
-            Internal.RevisionOps.RenumberCopiedRevisions(tail, NextRevisionId);
-            run.AddAfterSelf(tail);
-            if (!after) run = tail;
-        }
+        if (after && mark.ElementsAfterSelf().FirstOrDefault() is { } next) CutRunBefore(next);
+        else if (!after && mark.ElementsBeforeSelf().Any(e => e.Name != W.rPr)) run = CutRunBefore(mark);
         var anchor = after ? StepOutOfContainersAtEnd(run, paragraph) : StepOutOfContainersAtStart(run, paragraph);
         var (target, behind) = NeedsToLeaveInsertion(paragraph, anchor, mayJoin) == true
             && OutsideForeignInsertion(paragraph, anchor, after, mayJoin) is { } placed ? placed : (anchor, after);
@@ -1227,8 +1778,12 @@ public sealed partial class DocxSession
     /// <paramref name="replace"/> into the first fragment's run and removing each
     /// subsequent fragment's slice from its run (preserving each run's rPr).
     /// </summary>
+    /// <param name="placement">The field character <paramref name="replace"/> goes beside, and the run whose formatting it
+    /// takes, for the part of a split span holding the span's text (<see cref="PartsOfSpan"/>): where the whole span's
+    /// would go. Null puts it where this match's would.</param>
     /// <returns>The run holding <paramref name="replace"/> when it went outside a field's code, else null.</returns>
-    private XElement? ApplyFragmentReplacement(XElement blockElement, TextMatch match, string replace)
+    private XElement? ApplyFragmentReplacement(XElement blockElement, TextMatch match, string replace,
+        (XElement Mark, bool After, XElement Format)? placement = null)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1243,7 +1798,8 @@ public sealed partial class DocxSession
 
         // Text replacing a span that starts in a field's code and reaches past it (an editor's field atom typed
         // over) would be code too: it goes in its own run outside the code (issue #1875), once the span is deleted.
-        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match) : null;
+        var outside = replace.Length == 0 ? null
+            : placement is { } at ? (at.Mark, at.After) : OutsideFieldCode(blockElement, runsByUnid, match);
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
         XElement? inserted = null;
 
@@ -1259,7 +1815,7 @@ public sealed partial class DocxSession
 
             if (i == 0 && markIndex >= 0)
             {
-                var rPr = run.Element(W.rPr) is { } source ? new XElement(source) : null;
+                var rPr = (placement?.Format ?? run).Element(W.rPr) is { } source ? new XElement(source) : null;
                 rPr?.Elements(W.rPrChange).Remove();
                 inserted = new XElement(W.r, rPr is { HasElements: true } ? rPr : null, TextContent(replace, W.t));
                 UnidHelper.AssignToSelfAndDescendants(inserted);
@@ -1285,10 +1841,11 @@ public sealed partial class DocxSession
     /// text joins the run it lands in (<paramref name="split"/> at <paramref name="splitAt"/>, or
     /// the end of <paramref name="after"/> / start of <paramref name="before"/> when that is a
     /// plain text run), else a new run without an envelope goes beside it in the insertion.</summary>
+    /// <param name="preOp">The snapshot taken before the caller cut a run at the boundary, if it did.</param>
     private EditResult ExtendOwnInsertion(AnchorTarget target, XElement? split, int splitAt,
-        XElement? after, XElement? before, XElement? rPr, string replace)
+        XElement? after, XElement? before, XElement? rPr, string replace, DocumentSnapshot? preOp)
     {
-        _history.RecordPreOp(TakeSnapshot());
+        _history.RecordPreOp(preOp ?? TakeSnapshot());
         try
         {
             // A run carrying a pending formatting change (another reviewer's, perhaps) does not
@@ -1417,13 +1974,16 @@ public sealed partial class DocxSession
     /// are never moved into revision envelopes; when one separates selected runs it simply
     /// splits the deletion into adjacent Word-style envelopes around that marker.
     /// </summary>
+    /// <param name="placement">Where <paramref name="replace"/> goes and the run whose formatting it takes, as for
+    /// <see cref="ApplyFragmentReplacement"/>.</param>
     /// <returns>The run holding <paramref name="replace"/> when it went outside a field's code, else null.</returns>
     private XElement? ApplyFragmentReplacementTracked(
         XElement blockElement,
         TextMatch match,
         string replace,
         string author,
-        string date)
+        string date,
+        (XElement Mark, bool After, XElement Format)? placement = null)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1438,7 +1998,8 @@ public sealed partial class DocxSession
         XElement? insertedRun = null;
         // A span that starts in a field's code and reaches past it puts its replacement outside the code (see
         // ApplyFragmentReplacement).
-        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match) : null;
+        var outside = replace.Length == 0 ? null
+            : placement is { } at ? (at.Mark, at.After) : OutsideFieldCode(blockElement, runsByUnid, match);
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
 
         for (int i = 0; i < match.Fragments.Count; i++)
@@ -1456,7 +2017,7 @@ public sealed partial class DocxSession
                     $"tracked replacement slice {start}+{len} is outside run text length {concat.Length}");
 
             if (i == 0 && outside is not null)
-                insertedRun = CloneRunWithRevisionText(run, W.t, replace);
+                insertedRun = CloneRunWithRevisionText(placement?.Format ?? run, W.t, replace);
 
             // The session author's own pending insertion is a draft, as in Word: text removed
             // from it is cut out with no trace, and a replacement that starts in it joins it
