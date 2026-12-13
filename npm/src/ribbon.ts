@@ -1440,6 +1440,8 @@ class RibbonSurface implements RibbonEditor {
       fitToWidth: this.options.fitToWidth,
       pasteFormatting: this.options.pasteFormatting,
       resolvePasteImage: this.options.resolvePasteImage,
+      onOpenLink: this.options.onOpenLink,
+      followLinkText: this.translateText(RIBBON_STATUS_TEXTS.followLink),
       onEditFailed: this.options.onEditFailed,
       onEdit: (info) => {
         this.history?.edited();

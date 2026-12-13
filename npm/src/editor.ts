@@ -528,6 +528,14 @@ export interface DocxEditorOptions {
    * the web are fetched by the page; without this, local ones are left out.
    */
   resolvePasteImage?: (src: string) => Promise<string | null>;
+  /**
+   * (dAHKxodus fork) Ctrl+click on a link to a web or mail address, as Word follows one: the host opens `href` (its
+   * browser, its mail program). Only http, https and mailto addresses are handed on. Without it, the page opens the
+   * address in a new window. A link to a place in the document is followed by the editor itself.
+   */
+  onOpenLink?: (href: string) => void;
+  /** (dAHKxodus fork) The line a link's tooltip ends in, under its address; default "Ctrl+Click to follow link". */
+  followLinkText?: string;
   /** Called after a successful block move. */
   onMove?: (info: { sourceAnchorId: string; destinationAnchorId: string }) => void;
   /** Called when the caret enters or leaves a header/footer story (`null` = back in the body). */
@@ -3181,6 +3189,16 @@ function sameLine(a: DomSelectionPoint, b: DomSelectionPoint): boolean {
  * showed (a repaint replaces the element of every block it changes). On a long document that is a
  * few blocks, where reading every one of them, twice, was most of an Undo's own cost.
  */
+/** (dAHKxodus fork) `href` as an address Ctrl+click may open: an absolute http, https or mailto URL; null otherwise. */
+function followableAddress(href: string): string | null {
+  try {
+    const url = new URL(href.trim());
+    return /^(https?|mailto):$/.test(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function firstBlockChange(before: HTMLElement[], after: HTMLElement[]): { index: number; offset: number } | null {
   const n = Math.min(before.length, after.length);
   let i = 0;
@@ -3780,9 +3798,9 @@ export class DocxEditor {
   private container: HTMLElement;
   private readonly handle: number;
   private readonly options: Required<
-    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
+    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
   > &
-    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
+    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
   /** Map a block's current bare unid → its full kind:scope:unid (DocxSession anchor). */
   private readonly unidToFullId = new Map<string, string>();
   /** The element whose [data-anchor] descendants are the editable blocks (container or page container). */
@@ -3946,6 +3964,9 @@ export class DocxEditor {
       document.addEventListener("copy", this.onCopy);
       document.addEventListener("cut", this.onCut);
       document.addEventListener("mousedown", this.onMouseDown, true);
+      document.addEventListener("click", this.onLinkClick, true);
+      document.addEventListener("mouseover", this.onLinkHover, true);
+      document.addEventListener("mouseout", this.onLinkLeave, true);
       document.addEventListener("mousemove", this.onMouseMove, true);
       document.addEventListener("mousemove", this.onTableHover, true);
       document.addEventListener("mouseup", this.onMouseUp, true);
@@ -4330,6 +4351,7 @@ export class DocxEditor {
       this.clearCellSelection();
     }
     if (this.followReferenceField(event)) return;
+    if (this.followLink(event)) return;
     if (this.extendSelectionByClick(event)) { this.clearDragSelection(); return; }
     const target = event.target instanceof Node ? event.target : null;
     const origin = this.editableBlockOf(target);
@@ -4605,6 +4627,8 @@ export class DocxEditor {
       editable: options.editable ?? true,
       pasteFormatting: options.pasteFormatting ?? "merge",
       resolvePasteImage: options.resolvePasteImage,
+      onOpenLink: options.onOpenLink,
+      followLinkText: options.followLinkText ?? "Ctrl+Click to follow link",
       paginated: options.paginated ?? false,
       scale: options.scale ?? 1,
       columnWidth: options.columnWidth ?? "section",
@@ -5028,6 +5052,10 @@ export class DocxEditor {
       document.removeEventListener("copy", this.onCopy);
       document.removeEventListener("cut", this.onCut);
       document.removeEventListener("mousedown", this.onMouseDown, true);
+      document.removeEventListener("click", this.onLinkClick, true);
+      document.removeEventListener("mouseover", this.onLinkHover, true);
+      document.removeEventListener("mouseout", this.onLinkLeave, true);
+      this.onLinkLeave();
       document.removeEventListener("mousemove", this.onMouseMove, true);
       document.removeEventListener("mousemove", this.onTableHover, true);
       document.removeEventListener("mouseup", this.onMouseUp, true);
@@ -12524,6 +12552,73 @@ export class DocxEditor {
     const box = this.blockOfAnchor(anchorId)?.closest<HTMLElement>(".page-box");
     return box?.dataset.displayedPageNumber ?? box?.dataset.pageNumber ?? null;
   }
+
+  /** (dAHKxodus fork) The document's link under `target` that Ctrl+click follows: not a note's or a comment's reference
+   *  mark, which the converter also draws as a link. */
+  private followableLink(target: EventTarget | null): HTMLAnchorElement | null {
+    const link = target instanceof Element ? target.closest<HTMLAnchorElement>("a[href]") : null;
+    if (!link || !this.container.contains(link) || !this.editableBlockOf(link)) return null;
+    if (link.matches('.footnote-ref, .endnote-ref, [class$="-backref"], .comment-marker') || link.closest("[data-list-marker]")) return null;
+    return link;
+  }
+
+  /**
+   * (dAHKxodus fork) Ctrl+click on a link, as Word follows one: a link to a place in the document goes there (the
+   * bookmark's text selected); one to a web or mail address goes to the host (`onOpenLink`), or opens in a new window.
+   * Any other address (a file, a script) is not followed.
+   */
+  private followLink(event: MouseEvent): boolean {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+    const link = this.followableLink(event.target);
+    if (!link) return false;
+    event.preventDefault();
+    const href = link.getAttribute("href") ?? "";
+    if (href.startsWith("#")) {
+      let name = href.slice(1);
+      try { name = decodeURIComponent(name); } catch { /* (the name as written) */ }
+      this.goToBookmark(name);
+      return true;
+    }
+    const address = followableAddress(href);
+    if (!address) return true;
+    if (this.options.onOpenLink) this.options.onOpenLink(address);
+    else window.open(address, "_blank", "noopener,noreferrer");
+    return true;
+  }
+
+  /** (dAHKxodus fork) The click of a Ctrl+click on a link: the mousedown followed it, so the browser must not (a
+   *  WebView would open its own window). */
+  private readonly onLinkClick = (event: MouseEvent): void => {
+    if (this.closed || !(event.ctrlKey || event.metaKey) || !this.followableLink(event.target)) return;
+    event.preventDefault();
+  };
+
+  /** (dAHKxodus fork) The link whose tooltip shows now; the title is set only while the pointer is on it, so the
+   *  page (and a copy of it) holds no attribute the document does not. */
+  private tippedLink: HTMLAnchorElement | null = null;
+
+  /** (dAHKxodus fork) Word's tooltip over a link: its address, then "Ctrl+Click to follow link" (a link to a place in the
+   *  document: that line alone). */
+  private readonly onLinkHover = (event: MouseEvent): void => {
+    if (this.closed) return;
+    const link = this.followableLink(event.target);
+    if (link === this.tippedLink) return;
+    this.onLinkLeave();
+    if (!link || link.hasAttribute("title")) return;
+    const href = link.getAttribute("href") ?? "";
+    const address = href.startsWith("#") ? null : followableAddress(href) ?? href;
+    link.title = (address ? address + "\n" : "") + this.options.followLinkText;
+    this.tippedLink = link;
+  };
+
+  private readonly onLinkLeave = (event?: MouseEvent): void => {
+    const link = this.tippedLink;
+    if (!link) return;
+    // (moving between elements inside the link keeps its tooltip)
+    if (event && event.relatedTarget instanceof Node && link.contains(event.relatedTarget)) return;
+    link.removeAttribute("title");
+    this.tippedLink = null;
+  };
 
   /** Ctrl+click on a cross-reference inserted as a hyperlink: go to what it refers to. */
   private followReferenceField(event: MouseEvent): boolean {

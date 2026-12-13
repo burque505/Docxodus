@@ -2090,6 +2090,7 @@ export const RIBBON_STATUS_TEXTS = {
   replacedOne: "Replaced {0} occurrence",
   replacedMany: "Replaced {0} occurrences",
   selectToLink: "Select the text to link first",
+  followLink: "Ctrl+Click to follow link",
   // The status bar's page and word counts, and the find bar's match count.
   pageOf: "Page {0} of {1}",
   continuous: "Continuous",
