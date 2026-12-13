@@ -188,6 +188,41 @@ public class DocxSessionPasteHtmlTests
             e => !e.Description.Contains("powertools.codeplex.com", StringComparison.Ordinal));
     }
 
+    // (dAHKxodus fork) a pasted picture's description is its alt text, never its data: URL a second time; a link to
+    // "#name" is a link to the document's bookmark; PicturesBefore puts the paste before a picture at its offset.
+    [Fact]
+    public void PH016_PastedPicture_IsDescribedByItsAlt_AndALinkToANameIsABookmarkLink()
+    {
+        using var session = new DocxSession(Fixture());
+        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        var result = session.InsertHtml(Blocks(session)[0], 6, 0,
+            $"<html><body><p><img alt=\"dot\" src=\"data:image/png;base64,{png}\"/><a href=\"#_Toc1\">see</a></p></body></html>");
+        Assert.True(result.Success, result.Error?.Message);
+        var p = Paragraphs(session)[0];
+        Assert.Equal(new[] { "dot" }, p.Descendants(WP + "docPr").Select(d => (string?)d.Attribute("descr")).ToArray());
+        Assert.DoesNotContain(p.Descendants().Attributes(), a => a.Value.StartsWith("data:", StringComparison.Ordinal));
+        var link = Assert.Single(p.Descendants(W + "hyperlink"));
+        Assert.Equal("_Toc1", (string?)link.Attribute(W + "anchor"));
+        Assert.Equal("see", Text(link));
+    }
+
+    [Fact]
+    public void PH017_PicturesBefore_PutsTheTextBeforeThePictureAtItsOffset()
+    {
+        foreach (var (before, expected) in new[] { ((int?)null, "PX"), (0, "XP"), (1, "PX") })
+        {
+            using var session = new DocxSession(Fixture());
+            var first = Blocks(session)[0];
+            Assert.True(session.InsertImage(first, 5, DocxSessionImageTests.Png(2, 2)).Success);
+            var result = session.InsertHtml(Blocks(session)[0], 5, 0, "<html><body><p>X</p></body></html>",
+                new HtmlInsertOptions { PicturesBefore = before });
+            Assert.True(result.Success, result.Error?.Message);
+            var order = string.Concat(Paragraphs(session)[0].Elements().Select(e =>
+                e.Descendants(W + "drawing").Any() ? "P" : Text(e).Contains('X') ? "X" : ""));
+            Assert.Equal(expected, order);
+        }
+    }
+
     [Fact]
     public void PH008_EmptyParagraph_BecomesTheLastPastedParagraph()
     {

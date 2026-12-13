@@ -38,8 +38,12 @@ public sealed partial class DocxSession
         if (Compare(s, e) > 0) return null;
 
         var fields = new List<((int P, int O) Begin, (int P, int O) End)>();
-        foreach (var (begin, end) in CompleteFields(story))
+        foreach (var (begin, end, ofALink) in CompleteFields(story))
         {
+            // A link's display text is text to edit, as in Word: a range reaching into it takes only the part it covers,
+            // the link and its address kept (upstream #1899), not the whole field; so does a field in a link's address
+            // (a merge-built link's MERGEFIELD).
+            if (ofALink) continue;
             var bp = begin.Ancestors(W.p).FirstOrDefault();
             var fp = end.Ancestors(W.p).FirstOrDefault();
             if (bp is null || fp is null || !index.TryGetValue(bp, out var bi) || !index.TryGetValue(fp, out var fi)) continue;
@@ -173,17 +177,33 @@ public sealed partial class DocxSession
         story.Descendants(name).Where(e => ReferenceEquals(StoryRootOf(e), story));
 
     /// <summary>Each complex field of <paramref name="story"/> whose begin has an end: the two
-    /// <c>w:fldChar</c> markers. Unpaired markers are skipped.</summary>
-    private static IEnumerable<(XElement Begin, XElement End)> CompleteFields(XElement story)
+    /// <c>w:fldChar</c> markers, and whether it is a link (a HYPERLINK, from its code's text at its own level)
+    /// or a field in a link's code. Unpaired markers are skipped.</summary>
+    private static IEnumerable<(XElement Begin, XElement End, bool OfALink)> CompleteFields(XElement story)
     {
-        var open = new Stack<XElement>();
-        foreach (var marker in StoryElements(story, W.fldChar))
+        var open = new Stack<(XElement Begin, System.Text.StringBuilder Code, bool InCode)>();
+        static bool IsLink(System.Text.StringBuilder code) =>
+            code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase);
+        foreach (var marker in story.Descendants().Where(e => (e.Name == W.fldChar || e.Name == W.instrText)
+            && ReferenceEquals(StoryRootOf(e), story)))
         {
+            if (marker.Name == W.instrText)
+            {
+                if (open.Count > 0 && open.Peek().InCode) open.Peek().Code.Append(marker.Value);
+                continue;
+            }
             switch ((string?)marker.Attribute(W.fldCharType))
             {
-                case "begin": open.Push(marker); break;
+                case "begin": open.Push((marker, new System.Text.StringBuilder(), true)); break;
+                case "separate":
+                    if (open.Count > 0) { var top = open.Pop(); open.Push((top.Begin, top.Code, false)); }
+                    break;
                 case "end":
-                    if (open.Count > 0) yield return (open.Pop(), marker);
+                    if (open.Count > 0)
+                    {
+                        var top = open.Pop();
+                        yield return (top.Begin, marker, IsLink(top.Code) || open.Any(o => o.InCode && IsLink(o.Code)));
+                    }
                     break;
             }
         }

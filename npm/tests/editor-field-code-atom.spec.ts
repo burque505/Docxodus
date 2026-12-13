@@ -2274,7 +2274,10 @@ for (const [name, act] of [
       blocks[1].focus();
       const range = document.createRange();
       range.setStart(blocks[1], 0);
-      range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+      // (dAHKxodus fork) the field's result is in the fork's IF atom: its text node, not the first span's first child
+      const shown = document.createTreeWalker(blocks[2], NodeFilter.SHOW_TEXT);
+      while ((shown.nextNode() as Text).data !== 'Shown');
+      range.setEnd(shown.currentNode, 2);
       window.getSelection()!.removeAllRanges();
       window.getSelection()!.addRange(range);
     });
@@ -2318,12 +2321,16 @@ test('typing over a selection across a paragraph wholly in a field\'s code repla
     blocks[0].focus();
     const range = document.createRange();
     range.setStart(blocks[0].querySelector('span')!.firstChild!, 2);
-    range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+    // (dAHKxodus fork) the field's result is in the fork's IF atom: its text node, not the first span's first child
+    const shown = document.createTreeWalker(blocks[2], NodeFilter.SHOW_TEXT);
+    while ((shown.nextNode() as Text).data !== 'Shown');
+    range.setEnd(shown.currentNode, 2);
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
   });
   await page.keyboard.type('x');
-  expect(await paragraphTexts(page)).toEqual({ texts: ['Mexown canyon'], failures: [] });
+  // (dAHKxodus fork) the selection reaching into the field's result takes the whole field, as Word's does
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Mex canyon'], failures: [] });
 });
 
 // Issue #1886: a copy across paragraphs keeps each list item's number, carries its formatting in each element's style
@@ -2525,9 +2532,10 @@ test("Ctrl+Z after all of a merged link's display text is deleted in a header ba
     });
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Control+z');
-    // The undo took back the body's typing, the last edit saved; the band's deletion is still only on the page.
-    await expect.poll(() => body.evaluate((block) => block.textContent ?? '')).not.toContain('Body');
-    expect(await header.evaluate((block) => block.textContent ?? '')).not.toContain('Visit');
+    // (dAHKxodus fork) Undo first commits the typing still pending, the band's too (`stepHistory`), so Ctrl+Z takes back
+    // the last edit made, the band's deletion, as Word's does; the body keeps its typing.
+    await expect.poll(() => header.evaluate((block) => block.textContent ?? '')).toContain('Visit');
+    expect(await body.evaluate((block) => block.textContent ?? '')).toContain('Body');
     await body.click();
     const shown = () => header.evaluate((block) => (block.textContent ?? '').trim());
     const onScreen = await shown();
@@ -3819,7 +3827,7 @@ test('a drag starting on an atom in a link is not started', async ({ page }) => 
   const prevented = await page.evaluate(() => {
     const link = (window as any).block().querySelector('a[href]') as HTMLElement;
     const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
-    link.querySelector('[data-field="atom"]')!.dispatchEvent(event);
+    link.querySelector(':is([data-field="atom"], [data-field-code])')!.dispatchEvent(event);
     return event.defaultPrevented;
   });
   expect(prevented).toBe(true);
@@ -4537,13 +4545,13 @@ test('Backspace after a footnote citation just after an atom keeps the field', a
   // The citation follows the atom, outside it.
   expect(await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
-    const atom = block.querySelector('[data-field="atom"]'), citation = block.querySelector('a.footnote-ref');
+    const atom = block.querySelector(':is([data-field="atom"], [data-field-code])'), citation = block.querySelector('a.footnote-ref');
     return !!atom && !!citation && !atom.contains(citation)
       && !!(atom.compareDocumentPosition(citation!) & Node.DOCUMENT_POSITION_FOLLOWING);
   })).toBe(true);
   await caret(page, 'after');
   await page.keyboard.press('Backspace');
-  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field="atom"]').length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll(':is([data-field="atom"], [data-field-code])').length)).toBe(1);
   expect((await saved(page)).failures).toEqual([]);
   expect(await fieldCount(page)).toBe(2);
 });
@@ -4580,6 +4588,6 @@ test('Backspace after a link around an atom that also holds a picture takes only
   await page.keyboard.press('Backspace');
   expect(await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
-    return [block.querySelectorAll('img').length, block.querySelectorAll('[data-field="atom"]').length];
+    return [block.querySelectorAll('img').length, block.querySelectorAll(':is([data-field="atom"], [data-field-code])').length];
   })).toEqual([1, 0]);
 });

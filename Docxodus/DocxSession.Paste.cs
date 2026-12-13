@@ -32,6 +32,11 @@ public sealed record HtmlInsertOptions
     /// <summary>The source's own style sheet (the text of its <c>&lt;style&gt;</c> elements), applied
     /// as the author style sheet. A <c>&lt;style&gt;</c> inside the HTML is read too.</summary>
     public string? Css { get; init; }
+
+    /// <summary>(dAHKxodus fork) How many of the pictures at the paste's offset stay before content that goes into the
+    /// paragraph's text: a picture takes no place in the text, so the offset alone does not tell which side of one the
+    /// caret is on. Null: after them all.</summary>
+    public int? PicturesBefore { get; init; }
 }
 
 /// <summary>Where the caret belongs after an edit: a paragraph anchor and a text offset in it.</summary>
@@ -84,7 +89,7 @@ public sealed partial class DocxSession
         }
         if (pasted.Blocks.Count == 0)
             return EditResult.Fail(EditErrorCode.MalformedMarkdown, "the HTML holds nothing to paste", anchorId);
-        return PasteBlocks(anchorId, characterOffset, replaceLength, pasted, options.Formatting);
+        return PasteBlocks(anchorId, characterOffset, replaceLength, pasted, options.Formatting, options.PicturesBefore);
     }
 
     /// <summary>
@@ -132,7 +137,7 @@ public sealed partial class DocxSession
     /// <summary>Delete the selection, split the paragraph, then splice: each step records its own
     /// undo snapshot, and the transaction squashes them into one.</summary>
     private EditResult PasteBlocks(string anchorId, int characterOffset, int replaceLength, PastedContent pasted,
-        HtmlPasteFormatting formatting)
+        HtmlPasteFormatting formatting, int? picturesBefore = null)
     {
         using var transaction = BeginTransaction(fullPackage: false);
         _patchSuppression++;
@@ -146,7 +151,7 @@ public sealed partial class DocxSession
                 if (!deleted.Success) return deleted;
                 if (deleted.Modified.Count > 0) id = deleted.Modified[0].Id;
             }
-            result = SplicePasted(id, characterOffset, pasted, formatting);
+            result = SplicePasted(id, characterOffset, pasted, formatting, picturesBefore);
             if (!result.Success) return result;
         }
         finally { _patchSuppression--; }
@@ -344,7 +349,8 @@ public sealed partial class DocxSession
         return (before ?? after)?.Element(W.rPr) ?? paragraph.Element(W.pPr)?.Element(W.rPr);
     }
 
-    private EditResult SplicePasted(string anchorId, int offset, PastedContent pasted, HtmlPasteFormatting formatting)
+    private EditResult SplicePasted(string anchorId, int offset, PastedContent pasted, HtmlPasteFormatting formatting,
+        int? picturesBefore = null)
     {
         var target = FindAnchor(anchorId);
         if (target is null)
@@ -398,7 +404,21 @@ public sealed partial class DocxSession
             List<XElement> InlineOf(XElement p)
             {
                 var holder = new XElement(W.p, p.Nodes().Where(n => n is not XElement e || e.Name != W.pPr));
-                if (tracked) MarkParagraphContentAndMark(holder, W.ins, stamp.Author, stamp.Date, preserveParagraphMark: true);
+                if (tracked)
+                {
+                    MarkParagraphContentAndMark(holder, W.ins, stamp.Author, stamp.Date, preserveParagraphMark: true);
+                    // (dAHKxodus fork) one insertion, not one per run: runs side by side join the one before
+                    foreach (var ins in holder.Elements(W.ins).ToList())
+                    {
+                        if (ins.PreviousNode is XElement before && before.Name == W.ins
+                            && (string?)before.Attribute(W.author) == (string?)ins.Attribute(W.author)
+                            && (string?)before.Attribute(W.date) == (string?)ins.Attribute(W.date))
+                        {
+                            before.Add(ins.Nodes());
+                            ins.Remove();
+                        }
+                    }
+                }
                 var list = holder.Elements().Where(e => e.Name != W.pPr).ToList();
                 foreach (var e in list) e.Remove();   // detached, so each lands in the document itself
                 return list;
@@ -413,7 +433,7 @@ public sealed partial class DocxSession
             {
                 var inlines = InlineOf(blocks[0]);
                 PrepareForDocument(inlines, pasted, owner.Part);
-                InsertInlineSequence(paragraph, offset, inlines);
+                InsertInlineSequence(paragraph, offset, inlines, picturesBefore);
                 caret = new TextCaret(anchorId, offset + TextLength(inlines));
             }
             else
@@ -539,12 +559,30 @@ public sealed partial class DocxSession
     private static bool IsMarkOnly(XElement e) =>
         e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd || e.Name == W.proofErr;
 
-    private void InsertInlineSequence(XElement paragraph, int offset, List<XElement> inlines)
+    private void InsertInlineSequence(XElement paragraph, int offset, List<XElement> inlines, int? picturesBefore = null)
     {
         if (inlines.Count == 0) return;
         InsertInlineElementAtOffset(paragraph, offset, inlines[0]);
+        if (picturesBefore is int kept) KeepPicturesAfter(inlines[0], kept);
         for (int i = 1; i < inlines.Count; i++) inlines[i - 1].AddAfterSelf(inlines[i]);
         foreach (var e in inlines) UnidHelper.AssignToSelfAndDescendants(e);
+    }
+
+    /// <summary>(dAHKxodus fork) <paramref name="inserted"/> went in after every picture at its offset: put it back before
+    /// all but the first <paramref name="kept"/> of them (<see cref="HtmlInsertOptions.PicturesBefore"/>). Elements that
+    /// show nothing (a bookmark) are passed over; text ends the pictures at the offset.</summary>
+    private static void KeepPicturesAfter(XElement inserted, int kept)
+    {
+        var pictures = new List<XElement>();
+        for (var e = inserted.ElementsBeforeSelf().LastOrDefault(); e is not null && e.Name != W.pPr;
+             e = e.ElementsBeforeSelf().LastOrDefault())
+        {
+            if (ParagraphText(new XElement(W.p, new XElement(e))).Length > 0) break;
+            if (e.DescendantsAndSelf().Any(d => d.Name == W.drawing || d.Name == W.pict)) pictures.Insert(0, e);
+        }
+        if (kept < 0 || kept >= pictures.Count) return;
+        inserted.Remove();
+        pictures[kept].AddBeforeSelf(inserted);
     }
 
     /// <summary>Tables must not touch one another or end the story: an empty paragraph goes

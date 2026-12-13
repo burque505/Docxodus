@@ -40,11 +40,16 @@ async function mount(page: Page, lines: string[], paginated = false) {
   await page.locator(`${HOST} .dxr-tab[data-tab="insert"]`).click();
 }
 
-/** The table of contents' entries: each paragraph linking to a heading's _Toc bookmark, as its text. */
+/** The table of contents' entries: each paragraph linking to a heading's _Toc bookmark, as its text (a tab, which shows
+ *  as an empty span, a space). */
 const entries = (page: Page) => page.evaluate(() =>
   Array.from(document.querySelectorAll<HTMLElement>('#uf-host [data-anchor][contenteditable="true"]'))
     .filter((b) => b.querySelector('a[href^="#_Toc"]'))
-    .map((b) => (b.dataset.committedText ?? b.textContent ?? '').replace(/[‎‏]/g, '').replace(/\s+/g, ' ').trim()));
+    .map((b) => {
+      const copy = b.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('[data-docx-tab]').forEach((tab) => { tab.textContent = '\t'; });
+      return (copy.textContent ?? '').replace(/[‎‏]/g, '').replace(/\s+/g, ' ').trim();
+    }));
 
 async function insertContentsAtStart(page: Page) {
   await page.locator(blocks).first().click();

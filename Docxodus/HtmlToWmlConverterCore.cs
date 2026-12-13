@@ -786,6 +786,13 @@ namespace Docxodus.HtmlToWml
                 {
                     string rId = "R" + Guid.NewGuid().ToString().Replace("-", "");
                     string? href = (string?)element.Attribute(NoNamespace.href);
+                    // A link to a place in the document ("#name"): a link to the bookmark of that name (dAHKxodus fork).
+                    if (href != null && href.Length > 1 && href[0] == '#' && element.Element(XhtmlNoNamespace.img) == null)
+                    {
+                        return new[] { new XElement(W.hyperlink,
+                            new XAttribute(W.anchor, href.Substring(1)),
+                            new XElement(W.r, GetRunProperties(element, settings), new XElement(W.t, element.Value))) };
+                    }
                     if (href != null)
                     {
                         Uri? uri = null;
@@ -2647,7 +2654,19 @@ namespace Docxodus.HtmlToWml
             return new XElement(WP.docPr,
                 new XAttribute(NoNamespace.id, pictureId),
                 new XAttribute(NoNamespace.name, pictureDescription),
-                new XAttribute(NoNamespace.descr, (string)element.Attribute(NoNamespace.src)!));
+                ImageDescription(element));
+        }
+
+        /// <summary>A picture's description (its alternative text): the img's alt, else its address unless that is the
+        /// image itself (a data: URL, which the description would hold a second time). Null when it has none
+        /// (dAHKxodus fork).</summary>
+        private static XAttribute? ImageDescription(XElement element)
+        {
+            var alt = ((string?)element.Attribute(NoNamespace.alt))?.Trim();
+            if (!string.IsNullOrEmpty(alt)) return new XAttribute(NoNamespace.descr, alt);
+            var src = (string?)element.Attribute(NoNamespace.src);
+            return string.IsNullOrEmpty(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                ? null : new XAttribute(NoNamespace.descr, src);
         }
 
         private static XElement GetCNvGraphicFramePr()
@@ -2671,7 +2690,7 @@ namespace Docxodus.HtmlToWml
                             new XElement(Pic.cNvPr,
                                 new XAttribute(NoNamespace.id, pictureId),
                                 new XAttribute(NoNamespace.name, pictureDescription),
-                                new XAttribute(NoNamespace.descr, (string)element.Attribute(NoNamespace.src)!)),
+                                ImageDescription(element)),
                             new XElement(Pic.cNvPicPr,
                                 new XElement(A.picLocks,
                                     new XAttribute(NoNamespace.noChangeAspect, 1),

@@ -1211,7 +1211,7 @@ internal static class DocxSessionOps
     }
 
     /// <summary>Paste HTML at a caret (<see cref="DocxSession.InsertHtml"/>). <paramref name="optionsJson"/>:
-    /// <c>{"formatting":"merge"|"keep","css":"..."}</c>, both optional; empty for the defaults.</summary>
+    /// <c>{"formatting":"merge"|"keep","css":"...","picturesBefore":n}</c>, all optional; empty for the defaults.</summary>
     public static string InsertHtml(int handle, string anchorId, int characterOffset, int replaceLength,
         string html, string optionsJson)
     {
@@ -1234,6 +1234,9 @@ internal static class DocxSessionOps
                     };
                 if (root.TryGetProperty("css", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String)
                     options = options with { Css = c.GetString() };
+                // (dAHKxodus fork) how many pictures at the offset stay before the paste
+                if (root.TryGetProperty("picturesBefore", out var pb) && pb.ValueKind == System.Text.Json.JsonValueKind.Number && pb.TryGetInt32(out var before))
+                    options = options with { PicturesBefore = before };
             }
             catch (System.Exception ex) when (ex is System.Text.Json.JsonException or System.ArgumentException)
             {

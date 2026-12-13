@@ -2513,6 +2513,15 @@ function lostCitation(el: HTMLElement): boolean {
   return citationsIn(el) < (committedCitations.get(el) ?? 0);
 }
 
+/** (dAHKxodus fork) Whether block `el` shows an edit its committed baseline (`markCommitted`) does not: text other than
+ *  the baseline's (typing the session does not hold yet, or text it refused), or a picture taken out. False for a block
+ *  never committed. */
+function holdsUncommittedEdit(el: HTMLElement): boolean {
+  const was = committedTexts.get(el);
+  if (was === undefined) return false;
+  return was !== blockContentText(el) || removedPictures(el, committedPictures.get(el) ?? []).length > 0;
+}
+
 /** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
   committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
@@ -3178,6 +3187,11 @@ function firstBlockChange(before: HTMLElement[], after: HTMLElement[]): { index:
   while (i < n && (before[i] === after[i] || blockContentText(before[i]!) === blockContentText(after[i]!))) i++;
   if (i === before.length && i === after.length) return null;
   if (i >= after.length) return after.length ? { index: after.length - 1, offset: blockContentText(after[after.length - 1]!).length } : null;
+  // Paragraphs the step took away whole (an undone Enter at a paragraph's end): the caret goes where they began, at the
+  // end of the paragraph before them, as Word puts it back where the Enter was.
+  const gone = before.length - after.length;
+  if (gone > 0 && i > 0 && (after[i] === before[i + gone] || blockContentText(after[i]!) === blockContentText(before[i + gone]!)))
+    return { index: i - 1, offset: blockContentText(after[i - 1]!).length };
   const a = i < before.length ? blockContentText(before[i]!) : "", b = blockContentText(after[i]!);
   let k = 0;
   while (k < a.length && k < b.length && a[k] === b[k]) k++;
@@ -3528,6 +3542,8 @@ interface PasteTarget {
   start: number;
   length: number;
   text: string;
+  /** (dAHKxodus fork) How many pictures at a collapsed caret's offset stand before it (`picturesBefore`). */
+  pictures?: number;
 }
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
@@ -6778,6 +6794,9 @@ export class DocxEditor {
    */
   private markStagedEditable(staging: HTMLElement): void {
     staging.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => {
+      // Not a note's paragraphs: the paginator splits a long note across pages only where its paragraph has no
+      // contenteditable (`canRangeFragmentParagraph`), and the note area's lines are few; wiring marks them.
+      if (el.closest("#pagination-footnote-registry")) return;
       const editable = this.blockEditability(el);
       if (editable === true) this.markEditable(el);
       else if (editable === false) setContentEditable(el, "false");
@@ -7764,7 +7783,9 @@ export class DocxEditor {
       const breaksOnly = /^\n+$/.test(typedText);
       if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
-        const breaks = typedText.slice(trimTrailing(typedText, "\n").length);
+        // Taken from `typed`, which keeps a trailing space the commit keeps: breaks followed by that space are not at the end,
+        // and the markdown already holds them.
+        const breaks = typed.slice(trimTrailing(typed, "\n").length);
         const bridge = this.exports.DocxSessionBridge;
         const tx = breaks && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
         let whole = this.parseEdit(
@@ -9102,6 +9123,20 @@ export class DocxEditor {
 
     const step = sel as Selection & { modify?: (alter: string, direction: string, granularity: string) => void };
     if (typeof step.modify !== "function") return false;
+    // In the body and its notes, upstream 17.2's step (`moveCaretAcrossBlocks`): on into the next paragraph of the same
+    // story from the first or last line only, past a note the page view lays out between, not past the second part of
+    // a paragraph the page splits, before a tracked deletion a paragraph starts with; inside a paragraph the browser's
+    // own step. (dAHKxodus fork) On the story's last or first line, with no paragraph of its own beyond, Word goes to
+    // that line's end or start.
+    if (!this.isBandBlock(block)) {
+      if (this.moveCaretAcrossBlocks(block, ev)) return true;
+      const scope = (b: HTMLElement) => this.anchorIdOf(b)?.split(":")[1];
+      const beyond = (down ? story.slice(i + 1) : story.slice(0, i)).some((b) => scope(b) === scope(block));
+      if (beyond || !sel.isCollapsed || this.spansPages(block) || !caretOnEdgeLine(block, down)) return false;
+      ev.preventDefault();
+      try { step.modify("move", down ? "forward" : "backward", "lineboundary"); } catch { /* the caret stays */ }
+      return true;
+    }
     let moved: DomSelectionPoint | null = null;
     try {
       sel.collapse(ends.focus.node, ends.focus.offset);
@@ -9369,11 +9404,18 @@ export class DocxEditor {
   /**
    * Word's selection over complex fields: a selection reaching into a field from outside (into a
    * table of contents from the text before it, say) grows to cover the whole field, so an edit
-   * never takes part of a field's markers. True when the selection grew.
+   * never takes part of a field's markers. True when the selection grew. (A link's text is text to
+   * edit: the session does not grow into it, upstream #1899.) Not while a paragraph of the selection
+   * holds typing the session does not have yet: the page's offsets are not the session's there, and
+   * the replacement commits that typing first, with its own stops (upstream 17.2). Nor from a
+   * paragraph wholly in a field's code: the selection starts inside that field, and text typed there
+   * is refused (upstream #1886).
    */
   private growSelectionToFields(): boolean {
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.ExpandRangeToFields !== "function") return false;
+    const blocks = this.crossBlockSelection();
+    if (blocks?.some(holdsUncommittedEdit) || blocks?.[0]?.hasAttribute("data-docx-field-code")) return false;
     const range = this.selectionDocumentRange();
     if (!range) return false;
     let grown: DocumentRange | null;
@@ -10944,6 +10986,9 @@ export class DocxEditor {
       if (changed) {
         const at = blocks[changed.index];
         this.activeBlock = at;
+        // (an undo with the focus outside the document, a ribbon button's, leaves the focus there: the next command acts on
+        // the paragraph on screen)
+        if (!focused && !this.container.contains(this.container.ownerDocument.activeElement)) return;
         placeCaretAtOffset(at, changed.offset);
         const sel = at.ownerDocument.defaultView?.getSelection();
         if (sel?.focusNode) this.revealPoint({ node: sel.focusNode, offset: sel.focusOffset } as DomSelectionPoint);
@@ -11007,33 +11052,41 @@ export class DocxEditor {
     // lands past the session's text: the engine refuses it, and the block shows the session
     // again, taking back what was typed since (and the focus). So such a commit shows the
     // session's text in the block, the caret mapped into it as the commit trimmed it.
-    const wasBlank = trimSpaces(stripBidi(el.dataset.committedText ?? "")).length === 0;
+    // (the baseline is the block's committed text, `markCommitted`: since upstream 17.2 it lives off the DOM)
+    const wasBlank = trimSpaces(stripBidi(committedTexts.get(el) ?? "")).length === 0;
     const domCaret = wasBlank ? caretOffsetIn(el) : null;
     const caretAfter = domCaret === null ? null : trimmedSplitOffset(el, domCaret);
-    const result = this.commitTextChange(el, fullId);
+    // (a refusal restores the block from the session and is reported once it is restored, `commitOrRestore`)
+    const result = this.commitOrRestore(el, fullId);
     if (!result) return null;
-    if (!result.success) {
-      this.restoreBlock(el, fullId);
-      return false;
+    if (!result.success) return false;
+    try {
+      const modified = result.modified?.[0];
+      const id = modified?.id ?? fullId;
+      if (wasBlank) this.showCommittedText(el, id, caretAfter);
+      // The block keeps its unid, and its render signature still describes the text BEFORE the
+      // typing. Undo gives the session that text back, so the repaint's diff would match the
+      // signature and leave the typing on screen. Without one the block reads as a single-block swap
+      // (which never carries a signature) and is repainted. Should the commit move the block to
+      // another unid, follow it, as the blur commit does. (A band block resolves through
+      // data-hf-anchor and is repainted by its own region.)
+      this.dropStaleSignatures(el);
+      const oldUnid = el.getAttribute("data-anchor");
+      if (modified?.unid && modified.id && oldUnid && modified.unid !== oldUnid && !this.isBandBlock(el)) {
+        el.setAttribute("data-anchor", modified.unid);
+        this.unidToFullId.delete(oldUnid);
+        this.unidToFullId.set(modified.unid, modified.id);
+      }
+      // The page gets back the addresses of links the session kept (#1899), else the block is shown again from the
+      // session; either way the new baseline is the text the session now holds, or the next commit would make the
+      // same edit again (and the engine refuse it, which stopped the next Undo).
+      if (this.keepAddressesTheSessionKept(el, id)) markCommitted(el);
+      else this.showAgain(el, modified, true, caretOffsetIn(el), false);
+      this.options.onEdit?.({ anchorId: id, unid: modified?.unid ?? oldUnid ?? "" });
+      return true;
+    } finally {
+      this.reportFinishedCommit();
     }
-    if (wasBlank) this.showCommittedText(el, result.modified?.[0]?.id ?? fullId, caretAfter);
-    el.dataset.committedText = blockContentText(el);
-    // The block keeps its unid, and its render signature still describes the text BEFORE the
-    // typing. Undo gives the session that text back, so the repaint's diff would match the
-    // signature and leave the typing on screen. Without one the block reads as a single-block swap
-    // (which never carries a signature) and is repainted. Should the commit move the block to
-    // another unid, follow it, as the blur commit does. (A band block resolves through
-    // data-hf-anchor and is repainted by its own region.)
-    this.dropStaleSignatures(el);
-    const modified = result.modified?.[0];
-    const oldUnid = el.getAttribute("data-anchor");
-    if (modified?.unid && modified.id && oldUnid && modified.unid !== oldUnid && !this.isBandBlock(el)) {
-      el.setAttribute("data-anchor", modified.unid);
-      this.unidToFullId.delete(oldUnid);
-      this.unidToFullId.set(modified.unid, modified.id);
-    }
-    this.options.onEdit?.({ anchorId: modified?.id ?? fullId, unid: modified?.unid ?? oldUnid ?? "" });
-    return true;
   }
 
   /**
@@ -15546,6 +15599,10 @@ export class DocxEditor {
     // (merge fields in it, the editor's own or Word's, paste as fields: markers now, fields once it is in)
     let fieldCodes: string[] = [];
     if (html && typeof bridge.InsertField === "function") ({ html, codes: fieldCodes } = extractPastedFields(html));
+    // What the paste could not keep (a link, a picture), reported once it is in: a host handler that throws then leaves
+    // the paste made (upstream #1911).
+    const notKept: EditResultLite["error"][] = [];
+    const report = () => { for (const error of notKept.splice(0)) this.reportEditFailure(error); };
     if (html && typeof bridge.InsertHtml === "function") {
       const cleaned = cleanPastedHtml(html, GENERATED_CHROME_SELECTOR);
       if (!cleaned.empty) {
@@ -15557,9 +15614,14 @@ export class DocxEditor {
           for (const src of cleaned.pendingImages) images.set(src, lone ?? await this.fetchPasteImage(src));
           if (!this.stillAt(at)) return false;
         }
+        this.settlePastedPictures(cleaned.doc.body, images, at.fullId, notKept);
+        this.settlePastedLinks(cleaned.doc.body, at, notKept);
+        if (mode !== "keep") this.giveLandingEmphasis(cleaned.doc.body, at);
+        this.keepEdgeSpaces(cleaned.doc.body, at);
         const tx = fieldCodes.length && typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
         let res = this.parseEdit(bridge.InsertHtml(this.handle, at.fullId, at.start, at.length, serializePaste(cleaned, images),
-          JSON.stringify({ formatting: mode === "keep" ? "keep" : "merge", css: cleaned.css })), { expectRejection: !!content.text });
+          JSON.stringify({ formatting: mode === "keep" ? "keep" : "merge", css: cleaned.css, picturesBefore: at.pictures })),
+          { expectRejection: !!content.text });
         if (res.success && fieldCodes.length && !this.restorePastedFields(res, fieldCodes)) {
           // (a field the engine would not take: the paste is undone, and its text pastes instead)
           res = { success: false, error: { code: "invalid_field_code", message: "A pasted merge field could not be put back" } as EditResultLite["error"] };
@@ -15568,8 +15630,13 @@ export class DocxEditor {
           if (res.success) bridge.CommitTransaction!(tx);
           else bridge.RollbackTransaction?.(tx);
         }
-        if (res.success) return this.finishPaste(at, res, cleaned.hasImages);
+        if (res.success) {
+          const done = this.finishPaste(at, res, !!cleaned.doc.body.querySelector("img"));
+          report();
+          return done;
+        }
         // The engine could not take this HTML: its text still pastes, and the host hears why.
+        notKept.length = 0;
         if (content.text) this.reportEditFailure(res.error);
       }
     }
@@ -15582,6 +15649,119 @@ export class DocxEditor {
       return await this.insertImageFile(content.image);
     }
     return false;
+  }
+
+  /**
+   * (dAHKxodus fork, upstream #1911's rules for the fork's own paste) Each picture of a paste the session can insert: its
+   * image the clipboard held, or found (`images`), a PNG, JPEG, GIF, BMP, TIFF or WebP image (`insertableImage`). The
+   * others are taken out and reported in `notKept`, once; the rest of the paste stays.
+   */
+  private settlePastedPictures(body: HTMLElement, images: ReadonlyMap<string, string | null>, anchorId: string,
+    notKept: EditResultLite["error"][]): void {
+    let dropped = 0;
+    for (const img of Array.from(body.querySelectorAll("img"))) {
+      const src = img.getAttribute("src") ?? "";
+      const data = /^data:/i.test(src) ? src : images.get(src) ?? null;
+      if (data) img.setAttribute("src", data);
+      if (!data || insertableImage(img) === null) {
+        img.remove();
+        dropped++;
+      }
+    }
+    if (dropped) {
+      notKept.push({ code: "image_insert_not_supported", anchorId,
+        message: `${dropped} pasted picture${dropped > 1 ? "s were" : " was"} not kept: the editor can insert only a picture `
+          + "whose image it can read, as a PNG, JPEG, GIF, BMP, TIFF or WebP image" } as EditResultLite["error"]);
+    }
+  }
+
+  /**
+   * (dAHKxodus fork, upstream #1911's rules for the fork's own paste) Each link of a paste as the session can take it
+   * (`pastedLinkTarget`): a web or mail address stays, a link to a bookmark of the document becomes `#name`, and any other
+   * (a relative address the browser resolved against the host page, a script) is left out, its text kept, and reported.
+   * Pasted into a link the paragraph has, a link is left out too, reported where its address is another.
+   */
+  private settlePastedLinks(body: HTMLElement, at: PasteTarget, notKept: EditResultLite["error"][]): void {
+    const links = Array.from(body.querySelectorAll<HTMLAnchorElement>("a[href]"));
+    if (!links.length) return;
+    const bridge = this.exports.DocxSessionBridge;
+    let within: HyperlinkInfo | undefined;
+    try {
+      const end = at.start + at.length;
+      within = typeof bridge.ListHyperlinks === "function"
+        ? (JSON.parse(bridge.ListHyperlinks(this.handle, 63)) as HyperlinkInfo[]).find((link) => link.anchorId === at.fullId
+          && (at.length > 0 ? link.span.start < end && at.start < link.span.start + link.span.length
+            : link.span.start < at.start && at.start < link.span.start + link.span.length))
+        : undefined;
+    } catch { within = undefined; }
+    const unwrap = (a: Element) => a.replaceWith(...Array.from(a.childNodes));
+    for (const a of links) {
+      const href = a.getAttribute("href") ?? "";
+      const target = pastedLinkTarget(href, this.container.ownerDocument);
+      if (within) {
+        unwrap(a);
+        if (!sameAddress(target?.target, within.target)) {
+          notKept.push({ code: "invalid_hyperlink_target", anchorId: at.fullId, message: `The pasted link to ${href} `
+            + `was not kept: its text is in a link to ${within.target ?? "another place"}` } as EditResultLite["error"]);
+        }
+      } else if (!target) {
+        unwrap(a);
+        notKept.push({ code: "invalid_hyperlink_target", anchorId: at.fullId, message: `The pasted link to ${href} `
+          + "was not kept: only links to web and mail addresses, and to bookmarks of the document, are" } as EditResultLite["error"]);
+      } else a.setAttribute("href", target.kind === "internal" ? `#${target.target}` : target.target);
+    }
+  }
+
+  /**
+   * (dAHKxodus fork) Merge Formatting: text a paste leaves plain takes the bold and italic of the text where it lands, as
+   * typed text does (upstream #1911), where it goes into the paragraph's text (one plain paragraph). Given as the
+   * paragraph's style, so text the paste sets upright or in normal weight stays so.
+   */
+  private giveLandingEmphasis(body: HTMLElement, at: PasteTarget): void {
+    const blocks = Array.from(body.children);
+    if (blocks.length !== 1 || blocks[0].tagName !== "P") return;
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.GetFormatting !== "function") return;
+    let runs: FormattingInspection["runs"];
+    try {
+      runs = (JSON.parse(bridge.GetFormatting(this.handle, at.fullId)) as FormattingInspection).runs ?? [];
+    } catch { return; }
+    // (the run before the paste, else the one after it, as the engine's landing look)
+    const landing = [...runs].reverse().find((r) => r.span.start < at.start)
+      ?? runs.find((r) => r.span.start >= at.start + at.length);
+    if (!landing) return;
+    const p = blocks[0] as HTMLElement;
+    if (landing.effective.bold) p.style.fontWeight = "bold";
+    if (landing.effective.italic) p.style.fontStyle = "italic";
+  }
+
+  /**
+   * (dAHKxodus fork) A paste that goes into the paragraph's text (one plain paragraph) keeps the spaces at its ends where
+   * text stands beside them: the converter trims a paragraph's first and last text as a page's HTML (upstream #1911,
+   * "Bold " pasted before "tail"). Each such space goes in a span of its own, which the converter does not trim. Into an
+   * empty paragraph, or at its start or end, they go as before.
+   */
+  private keepEdgeSpaces(body: HTMLElement, at: PasteTarget): void {
+    const blocks = Array.from(body.children);
+    if (blocks.length !== 1 || blocks[0].tagName !== "P") return;
+    const p = blocks[0];
+    const length = this.sessionTextOf(at.fullId)?.length ?? at.text.length;
+    const doc = p.ownerDocument;
+    const split = (node: ChildNode | null, end: boolean) => {
+      if (!node || node.nodeType !== Node.TEXT_NODE) return;
+      const text = node as Text;
+      const m = (end ? /[ \t\r\n]+$/ : /^[ \t\r\n]+/).exec(text.data);
+      if (!m || m[0].length === text.data.length) {
+        if (m) { const span = doc.createElement("span"); text.replaceWith(span); span.append(" "); }
+        return;
+      }
+      const span = doc.createElement("span");
+      span.append(" ");
+      text.data = end ? text.data.slice(0, m.index) : text.data.slice(m[0].length);
+      if (end) text.after(span); else text.before(span);
+    };
+    if (at.start + at.length < length) split(p.lastChild, true);
+    if (at.start > 0) split(p.firstChild, false);
   }
 
   /** Paste HTML at the caret (as `pasteContent`). */
@@ -15637,11 +15817,14 @@ export class DocxEditor {
     const caret = caretOffsetIn(block);
     const span = selectionSpanIn(block)
       ?? { start: trimmedSplitOffset(block, caret ?? blockContentText(block).length), length: 0 };
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const pictures = range?.collapsed && block.contains(range.startContainer) ? picturesBefore(block, range) : undefined;
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return null;
     const live = block.isConnected ? block : this.blockForAnchorId(fullId);
     if (!live) return null;
-    return { block: live, unid: live.getAttribute("data-anchor") ?? unid, fullId, start: span.start, length: span.length, text: blockContentText(live) };
+    return { block: live, unid: live.getAttribute("data-anchor") ?? unid, fullId, start: span.start, length: span.length,
+      text: blockContentText(live), pictures };
   }
 
   /**
@@ -16274,6 +16457,10 @@ export class DocxEditor {
    * notes changed, or very many paragraphs changed.
    */
   private reconcileInPlace(): boolean {
+    // A paragraph whose text the session refused (`restoreBlock`) keeps its plan signature: kept in place, it would keep the
+    // refused text, and every later commit would make that edit again. The pages are laid out anew, as upstream's page
+    // view always does.
+    if (this.activeBlock?.isConnected && holdsUncommittedEdit(this.activeBlock)) return this.bail("page view: the active paragraph holds an edit the session does not");
     timed("reconcile:anchors", () => this.refreshAnchorMap());
     const plan = timed("reconcile:plan", () => JSON.parse(this.renderPlanJson()) as RenderPlan & { error?: string });
     if (plan.error) return this.bail(`plan error: ${plan.error}`);

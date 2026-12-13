@@ -129,6 +129,8 @@ export function cleanPastedHtml(html: string, chromeSelector = ""): CleanedPaste
   body.querySelectorAll("figure, section, article, header, footer, nav, aside, main, details, address, hgroup")
     .forEach((e) => renameElement(e, "div"));
 
+  plainEmphasisWrappers(body);
+  preservedLineBreaks(body);
   dropLayoutWhitespace(body);
   wrapLooseInline(doc, body);
   cleanAttributes(body);
@@ -178,6 +180,46 @@ function cleanCss(css: string): string {
   // Remove at-rules with a block (one level of nesting covers @media's).
   for (let i = 0; i < 4; i++) s = s.replace(/@[a-z-]+[^{};]*\{(?:[^{}]|\{[^{}]*\})*\}/gi, "");
   return s.replace(/@[a-z-]+[^{};]*;/gi, "").trim();
+}
+
+/**
+ * A `<b>` or `<strong>` whose own style sets a normal weight, or an `<i>` or `<em>` set upright, is no emphasis: Google
+ * Docs wraps a whole copy in `<b style="font-weight:normal">`, and the converter takes any text inside a `<b>` as bold.
+ * Each becomes a `<span>`, its style kept, so the weight or slant its content sets is what it gets (upstream #1911).
+ */
+function plainEmphasisWrappers(body: HTMLElement): void {
+  const normalWeight = (w: string) => /^(normal|lighter|[1-5]00)$/i.test(w.trim());
+  for (const el of Array.from(body.querySelectorAll<HTMLElement>("b, strong, i, em")).reverse()) {
+    const bold = /^(b|strong)$/i.test(el.tagName);
+    if (bold ? normalWeight(el.style.fontWeight) : /^normal$/i.test(el.style.fontStyle.trim())) renameElement(el, "span");
+  }
+}
+
+/**
+ * A line end in text whose white space is kept (`white-space: pre`, `pre-wrap`, `pre-line`, `break-spaces`) is a line
+ * break on the page: this editor's own copy holds the break Shift+Enter made that way. The converter reads it as a space,
+ * so each becomes a `<br>`. (`<pre>` the converter handles itself.)
+ */
+function preservedLineBreaks(body: HTMLElement): void {
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walker.nextNode()) if (/[\r\n]/.test((walker.currentNode as Text).data)) texts.push(walker.currentNode as Text);
+  for (const text of texts) {
+    if (text.parentElement?.closest("pre")) continue;
+    let kept = false;
+    for (let el = text.parentElement; el && el !== body.parentElement; el = el.parentElement) {
+      const ws = (el as HTMLElement).style?.whiteSpace?.trim();
+      if (ws) { kept = /^(pre|pre-wrap|pre-line|break-spaces)$/i.test(ws); break; }
+    }
+    if (!kept) continue;
+    const lines = text.data.split(/\r\n|\r|\n/);
+    const parts: Node[] = [];
+    lines.forEach((line, k) => {
+      if (k > 0) parts.push(body.ownerDocument.createElement("br"));
+      if (line) parts.push(body.ownerDocument.createTextNode(line));
+    });
+    text.replaceWith(...parts);
+  }
 }
 
 /** Replace an element with one of another name, keeping its attributes and content. */
@@ -243,7 +285,10 @@ function dropLayoutWhitespace(body: HTMLElement): void {
     const parent = t.parentElement;
     if (!parent || !CONTAINER_TAGS.has(parent.tagName.toLowerCase())) continue;
     const tableish = /^(table|tbody|thead|tfoot|tr|ul|ol|dl)$/i.test(parent.tagName);
-    if (tableish || isBlock(t.previousSibling) || isBlock(t.nextSibling) || !t.previousSibling || !t.nextSibling) drop.push(t);
+    // (at the edge of content that is all inline, a space is the copy's own: "Bold " pasted before "tail", upstream #1911)
+    const edge = (!t.previousSibling || !t.nextSibling)
+      && (Array.from(parent.childNodes).some(isBlock) || !/[^\s]|\u00a0/.test(parent.textContent ?? ""));
+    if (tableish || isBlock(t.previousSibling) || isBlock(t.nextSibling) || edge) drop.push(t);
   }
   drop.forEach((t) => t.remove());
   for (const div of Array.from(body.querySelectorAll("div")).reverse()) {
@@ -276,7 +321,7 @@ const KEPT_CSS = new Set([
   "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
   "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
   "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-  "border-collapse", "width",
+  "border-collapse", "width", "height",
 ]);
 
 /** A value the converter's CSS parser reads: no functions but rgb()/rgba(), no slashes, no !important. */
@@ -302,6 +347,8 @@ function cleanStyle(el: Element): void {
     if (!KEPT_CSS.has(name) || !plainCssValue(value)) continue;
     // (a width only on tables and cells, in units the converter takes)
     if (name === "width" && (!/^(TABLE|TD|TH|COL|IMG)$/.test(el.tagName) || !/^[\d.]+(px|pt|in|cm|mm|%)$/.test(value))) continue;
+    // (a height only on a picture: the size the page shows it at, upstream #1911)
+    if (name === "height" && (el.tagName !== "IMG" || !/^[\d.]+(px|pt|in|cm|mm)$/.test(value))) continue;
     // (vertical-align: only what is a run's raise or lower, or a cell's alignment)
     if (name === "vertical-align" && !/^(sub|super|baseline|top|middle|bottom)$/.test(value)) continue;
     // (transparent backgrounds are no background)

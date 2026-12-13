@@ -174,7 +174,11 @@ test('a paste of two paragraphs keeps the bold and italic of each, a line apart'
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ');
   await paste(page, '<p><b>One</b></p><p><i>Two</i></p>', 'One\n\nTwo');
-  expect(await saved(page)).toEqual({ text: 'Lead **One**|_Two_tail', propertyChange: false, failures: [] });
+  // (dAHKxodus fork) pasted paragraphs stay paragraphs, as Word pastes them: the first joins the text before the caret,
+  // the last the text after it
+  expect(await saved(page)).toEqual({ text: 'Lead **One**', propertyChange: false, failures: [] });
+  await page.evaluate(() => { (window as any).target++; });
+  expect(await saved(page)).toEqual({ text: '_Two_tail', propertyChange: false, failures: [] });
 });
 
 test('text a paste sets in normal weight inside a bold run is saved as the page shows it, not bold', async ({ page, context }) => {
@@ -429,6 +433,9 @@ test('a pasted picture whose image is elsewhere is not shown, and is reported; t
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ');
   await paste(page, '<b>Web</b> <img src="https://example.com/picture.png" alt="remote">X', 'Web X');
+  // (dAHKxodus fork) the editor first tries to fetch a picture from the web (or the host's resolvePasteImage), as Word
+  // does: the paste lands once that is over
+  await expect.poll(() => page.evaluate(() => (window as any).block().textContent ?? ''), { timeout: 15000 }).toContain('Web');
   expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(0);
   expect(await saved(page)).toEqual({ text: 'Lead **Web** Xtail', propertyChange: false, failures: ['image_insert_not_supported'] });
 });
@@ -449,7 +456,7 @@ test('pictures pasted together are saved in the order the page shows them', asyn
     propertyChange: false, failures: [] });
 });
 
-test('a picture pasted just before a picture the paragraph holds is not kept out of order, and is reported', async ({ page, context }) => {
+test('a picture pasted just before a picture the paragraph holds goes in before it', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ');
   await paste(page, `<img src="${DOT}" alt="A">`, '');
@@ -465,11 +472,12 @@ test('a picture pasted just before a picture the paragraph holds is not kept out
     window.getSelection()!.addRange(range);
   });
   await paste(page, `<img src="${DOT}" alt="B">`, '');
-  expect(await saved(page)).toEqual({ text: 'Lead [picture A 0.75x0.75]tail', propertyChange: false, failures: ['image_insert_not_supported'] });
-  expect(await page.evaluate(() => Array.from((window as any).block().querySelectorAll('img')).map((img: any) => img.alt))).toEqual(['A']);
+  // (dAHKxodus fork) the paste goes in before the picture, where the caret is (InsertHtml's picturesBefore)
+  expect(await saved(page)).toEqual({ text: 'Lead [picture B 0.75x0.75][picture A 0.75x0.75]tail', propertyChange: false, failures: [] });
+  expect(await page.evaluate(() => Array.from((window as any).block().querySelectorAll('img')).map((img: any) => img.alt))).toEqual(['B', 'A']);
 });
 
-test('a picture pasted with text just before a picture the paragraph holds is not kept out of order either', async ({ page, context }) => {
+test('a picture pasted with text just before a picture the paragraph holds goes in before it too', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ');
   await paste(page, `<img src="${DOT}" alt="A">`, '');
@@ -484,7 +492,8 @@ test('a picture pasted with text just before a picture the paragraph holds is no
     window.getSelection()!.addRange(range);
   });
   await paste(page, `XY<img src="${DOT}" alt="B">`, 'XY');
-  expect(await saved(page)).toEqual({ text: 'Lead XY[picture A 0.75x0.75]tail', propertyChange: false, failures: ['image_insert_not_supported'] });
+  // (dAHKxodus fork) the paste goes in before the picture, where the caret is (InsertHtml's picturesBefore)
+  expect(await saved(page)).toEqual({ text: 'Lead XY[picture B 0.75x0.75][picture A 0.75x0.75]tail', propertyChange: false, failures: [] });
 });
 
 test('a pasted picture is saved at the size the page shows it', async ({ page, context }) => {

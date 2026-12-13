@@ -20,9 +20,15 @@ async function waitForDocxodus(page: Page) {
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
 }
 
-/** Where two serializations part ways, with context on each side, for a failure message. */
+/** Where two serializations part ways, with context on each side, for a failure message. A field's kept-text key
+ *  (`data-field-text`) is random per editor, so each is compared by the order it first appears in. */
 const DIFF_AT = `
   (a, b) => {
+    const keys = (html) => { const seen = new Map(); return html.replace(/data-field-text="([0-9a-f]+)"/g, (_, key) => {
+      if (!seen.has(key)) seen.set(key, seen.size);
+      return 'data-field-text="#' + seen.get(key) + '"';
+    }); };
+    a = keys(a); b = keys(b);
     const at = [...a].findIndex((ch, i) => ch !== b[i]);
     if (at < 0 && a.length === b.length) return null;
     const from = Math.max(0, (at < 0 ? Math.min(a.length, b.length) : at) - 80);

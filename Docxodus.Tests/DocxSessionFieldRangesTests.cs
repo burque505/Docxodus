@@ -100,6 +100,25 @@ public class DocxSessionFieldRangesTests
     }
 
     [Fact]
+    public void FR007_ARangeIntoALinksDisplayText_StaysAsItIs_EvenWithAFieldInTheLinksAddress()
+    {
+        // (dAHKxodus fork) a link's text is text to edit, as in Word: a merge-built link (its address a MERGEFIELD)
+        // keeps its link when part of its text goes (upstream #1899); a cross-reference still grows whole
+        var body = "<w:p>" + Text("Before") + "</w:p>"
+            + "<w:p>" + Char("begin") + Instr("HYPERLINK \"") + Char("begin") + Instr("MERGEFIELD Url") + Char("separate")
+            + Text("#merged") + Char("end") + Instr("\"") + Char("separate") + Text("First") + Char("end") + Text(" tail") + "</w:p>"
+            + "<w:p>" + Char("begin") + Instr("REF Target \\h") + Char("separate") + Text("Target") + Char("end") + Text(" end") + "</w:p>";
+        using var session = new DocxSession(Build(body));
+        var p = Paragraphs(session);
+        var intoLink = new DocumentRange(p[0], 2, p[1], 2);
+        Assert.Equal(intoLink, session.ExpandRangeToFields(intoLink));
+        var outOfLink = new DocumentRange(p[1], 2, p[1], "First ta".Length);
+        Assert.Equal(outOfLink, session.ExpandRangeToFields(outOfLink));
+        Assert.Equal(new DocumentRange(p[1], 2, p[2], "Target".Length),
+            session.ExpandRangeToFields(new DocumentRange(p[1], 2, p[2], 3)));
+    }
+
+    [Fact]
     public void FR004_RepairFields_TakesOutAnEndWithoutItsBegin_InOneUndoStep()
     {
         // (the contents table's begin is gone, as a delete across it left it before)

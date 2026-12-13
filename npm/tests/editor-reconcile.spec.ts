@@ -225,7 +225,9 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
     expect(await blockTexts(page)).toEqual(['onex']);
   });
 
-  test('page view: an undo that takes away a paragraph above the caret leaves the caret in its own paragraph', async ({ page }) => {
+  // (dAHKxodus fork) Undo puts the caret where the step changed the text, as Word does: an undone Enter puts it back where
+  // the Enter was, at the end of the paragraph it split, wherever the caret was before.
+  test('page view: an undo that takes away a paragraph above the caret puts the caret back where the Enter was', async ({ page }) => {
     await buildPageView(page, ['AAA', 'BBB', 'CCC']);
     await focusBlock(page, 0);
     await page.keyboard.press('Enter');
@@ -233,9 +235,9 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
     await page.keyboard.press('End');
     await page.keyboard.press('Control+z');
     expect(await blockTexts(page)).toEqual(['AAA', 'BBB', 'CCC']);
-    expect(await caretBlock(page)).toBe(1);
+    expect(await caretBlock(page)).toBe(0);
     await page.keyboard.type('x');
-    expect(await blockTexts(page)).toEqual(['AAA', 'BBBx', 'CCC']);
+    expect(await blockTexts(page)).toEqual(['AAAx', 'BBB', 'CCC']);
   });
 
   /** A stamped 2x2 table whose first cell holds "Hello world", with the caret placed in that cell at `start`..`end`. */
@@ -284,7 +286,7 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
   });
 
   // The undo re-renders the table around the active cell; the ribbon keeps its focus, and its next command acts on the
-  // cell on screen.
+  // cell on screen. (dAHKxodus fork: the cell the undo changed, where Word puts the caret: the first.)
   test('a ribbon command after an undo that re-rendered the active cell\'s table formats the cell on screen', async ({ page }) => {
     await typeInFirstCellThenClickSecond(page, 'one');
     const focusAfterUndo = await page.evaluate(() => {
@@ -300,7 +302,7 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
     await page.evaluate(() => (window as any).__rec.editor.setAlignment('center'));
     expect(await page.evaluate(() => {
       const cells = (window as any).__rec.container.querySelectorAll('table td p[contenteditable="true"]');
-      return getComputedStyle(cells[1]).textAlign;
+      return getComputedStyle(cells[0]).textAlign;
     })).toBe('center');
   });
 
