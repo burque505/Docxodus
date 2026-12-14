@@ -143,6 +143,11 @@ namespace Docxodus
         /// Optimization #1: Build style indexes for O(1) lookups instead of O(n) linear searches.
         /// This is called once per document and dramatically speeds up style resolution.
         /// </summary>
+        /// <summary>A twips attribute of <c>w:legacy</c>; 0 when missing or not a number.</summary>
+        private static int LegacyTwips(XElement legacy, XName name)
+            => int.TryParse((string?)legacy.Attribute(name), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var twips) ? twips : 0;
+
         private static void IndexStylesDocument(XDocument stylesXDoc, FormattingAssemblerInfo fai)
         {
             if (stylesXDoc?.Root == null)
@@ -487,6 +492,18 @@ namespace Docxodus
                                 " ");
                         else if (su == "nothing")
                             suffix = null;
+
+                        // Word 6's numbering (w:legacy, kept by documents made from old ones): with a legacyIndent the
+                        // text starts after a tab; without one Word lays it out right after the number, after
+                        // legacySpace if any (its ListLevel.TrailingCharacter still reports a tab).
+                        if (lvl.Element(W.legacy) is { } legacy
+                            && (string?)legacy.Attribute(W.legacy) is "1" or "true" or "on"
+                            && LegacyTwips(legacy, W.legacyIndent) <= 0)
+                        {
+                            suffix = LegacyTwips(legacy, W.legacySpace) > 0
+                                ? new XElement(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), " ")
+                                : null;
+                        }
 
                         var jc = (string?)lvl.Elements(W.lvlJc).Attributes(W.val).FirstOrDefault();
                         if (jc == "right")
