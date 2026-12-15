@@ -1053,6 +1053,13 @@ public static partial class DocxSessionBridge
         DocxSessionOps.AddBookmark(h, name, startAnchor, startOffset, endAnchor, endOffset);
 
     [JSExport]
+    public static string ListCustomProperties(int h) => DocxSessionOps.ListCustomProperties(h);
+
+    [JSExport]
+    public static string SetCustomProperty(int h, string name, string? value) =>
+        DocxSessionOps.SetCustomProperty(h, name, value);
+
+    [JSExport]
     public static string RenameBookmark(int h, string name, string newName) =>
         DocxSessionOps.RenameBookmark(h, name, newName);
 

@@ -447,6 +447,13 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   },
   clearBorders: { group: "paragraph", description: "Remove the paragraph's borders.", args: {}, run: (e) => e.clearParagraphBorders() },
 
+  setCustomProperty: {
+    group: "edit", description: "Set a custom document property as text (Word's File > Properties > Custom), as one undo step; value left out or null removes it.",
+    args: { name: "string", "value?": "string" },
+    run: (e, a) => must(e.setCustomProperty(a.string("name"), a.optString("value") ?? null), "setCustomProperty",
+      "the name is empty, longer than 255 characters or holds control characters"),
+  },
+
   // ── insert ──
   insertText: {
     group: "insert",
@@ -1038,6 +1045,10 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     args: {}, returns: "object, or null", run: (e) => e.tableProperties(),
   },
   pageInfo: { group: "query", description: "In page view, the caret's page and the page count.", args: {}, returns: "{ page, total }, or null", run: (e) => e.pageInfo() },
+  customProperties: {
+    group: "query", description: "The document's custom properties (Word's File > Properties > Custom): an array of {name, value}, in the file's order.",
+    args: {}, returns: "array of objects", run: (e) => e.customProperties(),
+  },
   version: { group: "query", description: "The document's version: it goes up with every committed edit.", args: {}, returns: "number, or null", run: (e) => e.version },
 };
 

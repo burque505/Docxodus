@@ -1131,6 +1131,14 @@ internal static class DocxSessionOps
     public static string ListCaptions(int handle) =>
         DocxSessionJson.SerializeCaptions(SessionRegistry.Get(handle).ListCaptions());
 
+    /// <summary><see cref="DocxSession.ListCustomProperties"/> as a JSON array of <c>{ name, value }</c>.</summary>
+    public static string ListCustomProperties(int handle) =>
+        DocxSessionJson.SerializeCustomProperties(SessionRegistry.Get(handle).ListCustomProperties());
+
+    /// <summary><see cref="DocxSession.SetCustomProperty"/>; a null value removes the property.</summary>
+    public static string SetCustomProperty(int handle, string name, string? value) =>
+        Mutate(handle, null, null, s => s.SetCustomProperty(name, value));
+
     public static string AddBookmark(int handle, string name, string startAnchorId, int startOffset,
         string endAnchorId, int endOffset) =>
         DocxSessionJson.Serialize(SessionRegistry.Get(handle).AddBookmark(name,

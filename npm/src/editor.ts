@@ -213,6 +213,9 @@ export interface DocxEditorExports {
     /** Every body section's GetSectionInfo object, in document order, from one walk (a JSON array).
      *  Optional so a bridge predating it still satisfies this type. */
     ListSections?: (handle: number) => string;
+    /** Custom document properties (docProps/custom.xml): optional, older bundles predate them. */
+    ListCustomProperties?: (handle: number) => string;
+    SetCustomProperty?: (handle: number, name: string, value: string | null) => string;
     SetHeaderText: (handle: number, anchor: string, kind: string, markdown: string) => string;
     SetFooterText: (handle: number, anchor: string, kind: string, markdown: string) => string;
     InsertPageNumberField: (handle: number, anchor: string, field: string, format: string) => string;
@@ -10762,6 +10765,27 @@ export class DocxEditor {
     if (!res.success) return false;
     this.remount(this.activeBlock ? this.blockIndex(this.activeBlock) : -1, false);
     return true;
+  }
+
+  /** The document's custom properties (Word's File > Properties > Custom), in the file's order;
+   *  [] when there are none or the engine predates them. */
+  customProperties(): { name: string; value: string }[] {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.ListCustomProperties !== "function") return [];
+    return JSON.parse(bridge.ListCustomProperties(this.handle)) as { name: string; value: string }[];
+  }
+
+  /** Set a custom document property as text (null removes it), as Word's File > Properties >
+   *  Custom does: one undo step, nothing on the page changes. False when the engine refused (a
+   *  name that is empty, too long or holds control characters) or predates the command. */
+  setCustomProperty(name: string, value: string | null): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.SetCustomProperty !== "function") return false;
+    // Typing not yet committed goes in first, so it stays a step of its own before this one.
+    const block = this.activeBlock;
+    const fullId = block ? this.anchorIdOf(block) : null;
+    if (block && fullId) this.syncBlock(block, fullId);
+    return this.parseEdit(bridge.SetCustomProperty(this.handle, name, value)).success;
   }
 
   /** Create or change a paragraph or character style (Word's Create New Style and Modify Style).

@@ -38,6 +38,8 @@
     "InsertCaption": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListCaptions": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListSections": "Fork-only for now (dAHKxodus editor Undo): every section's GetSectionInfo in one walk; Python/stdio/MCP parity and a description come with the upstream PR.",
-    "ListAnchorIds": "Fork-only for now (dAHKxodus editor Undo): listAnchors' keys alone, the body's last, for the editor's unid map; kept off the agent transports like listAnchors."
+    "ListAnchorIds": "Fork-only for now (dAHKxodus editor Undo): listAnchors' keys alone, the body's last, for the editor's unid map; kept off the agent transports like listAnchors.",
+    "ListCustomProperties": "Fork-only for now (dAHKxodus Pro template ties): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SetCustomProperty": "Fork-only for now (dAHKxodus Pro template ties): Python/stdio/MCP parity and a description come with the upstream PR."
   }
 }

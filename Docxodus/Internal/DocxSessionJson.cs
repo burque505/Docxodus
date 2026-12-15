@@ -2831,6 +2831,18 @@ internal static class DocxSessionJson
         return sb.ToString();
     }
 
+    public static string SerializeCustomProperties(IReadOnlyList<KeyValuePair<string, string>> properties)
+    {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < properties.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append("{\"name\":").Append(JsonString(properties[i].Key))
+              .Append(",\"value\":").Append(JsonString(properties[i].Value)).Append('}');
+        }
+        return sb.Append(']').ToString();
+    }
+
     public static string JsonString(string s)
     {
         var sb = new StringBuilder(s.Length + 2);

@@ -2047,6 +2047,9 @@ export interface DocxodusWasmExports {
     /** Optional: absent on older WASM bundles. Takes out unpaired field markers in the anchor's part. */
     RepairFields?: (handle: number, anchorId: string) => string;
     RenameBookmark: (handle: number, name: string, newName: string) => string;
+    /** Custom document properties (docProps/custom.xml); optional, older bundles predate them. */
+    ListCustomProperties?: (handle: number) => string;
+    SetCustomProperty?: (handle: number, name: string, value: string | null) => string;
     MoveBookmark: (handle: number, name: string, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number) => string;
     RemoveBookmark: (handle: number, name: string) => string;
     ListRevisions: (handle: number) => string;
