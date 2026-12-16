@@ -1011,6 +1011,10 @@ function noteTypedSpace(block: HTMLElement, event: Event): void {
   const atEnd = caret !== null && trimSpaces(blockContentText(block).slice(caret)).length === 0;
   if (atEnd) block.dataset.typedTrailingSpace = "1";
   else delete block.dataset.typedTrailingSpace;
+  // A U+00A0 the user entered as one (Word's Ctrl+Shift+Space; a typed space's data is " ") is a no-break space in the
+  // document too, even while it ends the block: see commitTextChange.
+  if (atEnd && input.data!.endsWith(" ")) block.dataset.enteredTrailingNbsp = "1";
+  else delete block.dataset.enteredTrailingNbsp;
 }
 
 // ─── M2: structural editing (split / merge) ─────────────────────────────────
@@ -7496,7 +7500,8 @@ export class DocxEditor {
     const committed = stripBidi(committedTexts.get(el) ?? "");
     const old = committed.replace(/\u00a0$/, " ");
     keepCodeMarkers(el);
-    let next = blockContentText(el).replace(/\u00a0$/, " ");
+    // (not one the user entered as a no-break space: noteTypedSpace)
+    let next = el.dataset.enteredTrailingNbsp === "1" ? blockContentText(el) : blockContentText(el).replace(/\u00a0$/, " ");
     // The no-break space `old` ended in is the same character where `next` still has it with text typed after it, as at
     // the end of a link whose text it is: read apart, the edit would start at it and take it, and the text typed after
     // it would join its run (#1933).

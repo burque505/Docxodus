@@ -3303,6 +3303,24 @@ test('typing after a real space that follows an atom whose result is empty', asy
   expect(await saved(page)).toEqual({ text: 'Dr x', failures: [] });
 });
 
+// A U+00A0 the user enters at a paragraph's end (Word's Ctrl+Shift+Space) is a no-break space, not the space Chromium writes
+// for a typed trailing space: saved while it is last, and with text typed after it.
+for (const [name, after, text] of [
+  ['left last', '', 'Lead '],
+  ['with text typed after it', 'x', 'Lead x'],
+] as const) {
+  test(`an entered U+00A0 at the end of a paragraph, ${name}, is saved as one`, async ({ page }) => {
+    await openParagraph(page, run('Lead'), {});
+    await typeAtEnd(page, '');
+    await page.keyboard.insertText(' ');
+    if (after) {
+      await page.evaluate(() => ((window as any).block() as HTMLElement).blur());
+      await typeAtEnd(page, after);
+    }
+    expect(await saved(page)).toEqual({ text, failures: [] });
+  });
+}
+
 async function pasteText(page: Page, text: string) {
   await page.evaluate((text) => navigator.clipboard.writeText(text), text);
   await page.keyboard.press('Control+V');
