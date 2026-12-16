@@ -14335,8 +14335,12 @@ export class DocxEditor {
     const options: UpdateFieldsOptions = { pages: this.pageMap() };
     if (scope === "tables") options.tablesOfContentsOnly = true;
     if (range) options.range = range;
+    const before = bridge.GetVersion?.(this.handle) ?? null;
     const res = this.parseEdit(bridge.UpdateFields(this.handle, JSON.stringify(options)), { expectRejection: true });
     if (!res.success) return false;
+    // (nothing changed - no field to update, or each one already shows what it would: the engine took no undo step,
+    // so the version stands, and the view already shows the document; no second layout of a long one before a print)
+    if (before !== null && bridge.GetVersion?.(this.handle) === before) return true;
     this.remount();
     if (keep && !this.placeCaretAt(keep)) {
       const first = this.editRoot.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]');
