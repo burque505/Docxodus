@@ -106,30 +106,32 @@ async function afterTyping(page: Page) {
   });
 }
 
-const deletions: [string, (page: Page) => Promise<void>][] = [
+// Each deletion and the first paragraph it leaves. Ctrl+Delete is the browser's own word deletion: on Windows Chromium's
+// takes the spaces after the word too, as Word does there; elsewhere it stops at the word's end.
+const deletions: [string, (page: Page) => Promise<void>, string][] = [
   ['Ctrl+Backspace after the word', async (page) => {
     await select(page, 'Lead', 'it tail', 'it'.length);
     await page.keyboard.press('Control+Backspace');
-  }],
+  }, 'Lead [1] tail'],
   ['a selection over the word, deleted', async (page) => {
     await select(page, 'Lead', 'Lead Vis', 'Lead '.length, 'it tail', 'it'.length);
     await page.keyboard.press('Delete');
-  }],
+  }, 'Lead [1] tail'],
   ['Ctrl+Delete before the word', async (page) => {
     await select(page, 'Lead', 'Lead Vis', 'Lead '.length);
     await page.keyboard.press('Control+Delete');
-  }],
+  }, process.platform === 'win32' ? 'Lead [1]tail' : 'Lead [1] tail'],
 ];
 
 for (const listItem of [true, false]) {
-  for (const [name, remove] of deletions) {
+  for (const [name, remove, lead] of deletions) {
     test(`${listItem ? 'in a list item' : 'control: in a paragraph'}, ${name} holding a note citation keeps the notes numbered`, async ({ page }) => {
       await open(page, listItem);
       await remove(page);
       expect(await afterTyping(page)).toEqual({
         leadCitations: 1,
         nextCitation: { shows: '2', links: '#fn-2' },
-        saved: ['Lead [1] tail', 'NextX[2]'],
+        saved: [lead, 'NextX[2]'],
         failures: 0,
       });
     });

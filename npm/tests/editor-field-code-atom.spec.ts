@@ -678,6 +678,9 @@ test.describe('a link built from a merged address keeps its address', () => {
       block.focus();
       window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!, 2);
     });
+    // Ctrl+Delete is the browser's own word deletion: on Windows Chromium's takes the spaces after the word too, as Word
+    // does there; elsewhere it stops at the word's end.
+    const afterWord = process.platform === 'win32' ? '' : ' ';
     // A line deletion, as Cmd+Backspace on a Mac, through the browser's own editing command.
     const deleteLineBackward = async (page: Page) => {
       const cdp = await page.context().newCDPSession(page);
@@ -692,7 +695,7 @@ test.describe('a link built from a merged address keeps its address', () => {
       ['a line deleted backward from inside the display text', 'Visit', (page: Page) => inDisplayText(page, 2),
         deleteLineBackward, '#mergedsit tail', 'sit'],
       ['a word deleted forward from the text before the link', 'Visit now', inLead,
-        (page: Page) => page.keyboard.press('Control+Delete'), 'Le#merged now tail', ' now'],
+        (page: Page) => page.keyboard.press('Control+Delete'), `Le#merged${afterWord}now tail`, `${afterWord}now`],
     ] as const) {
       test(`${how}${suffix}`, async ({ page }) => {
         await openBlocks(page, [unspaced(shown)], tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
