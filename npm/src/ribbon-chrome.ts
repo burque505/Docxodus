@@ -628,10 +628,13 @@ export const RIBBON_CSS = `
 }
 /* The document keeps its print colors, whatever the chrome's: a run with no color of its own
    ("auto") is black, as Word shows and prints it, not the chrome's ink, and the system colors
-   an "auto" border uses (windowtext) stay those of a light page under a dark host theme. */
+   an "auto" border uses (windowtext) stay those of a light page under a dark host theme. An
+   underline goes through the letters that reach below it (g, p, y), as Word draws it, not
+   broken around them as a browser does. */
 .dxr-surface .page-box, .dxr-surface .docx-body-flow, .dxr-surface .docx-hf-band {
   color: #000;
   color-scheme: light;
+  text-decoration-skip-ink: none;
   --dxr-muted: var(--dxr-paper-muted);
   --dxr-faint: #94a3b8;
   --dxr-rule: #e2e8f0;

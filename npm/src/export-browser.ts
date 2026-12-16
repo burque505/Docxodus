@@ -2921,6 +2921,8 @@ function standaloneStyle(pages: HTMLElement[]): string {
 @page { margin: 0; }
 ${rules}
 html, body { margin: 0; padding: 0; }
+/* An underline goes through the letters that reach below it (g, p, y), as Word draws it. */
+.page-box { text-decoration-skip-ink: none; }
 #pagination-container.page-container { min-height: 0 !important; }
 @media screen {
   html, body { background: #e5e7eb; }
