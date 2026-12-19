@@ -1243,9 +1243,21 @@ export const RIBBON_HTML = `
           <button type="button" data-dxr="gotofooter" title="Edit the footer">Footer</button>
           <select data-dxr="pagenummenu" title="Add a page number to the footer">
             <option value=""># Page number&#8230;</option>
-            <option value="currentPage">Page number</option>
-            <option value="totalPages">Total pages</option>
-            <option value="pageOf">Page X of Y</option>
+            <optgroup label="Top of page">
+              <option value="top-left">Top, left</option>
+              <option value="top-center">Top, center</option>
+              <option value="top-right">Top, right</option>
+            </optgroup>
+            <optgroup label="Bottom of page">
+              <option value="bottom-left">Bottom, left</option>
+              <option value="bottom-center">Bottom, center</option>
+              <option value="bottom-right">Bottom, right</option>
+            </optgroup>
+            <optgroup label="At the caret">
+              <option value="currentPage">Page number</option>
+              <option value="totalPages">Total pages</option>
+              <option value="pageOf">Page X of Y</option>
+            </optgroup>
           </select>
         </div>
       </div>

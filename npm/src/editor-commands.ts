@@ -486,9 +486,15 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   footnote: { group: "insert", description: "Insert a footnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertFootnote(a.optString("text")) },
   endnote: { group: "insert", description: "Insert an endnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertEndnote(a.optString("text")) },
   pageNumber: {
-    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer).",
-    args: { "field?": "currentPage|totalPages|pageOfTotal" },
-    run: (e, a) => e.insertPageNumber(a.optOneOf("field", ["currentPage", "totalPages", "pageOfTotal"] as const) ?? "currentPage"),
+    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer). With a position, Word's Top or Bottom of Page: the header's or footer's first line, left, center or right, its text kept (right: tabs to the right tab stop, then the number).",
+    args: { "field?": "currentPage|totalPages|pageOfTotal", "position?": "top-left|top-center|top-right|bottom-left|bottom-center|bottom-right" },
+    run: (e, a) => {
+      const field = a.optOneOf("field", ["currentPage", "totalPages", "pageOfTotal"] as const) ?? "currentPage";
+      const position = a.optOneOf("position", ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"] as const);
+      if (!position) return e.insertPageNumber(field);
+      const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
+      must(e.insertPageNumberAt(where, align, field), "pageNumber", "the header or footer could not take the page number there");
+    },
   },
   updateFields: {
     group: "insert", description: "Word's Update Field: the fields in the selection's paragraphs (F9), every field (scope all), or the tables of contents (scope tables, Update Table).",

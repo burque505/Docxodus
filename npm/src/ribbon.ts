@@ -3885,8 +3885,14 @@ class RibbonSurface implements RibbonEditor {
       (v) => cmd("lineSpacing", { multiple: parseFloat(v) }));
     this.wireSelect("highlight", "highlight", (v) => this.live!.setHighlight(v === "none" ? "" : v), (v) => cmd("highlight", { color: v }));
     const pageNumberField = (v: string) => (v === "pageOf" ? "pageOfTotal" : (v as "currentPage" | "totalPages"));
-    this.wireSelect("pagenummenu", "page number", (v) => this.live!.insertPageNumber(pageNumberField(v)),
-      (v) => cmd("pageNumber", { field: pageNumberField(v) }));
+    // (a position, "bottom-right": Word's Top or Bottom of Page; else a field at the caret, as before)
+    const pageNumberPosition = (v: string) => /^(top|bottom)-(left|center|right)$/.test(v) ? v : null;
+    this.wireSelect("pagenummenu", "page number", (v) => {
+      const position = pageNumberPosition(v);
+      if (!position) { this.live!.insertPageNumber(pageNumberField(v)); return; }
+      const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
+      this.live!.insertPageNumberAt(where, align, "currentPage");
+    }, (v) => pageNumberPosition(v) ? cmd("pageNumber", { position: v }) : cmd("pageNumber", { field: pageNumberField(v) }));
 
     // Colour pickers: the native input steals focus, so the engine's last-selection
     // bookmark is what the command applies to.

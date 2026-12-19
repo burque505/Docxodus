@@ -265,7 +265,9 @@ internal static class StyleFactory
 
         if (HasParagraphStyle(doc, styleId)) return true;
 
-        var def = BuiltInParagraphStyle(styleId);
+        var def = styleId is "Header" or "Footer"
+            ? HeaderFooterStyle(styleId, TextWidthTwips(main))
+            : BuiltInParagraphStyle(styleId);
         if (def is null) return false; // unknown custom id — leave it; caller reports UnknownStyle
 
         var part = EnsureStylesPart(main);
@@ -308,6 +310,41 @@ internal static class StyleFactory
             current = (string?)style.Element(W + "basedOn")?.Attribute(W + "val");
         }
         return false;
+    }
+
+    /// <summary>
+    /// Word's built-in Header or Footer paragraph style: based on Normal, a centre tab at the middle of the text and a
+    /// right tab at its right edge, no space after, single line spacing. Word's own has the stops at 4680 and 9360 twips
+    /// (a Letter page with 1-inch margins); here they follow <paramref name="textWidthTwips"/>, the document's text width,
+    /// so "text, tab, tab, page number" puts the number at the right margin on any page size.
+    /// </summary>
+    private static XElement HeaderFooterStyle(string styleId, int textWidthTwips) => new XElement(W + "style",
+        new XAttribute(W + "type", "paragraph"),
+        new XAttribute(W + "styleId", styleId),
+        new XElement(W + "name", new XAttribute(W + "val", styleId == "Header" ? "header" : "footer")),
+        new XElement(W + "basedOn", new XAttribute(W + "val", "Normal")),
+        new XElement(W + "uiPriority", new XAttribute(W + "val", "99")),
+        new XElement(W + "unhideWhenUsed"),
+        new XElement(W + "pPr",
+            new XElement(W + "tabs",
+                new XElement(W + "tab", new XAttribute(W + "val", "center"), new XAttribute(W + "pos", (textWidthTwips / 2).ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                new XElement(W + "tab", new XAttribute(W + "val", "right"), new XAttribute(W + "pos", textWidthTwips.ToString(System.Globalization.CultureInfo.InvariantCulture)))),
+            new XElement(W + "spacing", new XAttribute(W + "after", "0"),
+                new XAttribute(W + "line", "240"), new XAttribute(W + "lineRule", "auto"))));
+
+    /// <summary>The text width of the document's last section (page width less the left and right margins), in twips;
+    /// 9360 (a Letter page with 1-inch margins, Word's) when the document doesn't say.</summary>
+    private static int TextWidthTwips(MainDocumentPart main)
+    {
+        var sectPr = main.GetXDocument().Root?.Element(W + "body")?.Element(W + "sectPr");
+        static int? Twips(XElement? e, string name) =>
+            int.TryParse((string?)e?.Attribute(W + name), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+        int? page = Twips(sectPr?.Element(W + "pgSz"), "w");
+        var mar = sectPr?.Element(W + "pgMar");
+        int? left = Twips(mar, "left") ?? Twips(mar, "start"), right = Twips(mar, "right") ?? Twips(mar, "end");
+        int width = page is { } p && left is { } l && right is { } r ? p - l - r : 9360;
+        return width > 720 ? width : 9360;
     }
 
     /// <summary>Canonical definition for a well-known built-in paragraph style, or null if unknown.</summary>

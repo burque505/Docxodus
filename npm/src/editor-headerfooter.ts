@@ -296,6 +296,29 @@ export class HeaderFooterRegion {
     return target ? this.insertPageNumber(which, target, field) : false;
   }
 
+  /** Open a story for a page number put by position (Insert > Page Number > Top/Bottom of Page): the story on the current
+   *  page in page view (seeded when the kind has none), the band otherwise. Returns its live paragraphs, in order (empty:
+   *  it could not be opened). */
+  openStoryForPageNumber(which: BandWhich): HTMLElement[] {
+    if (this.pageRoot && !(this.activeHost && this.whichOf(this.activeHost) === which)) {
+      if (!this.focusStory(which, this.activeHost ?? null)) return [];
+    }
+    const kind = this.kindOf(which);
+    if (!this.partUriFor(which, kind)) {
+      this.seedStory(which, kind);
+      this.refresh(which);
+    }
+    const host = this.pageRoot
+      ? (this.activeHost && this.whichOf(this.activeHost) === which ? this.activeHost : null)
+      : (which === "header" ? this.headerBand : this.footerBand);
+    return host ? Array.from(host.querySelectorAll<HTMLElement>('[data-hf-anchor][contenteditable="true"]')) : [];
+  }
+
+  /** The body anchor whose section the region describes (its page size and margins), or null. */
+  get sectionBodyAnchor(): string | null {
+    return this.bodyAnchorId;
+  }
+
   /** Set this section's page numbering (`w:pgNumType`) — Word's *Format Page Numbers…*. */
   setPageNumbering(op: { start?: number; format?: NumberFormat }): boolean {
     if (!this.bodyAnchorId) return false;

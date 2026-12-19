@@ -912,6 +912,83 @@ test.describe('DocxEditor — header/footer region', () => {
     });
   }
 
+  // Insert > Page Number > Top or Bottom of Page: a footer of `footer` ("" for none), several pages, in page view; the
+  // position inserted; the footer's paragraphs as saved: their alignment, text (a tab as \t), whether each has a PAGE field.
+  async function pageNumberAt(page: Page, footer: string, where: 'top' | 'bottom', align: 'left' | 'center' | 'right') {
+    return page.evaluate(({ footer, where, align }) => {
+      const w = window as any;
+      const D = w.Docxodus;
+      const B = D.DocxSessionBridge;
+      const h = B.OpenSession(B.CreateBlankDocx(), '{}');
+      let anchor = Object.keys(JSON.parse(B.Project(h)).anchorIndex).find((k) => k.startsWith('p:body:'))!;
+      B.ReplaceText(h, anchor, 'Paragraph one.');
+      for (let i = 0; i < 60; i++) {
+        anchor = Object.keys(JSON.parse(B.Project(h)).anchorIndex).filter((k) => k.startsWith('p:body:')).pop()!;
+        B.InsertParagraph(h, anchor, 'after', `Filler paragraph number ${i + 2} with enough words to take up a line or two of the page.`);
+      }
+      if (footer) B.SetFooterText(h, anchor, 'default', footer);
+      const bytes: Uint8Array = B.Save(h);
+      B.CloseSession(h);
+      const { container, editor } = w.__hfMount(bytes, { headerFooter: true, paginated: true });
+      (container.querySelector('.page-content [data-anchor][contenteditable="true"]') as HTMLElement).focus();
+      const ok = editor.insertPageNumberAt(where, align);
+      // where the number shows on page 1, from the left of its paragraph, as a share of the paragraph's width
+      const field = container.querySelector(`.page-box .page-${where === 'top' ? 'header' : 'footer'} [data-field="PAGE"]`) as HTMLElement | null;
+      const p = field?.closest('p') as HTMLElement | null;
+      const at = field && p ? (field.getBoundingClientRect().right - p.getBoundingClientRect().left) / p.getBoundingClientRect().width : null;
+      const saved: Uint8Array = editor.save();
+      editor.close();
+      container.remove();
+      const out = B.OpenSession(saved, '{}');
+      const scope = where === 'top' ? ':hdr' : ':ftr';
+      const paras = Object.keys(JSON.parse(B.Project(out)).anchorIndex).filter((k) => k.includes(scope)).map((id) => {
+        const xml = B.RawGetXml(out, id) as string;
+        return {
+          jc: (xml.match(/<w:jc w:val="(\w+)"/) || [])[1] ?? '',
+          text: (xml.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>|<w:tab\/>|<w:tab \/>/g) || [])
+            .map((t) => t.startsWith('<w:tab') ? '\t' : t.replace(/<[^>]+>/g, '')).join('').replace(/1$/, ''),
+          page: /<w:instrText[^>]*>\s*PAGE\b/.test(xml),
+        };
+      });
+      B.CloseSession(out);
+      return { ok, at, paras };
+    }, { footer, where, align });
+  }
+
+  test('Bottom of page, right, in an empty footer: the number right-aligned', async ({ page }) => {
+    const res = await pageNumberAt(page, '', 'bottom', 'right');
+    expect(res.ok).toBe(true);
+    expect(res.paras).toEqual([{ jc: 'right', text: '', page: true }]);
+    expect(res.at).toBeGreaterThan(0.97);
+  });
+
+  test('Top of page, center, in a document with no header: the number centred in a new header', async ({ page }) => {
+    const res = await pageNumberAt(page, '', 'top', 'center');
+    expect(res.ok).toBe(true);
+    expect(res.paras).toEqual([{ jc: 'center', text: '', page: true }]);
+  });
+
+  test('Bottom of page, right, after footer text: tabs to the right stop, the text kept, the number at the right margin', async ({ page }) => {
+    const res = await pageNumberAt(page, 'Made-up case name', 'bottom', 'right');
+    expect(res.ok).toBe(true);
+    expect(res.paras).toEqual([{ jc: '', text: 'Made-up case name\t\t', page: true }]);
+    expect(res.at).toBeGreaterThan(0.97);
+  });
+
+  test('Bottom of page, center, after short footer text: a tab to the centre stop', async ({ page }) => {
+    const res = await pageNumberAt(page, 'Made-up', 'bottom', 'center');
+    expect(res.ok).toBe(true);
+    expect(res.paras).toEqual([{ jc: '', text: 'Made-up\t', page: true }]);
+    expect(res.at).toBeGreaterThan(0.48);
+    expect(res.at).toBeLessThan(0.56);
+  });
+
+  test('Bottom of page, left, after footer text: the number on a new line of its own, the text kept', async ({ page }) => {
+    const res = await pageNumberAt(page, 'Made-up case name', 'bottom', 'left');
+    expect(res.ok).toBe(true);
+    expect(res.paras).toEqual([{ jc: '', text: 'Made-up case name', page: false }, { jc: 'left', text: '', page: true }]);
+  });
+
   test('page view: a click in a footer puts the caret where it was clicked, not in its last paragraph', async ({ page }) => {
     await mountTwoLineFooter(page);
     const first = page.locator('#hf-two-line .page-box').nth(1).locator('.page-footer span', { hasText: 'Made-up case name' }).first();

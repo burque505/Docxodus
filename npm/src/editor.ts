@@ -11300,6 +11300,89 @@ export class DocxEditor {
   }
 
   /**
+   * Insert > Page Number > Top or Bottom of Page, Left, Center or Right: a page number in the header (`top`) or the footer
+   * (`bottom`) of the current page's section, in its first line, keeping any text there. An empty line takes the number
+   * and the alignment (Word's Plain Number 1, 2, 3). A line with text keeps it: Right puts tabs after the text up to the
+   * line's right tab stop (one at the text's right edge is added to the paragraph when its style has none) and the
+   * number there, as Word's footers have it ("text, tab, tab, PAGE"); Center does the same up to the centre stop when the
+   * text ends before it; otherwise, and for Left, the number goes on a new line of its own under the first, so aligned.
+   * The tabs and the number take the line's formatting (its last run's). Returns false when nothing was inserted.
+   */
+  insertPageNumberAt(
+    where: "top" | "bottom",
+    align: "left" | "center" | "right",
+    field: "currentPage" | "totalPages" | "pageOfTotal" = "currentPage",
+  ): boolean {
+    this.assertOpen();
+    if (!this.region) return false;
+    const which: BandWhich = where === "top" ? "header" : "footer";
+    // (typing not committed yet in the story goes to the session first, as insertPageNumber does)
+    const active = this.activeBlock;
+    if (active && this.region.bandOf(active)) {
+      const id = active.getAttribute("data-hf-anchor");
+      if (id && !this.syncBlock(active, id)) return false;
+    }
+    const blocks = this.region.openStoryForPageNumber(which);
+    const first = blocks[0];
+    const anchor = first?.getAttribute("data-hf-anchor");
+    if (!first || !anchor) return false;
+    const bridge = this.exports.DocxSessionBridge;
+    const edit = (json: string) => this.parseEdit(json);
+    const text = blockContentText(first);
+    const shown = stripBidi(text).replace(/\s/g, "");
+    let target = anchor;
+    let done = false;
+    if (shown === "") {
+      done = edit(bridge.SetParagraphFormat(this.handle, anchor, JSON.stringify({ alignment: align }))).success;
+    } else if (align !== "left" && typeof bridge.GetTabStops === "function" && typeof bridge.SetTabStops === "function") {
+      // the line's text width, from its section (the page less its margins)
+      const body = this.region.sectionBodyAnchor;
+      let width = 9360;
+      try {
+        const s = body ? JSON.parse(bridge.GetSectionInfo(this.handle, body)) as SectionInfo | null : null;
+        if (s && s.pageWidthTwips > 0) width = s.pageWidthTwips - s.marginLeftTwips - s.marginRightTwips;
+      } catch { /* (Word's 6.5 inches) */ }
+      let info: TabStopsInfo | null = null;
+      try { info = JSON.parse(bridge.GetTabStops(this.handle, anchor)) as TabStopsInfo | null; } catch { info = null; }
+      let stops = info?.stops ?? [];
+      let stop = align === "right"
+        ? stops.filter((s) => s.alignment === "right").sort((a, b) => b.positionTwips - a.positionTwips)[0]
+        : stops.find((s) => s.alignment === "center");
+      if (!stop && align === "right") {
+        // the paragraph's own stops (those its style doesn't give it), and a right one at the text's edge
+        const own = stops.filter((s) => !info?.styleStops.some((t) => t.positionTwips === s.positionTwips && t.alignment === s.alignment));
+        stop = { positionTwips: width, alignment: "right", leader: "none" };
+        if (edit(bridge.SetTabStops(this.handle, anchor, JSON.stringify([...own, stop]))).success) stops = [...stops, stop];
+        else stop = undefined;
+      }
+      // where the line's text ends, in twips from the paragraph's left edge (its box is the text's width)
+      const box = first.getBoundingClientRect();
+      const range = first.ownerDocument.createRange();
+      range.selectNodeContents(first);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0);
+      const lastLine = rects.length ? Math.max(...rects.map((r) => r.top)) : box.top;
+      const end = rects.filter((r) => Math.abs(r.top - lastLine) < 2).reduce((x, r) => Math.max(x, r.right), box.left);
+      const endTwips = box.width > 0 ? (end - box.left) * (width / box.width) : 0;
+      const oneLine = rects.length === 0 || rects.every((r) => Math.abs(r.top - rects[0].top) < box.height / 2);
+      if (stop && oneLine && stop.positionTwips > endTwips + 60) {
+        const tabs = stops.filter((s) => s.positionTwips > endTwips + 60 && s.positionTwips <= stop!.positionTwips).length || 1;
+        done = edit(bridge.ReplaceTextAtSpan(this.handle, anchor, text.length, 0, "\t".repeat(tabs))).success;
+      }
+    }
+    if (!done && shown !== "") {
+      // a new line under the first, so aligned
+      if (typeof bridge.InsertParagraph !== "function") return false;
+      const made = edit(bridge.InsertParagraph(this.handle, anchor, "after", ""));
+      const id = made.success ? made.created?.[0]?.id : undefined;
+      if (!id) return false;
+      target = id;
+      done = edit(bridge.SetParagraphFormat(this.handle, target, JSON.stringify({ alignment: align }))).success;
+    }
+    if (!done) return false;
+    return this.region.insertPageNumber(which, target, field);
+  }
+
+  /**
    * Set the page numbering of the section the bands describe (`w:pgNumType`) — Word's *Format Page
    * Numbers…*: `start` restarts numbering at that number, `format` chooses `1, 2, 3` vs
    * `i, ii, iii` etc. Omitted fields are left unchanged. Requires the header/footer region

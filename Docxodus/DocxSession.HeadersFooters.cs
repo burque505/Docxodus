@@ -311,6 +311,9 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
+            // The style the paragraphs name (ApplyHeaderFooterStyle), made as Word's when the document has none: a
+            // new document has only Normal, and its footer then had no centre or right tab stop to Tab to.
+            Internal.StyleFactory.EnsureParagraphStyle(_doc!, isHeader ? "Header" : "Footer");
             var sectPr = Internal.BlockMetadataOps.FindGoverningSectPr(element);
             if (sectPr is null)
             {
