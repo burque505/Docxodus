@@ -11233,8 +11233,12 @@ export class DocxEditor {
       // The page gets back the addresses of links the session kept (#1899), else the block is shown again from the
       // session; either way the new baseline is the text the session now holds, or the next commit would make the
       // same edit again (and the engine refuse it, which stopped the next Undo).
-      if (this.keepAddressesTheSessionKept(el, id)) markCommitted(el);
-      else this.showAgain(el, modified, true, caretOffsetIn(el), false);
+      if (this.keepAddressesTheSessionKept(el, id)) {
+        markCommitted(el);
+        // A tab's width was measured when the line was drawn: text typed before it leaves the gap as it was, and a tab
+        // to a right stop then pushes what follows onto a line of its own. Drawn again, each tab reaches its stop.
+        if (!wasBlank && el.querySelector("[data-docx-tab]")) this.showCommittedText(el, id, caretOffsetIn(el));
+      } else this.showAgain(el, modified, true, caretOffsetIn(el), false);
       this.options.onEdit?.({ anchorId: id, unid: modified?.unid ?? oldUnid ?? "" });
       return true;
     } finally {
@@ -11301,8 +11305,9 @@ export class DocxEditor {
 
   /**
    * Insert > Page Number > Top or Bottom of Page, Left, Center or Right: a page number in the header (`top`) or the footer
-   * (`bottom`) of the current page's section, in its first line, keeping any text there. An empty line takes the number
-   * and the alignment (Word's Plain Number 1, 2, 3). A line with text keeps it: Right puts tabs after the text up to the
+   * (`bottom`) of the current page's section, in its first line, keeping any text there. Right and Center put tabs up to
+   * the line's right (or centre) stop and the number there, empty line or not, so text can still be typed at the left of
+   * the line (a line right-aligned would leave the caret nowhere but beside the number); a line with text keeps it: Right puts tabs after the text up to the
    * line's right tab stop (one at the text's right edge is added to the paragraph when its style has none) and the
    * number there, as Word's footers have it ("text, tab, tab, PAGE"); Center does the same up to the centre stop when the
    * text ends before it; otherwise, and for Left, the number goes on a new line of its own under the first, so aligned.
@@ -11332,9 +11337,7 @@ export class DocxEditor {
     const shown = stripBidi(text).replace(/\s/g, "");
     let target = anchor;
     let done = false;
-    if (shown === "") {
-      done = edit(bridge.SetParagraphFormat(this.handle, anchor, JSON.stringify({ alignment: align }))).success;
-    } else if (align !== "left" && typeof bridge.GetTabStops === "function" && typeof bridge.SetTabStops === "function") {
+    if (align !== "left" && typeof bridge.GetTabStops === "function" && typeof bridge.SetTabStops === "function") {
       // the line's text width, from its section (the page less its margins)
       const body = this.region.sectionBodyAnchor;
       let width = 9360;
@@ -11366,8 +11369,13 @@ export class DocxEditor {
       const oneLine = rects.length === 0 || rects.every((r) => Math.abs(r.top - rects[0].top) < box.height / 2);
       if (stop && oneLine && stop.positionTwips > endTwips + 60) {
         const tabs = stops.filter((s) => s.positionTwips > endTwips + 60 && s.positionTwips <= stop!.positionTwips).length || 1;
-        done = edit(bridge.ReplaceTextAtSpan(this.handle, anchor, text.length, 0, "\t".repeat(tabs))).success;
+        // (an empty line shows a placeholder space the session doesn't hold: the tabs go at its start)
+        done = edit(bridge.ReplaceTextAtSpan(this.handle, anchor, shown === "" ? 0 : text.length, 0, "\t".repeat(tabs))).success;
       }
+    }
+    if (!done && shown === "") {
+      // (Left, or no stop to tab to: the empty line takes the alignment)
+      done = edit(bridge.SetParagraphFormat(this.handle, anchor, JSON.stringify({ alignment: align }))).success;
     }
     if (!done && shown !== "") {
       // a new line under the first (the first split at its end: the new one keeps its formatting), so aligned
@@ -11380,7 +11388,16 @@ export class DocxEditor {
     if (!done) return false;
     // (the story drawn again from the session first: its line on screen still lacks the tabs, and would be saved so)
     this.region.refresh(which);
-    return this.region.insertPageNumber(which, target, field);
+    if (!this.region.insertPageNumber(which, target, field)) return false;
+    // the caret at the start of the number's line, where text before it is typed (after the number it could only be
+    // typed beside it)
+    const line = this.region.openStoryForPageNumber(which).find((b) => b.getAttribute("data-hf-anchor") === target);
+    const selection = line ? line.ownerDocument.getSelection() : null;
+    if (line && selection) {
+      line.focus({ preventScroll: true });
+      collapseAtContentOffset(line, selection, 0);
+    }
+    return true;
   }
 
   /**

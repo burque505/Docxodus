@@ -956,17 +956,71 @@ test.describe('DocxEditor — header/footer region', () => {
     }, { footer, where, align });
   }
 
-  test('Bottom of page, right, in an empty footer: the number right-aligned', async ({ page }) => {
+  test('Bottom of page, right, in an empty footer: tabs to the right stop and the number at the right margin', async ({ page }) => {
     const res = await pageNumberAt(page, '', 'bottom', 'right');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: 'right', text: '', page: true }]);
+    expect(res.paras).toEqual([{ jc: '', text: '\t\t', page: true }]);
     expect(res.at).toBeGreaterThan(0.97);
   });
 
-  test('Top of page, center, in a document with no header: the number centred in a new header', async ({ page }) => {
+  test('Top of page, center, in a document with no header: a tab to the centre stop of a new header and the number', async ({ page }) => {
     const res = await pageNumberAt(page, '', 'top', 'center');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: 'center', text: '', page: true }]);
+    expect(res.paras).toEqual([{ jc: '', text: '\t', page: true }]);
+    expect(res.at).toBeGreaterThan(0.48);
+    expect(res.at).toBeLessThan(0.56);
+  });
+
+  test('Bottom of page, right: the caret waits at the start of the line, and text typed there leaves the number at the right margin', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as any;
+      const B = w.Docxodus.DocxSessionBridge;
+      const h = B.OpenSession(B.CreateBlankDocx(), '{}');
+      const anchor = Object.keys(JSON.parse(B.Project(h)).anchorIndex).find((k: string) => k.startsWith('p:body:'))!;
+      B.ReplaceText(h, anchor, 'Paragraph one.');
+      const bytes = B.Save(h);
+      B.CloseSession(h);
+      const { container, editor } = w.__hfMount(bytes, { headerFooter: true, paginated: true, typingUndo: 'word' });
+      container.id = 'hf-pn-caret';
+      w.__hfEditor = editor;
+      (container.querySelector('.page-content [data-anchor][contenteditable="true"]') as HTMLElement).focus();
+      editor.insertPageNumberAt('bottom', 'right');
+    });
+    // the line on screen: where the number ends (a share of the line's width), whether it is on the line's first row,
+    // and the line's text
+    const line = () => page.evaluate(() => {
+      const field = document.querySelector('#hf-pn-caret .page-box .page-footer [data-field="PAGE"]') as HTMLElement;
+      const p = field.closest('p') as HTMLElement;
+      const box = p.getBoundingClientRect();
+      const f = field.getBoundingClientRect();
+      return { at: (f.right - box.left) / box.width, firstRow: f.top - box.top < f.height / 2, text: (p.textContent || '').replace(/[\u200e\u200f]/g, '') };
+    });
+    await page.keyboard.type('Draft');
+    // (typing is committed after a pause of a second, typingUndo "word"; the line drawn again then fits its tabs)
+    await page.waitForTimeout(1500);
+    const typed = await line();
+    expect(typed.text.startsWith('Draft')).toBe(true);
+    expect(typed.firstRow).toBe(true);
+    expect(typed.at).toBeGreaterThan(0.97);
+    // the caret stayed after what was typed, through the line drawn again
+    await page.keyboard.type(' 2');
+    await page.waitForTimeout(1500);
+    const more = await line();
+    expect(more.text.startsWith('Draft 2')).toBe(true);
+    expect(more.firstRow).toBe(true);
+    expect(more.at).toBeGreaterThan(0.97);
+    const draftFirst = await page.evaluate(() => {
+      const w = window as any;
+      const saved: Uint8Array = w.__hfEditor.save();
+      w.__hfEditor.close();
+      const B = w.Docxodus.DocxSessionBridge;
+      const out = B.OpenSession(saved, '{}');
+      const id = Object.keys(JSON.parse(B.Project(out)).anchorIndex).find((k: string) => k.includes(':ftr'))!;
+      const xml = B.RawGetXml(out, id) as string;
+      B.CloseSession(out);
+      return xml.includes('Draft 2') && xml.indexOf('Draft 2') < xml.indexOf('PAGE');
+    });
+    expect(draftFirst).toBe(true);
   });
 
   test('Bottom of page, right, after footer text: tabs to the right stop, the text kept, the number at the right margin', async ({ page }) => {
