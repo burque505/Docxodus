@@ -544,7 +544,7 @@ const CONTROL_NAMES = [
   "fontsize", "fontsizes", "fontfamily", "fontgrow", "fontshrink", "clearformat", "smallcaps",
   "fontcolorbtn", "fontcolorbar", "fontcolor", "highlight", "listmenu", "linespacing",
   "style", "delblock", "findtoggle", "replacetoggle", "fontlaunch", "stylemenubtn", "stylemenu", "fontdialog", "styledialog", "copystylesdialog",
-  "table", "picturefile", "textbox", "link", "unlink", "insertcomment", "gotoheader", "gotofooter", "pagenummenu",
+  "table", "picturefile", "textbox", "link", "unlink", "insertcomment", "gotoheader", "gotofooter", "pagenummenu", "hfpagenummenu",
   "hr", "hrThick", "hrDouble", "rulepos", "hrClear",
   "margins", "orientation", "pagesize", "breaks", "sectionstart", "pagesetupnote", "spacebefore", "spaceafter",
   "specialindent", "specialindentval", "pgfmt", "pgstart", "pgclear", "paginated", "headerfooter",
@@ -3887,12 +3887,15 @@ class RibbonSurface implements RibbonEditor {
     const pageNumberField = (v: string) => (v === "pageOf" ? "pageOfTotal" : (v as "currentPage" | "totalPages"));
     // (a position, "bottom-right": Word's Top or Bottom of Page; else a field at the caret, as before)
     const pageNumberPosition = (v: string) => /^(top|bottom)-(left|center|right)$/.test(v) ? v : null;
-    this.wireSelect("pagenummenu", "page number", (v) => {
-      const position = pageNumberPosition(v);
-      if (!position) { this.live!.insertPageNumber(pageNumberField(v)); return; }
-      const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
-      this.live!.insertPageNumberAt(where, align, "currentPage");
-    }, (v) => pageNumberPosition(v) ? cmd("pageNumber", { position: v }) : cmd("pageNumber", { field: pageNumberField(v) }));
+    // (the Insert tab's menu, and the Header & Footer tab's)
+    for (const name of ["pagenummenu", "hfpagenummenu"]) {
+      this.wireSelect(name, "page number", (v) => {
+        const position = pageNumberPosition(v);
+        if (!position) { this.live!.insertPageNumber(pageNumberField(v)); return; }
+        const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
+        this.live!.insertPageNumberAt(where, align, "currentPage");
+      }, (v) => pageNumberPosition(v) ? cmd("pageNumber", { position: v }) : cmd("pageNumber", { field: pageNumberField(v) }));
+    }
 
     // Colour pickers: the native input steals focus, so the engine's last-selection
     // bookmark is what the command applies to.

@@ -1791,6 +1791,18 @@ export const RIBBON_HTML = `
           <button type="button" data-hf="totalpages" title="Insert the total page count">Total pages</button>
           <button type="button" data-hf="pageof" title="Insert &quot;Page X of Y&quot;">Page X of Y</button>
         </div>
+        <div class="dxr-row">
+          <!-- (the Insert tab's page number menu, its positions too: Word's Header & Footer tab has Page Number) -->
+          <select data-dxr="hfpagenummenu" title="Add a page number to the footer">
+            <option value=""># Page number&#8230;</option>
+            <option value="top-left">Top of page, left</option>
+            <option value="top-center">Top of page, center</option>
+            <option value="top-right">Top of page, right</option>
+            <option value="bottom-left">Bottom of page, left</option>
+            <option value="bottom-center">Bottom of page, center</option>
+            <option value="bottom-right">Bottom of page, right</option>
+          </select>
+        </div>
       </div>
       <div class="dxr-group">
         <span class="dxr-glabel">Navigation</span>

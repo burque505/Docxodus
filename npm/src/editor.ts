@@ -24,7 +24,7 @@ import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { parseSectionDimensions } from "./page-geometry.js";
-import { formatPageNumber } from "./page-number-format.js";
+import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
 import { countedText, FieldTexts } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
@@ -1674,7 +1674,8 @@ function moveAcrossFieldAtom(block: HTMLElement, ev: KeyboardEvent): void {
 /** End and Shift+End (`forward`), Home and Shift+Home: the line's end or start from `point`, also past the layout wrapper
  *  of a tab to a centre or right stop. That wrapper is an inline-flex box, and the browser's line boundary inside it is the
  *  box's own edge: End in "text, tab, tab, PAGE" stopped after the text, before the tabs and the number, so Home,
- *  Shift+End selected the text alone and a font size then left the number as it was. Null when the browser's own
+ *  Shift+End selected the text alone and a font size then left the number as it was. A tab to a centre stop at the
+ *  line's start sits in an inline-block box, which stops the browser the same way. Null when the browser's own
  *  boundary needs nothing more (no such wrapper on the way). */
 function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, forward: boolean): DomSelectionPoint | null {
   const view = block.ownerDocument.defaultView;
@@ -1691,10 +1692,12 @@ function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, fo
       const node = selection.focusNode;
       if (!node || !block.contains(node)) break;
       result = { node, offset: selection.focusOffset };
-      // the inline-flex wrapper the browser stopped in, at its edge in the key's direction
+      // the inline-flex (or inline-block) wrapper the browser stopped in, at its edge in the key's direction
       let wrap: HTMLElement | null = null;
       for (let el = node.nodeType === 1 ? node as HTMLElement : node.parentElement; el && el !== block; el = el.parentElement) {
-        if (view.getComputedStyle(el).display === "inline-flex" && el.querySelector("[data-docx-tab]")) { wrap = el; break; }
+        // (an inline-block one too: a centre tab's at the start of a line, "tab, tab, PAGE", where Shift+End selected nothing)
+        const display = view.getComputedStyle(el).display;
+        if ((display === "inline-flex" || display === "inline-block") && el.querySelector("[data-docx-tab]")) { wrap = el; break; }
       }
       if (!wrap || !wrap.parentNode) break;
       const rest = block.ownerDocument.createRange();
@@ -6768,8 +6771,8 @@ export class DocxEditor {
         const kind = marker.dataset.field;
         if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
         if (marker.dataset.fieldCached === undefined) marker.dataset.fieldCached = marker.textContent ?? "";
-        marker.textContent = formatPageNumber(kind === "PAGE" ? Number(box.dataset.displayedPageNumber ?? "1") : all.length,
-          marker.dataset.fieldFormat ?? format);
+        setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? Number(box.dataset.displayedPageNumber ?? "1") : all.length,
+          marker.dataset.fieldFormat ?? format));
       }
     }
   }
@@ -11395,7 +11398,8 @@ export class DocxEditor {
     const selection = line ? line.ownerDocument.getSelection() : null;
     if (line && selection) {
       line.focus({ preventScroll: true });
-      collapseAtContentOffset(line, selection, 0);
+      // (before the line's first child, not inside the first tab's box, where Shift+End found no line to select)
+      selection.collapse(line, 0);
     }
     return true;
   }

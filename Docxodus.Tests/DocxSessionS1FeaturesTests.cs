@@ -89,6 +89,40 @@ public class DocxSessionS1FeaturesTests
         Assert.Empty(root.Descendants(W + "sz"));
     }
 
+    [Fact]
+    public void DS202b_FontSize_GoesBeforeWord2010RunProperties()
+    {
+        // Word writes its 2010 run properties last (<w:color/><w14:shadow/><w14:numForm/>); a size,
+        // underline, highlight or caps added later must go before them, or Word reports the file
+        // as unreadable.
+        XNamespace w14 = "http://schemas.microsoft.com/office/word/2010/wordml";
+        using var ms = new MemoryStream();
+        ms.Write(DocxSessionTests.BuildDS001_SimpleTwoParagraphs());
+        ms.Position = 0;
+        using (var doc = WordprocessingDocument.Open(ms, true))
+        {
+            var run = doc.MainDocumentPart!.GetXDocument().Root!.Descendants(W + "r").First();
+            run.AddFirst(new XElement(W + "rPr",
+                new XElement(W + "b"),
+                new XElement(W + "color", new XAttribute(W + "val", "4F81BD")),
+                new XElement(w14 + "shadow", new XAttribute(w14 + "blurRad", "50800")),
+                new XElement(w14 + "numForm", new XAttribute(w14 + "val", "oldStyle"))));
+            doc.MainDocumentPart.PutXDocument();
+        }
+        using var session = new DocxSession(ms.ToArray());
+        var anchor = FirstBodyParagraph(session);
+        var r = session.ApplyFormat(anchor, null,
+            new FormatOp { FontSizePts = 15, Underline = true, Highlight = "yellow", Caps = true });
+        Assert.True(r.Success, r.Error?.Message);
+
+        var rPr = DocumentXml(session.Save()).Descendants(W + "r").First(x => x.Value.Length > 0)
+            .Element(W + "rPr")!;
+        var names = rPr.Elements().Select(e => e.Name.Namespace == w14 ? "w14:" + e.Name.LocalName
+            : e.Name.LocalName).ToList();
+        Assert.Equal(new[] { "b", "caps", "color", "sz", "szCs", "highlight", "u", "w14:shadow", "w14:numForm" },
+            names);
+    }
+
     // ─── F1b: font family ───────────────────────────────────────────────
 
     [Fact]

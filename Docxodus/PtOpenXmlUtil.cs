@@ -1628,17 +1628,32 @@ listSeparator
 
         /// <summary>
         /// Insert <paramref name="child"/> into <paramref name="rPr"/> at its CT_RPr schema
-        /// slot, without reordering existing or extension children.
+        /// slot, without reordering existing or extension children. Word 2010 run properties
+        /// (<c>w14:shadow</c>, <c>w14:numForm</c>, …) and other extension children count at their
+        /// own slot, after every WordprocessingML run property and before <c>w:rPrChange</c>, so
+        /// a <c>w:sz</c> added to a run Word wrote as <c>…&lt;w14:numForm/&gt;</c> goes before
+        /// them: appended after them Word reports the file as unreadable.
         /// </summary>
         internal static void InsertRPrChildInOrder(XElement rPr, XElement child)
         {
-            var rank = Order_rPr[child.Name];
+            var rank = RPrChildRank(child.Name) ?? Order_rPr[child.Name];
             var firstLater = rPr.Elements().FirstOrDefault(e =>
-                Order_rPr.TryGetValue(e.Name, out var laterRank) && laterRank > rank);
+                RPrChildRank(e.Name) is { } laterRank && laterRank > rank);
             if (firstLater == null)
                 rPr.Add(child);
             else
                 firstLater.AddBeforeSelf(child);
+        }
+
+        /// <summary>A <c>w:rPr</c> child's slot: a WordprocessingML one from <c>Order_rPr</c>, an
+        /// extension one (any other namespace) from <see cref="ExtensionRanks"/>; null for an
+        /// unranked WordprocessingML name.</summary>
+        private static double? RPrChildRank(XName name)
+        {
+            if (name.Namespace == W.w)
+                return Order_rPr.TryGetValue(name, out var rank) ? rank : null;
+            var (known, other) = ExtensionRanks[W.rPr];
+            return known.TryGetValue(name, out var extensionRank) ? extensionRank : other;
         }
 
         private static readonly Dictionary<XName, int> Order_cellMargins = new()

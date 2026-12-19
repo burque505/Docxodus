@@ -27,7 +27,7 @@
  * page 1 with no footer.
  */
 
-import { formatPageNumber } from "./page-number-format.js";
+import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
 import type { HeaderFooterKind, NumberFormat } from "./types.js";
 
 /** Which of the two stories an operation targets. */
@@ -637,7 +637,7 @@ export class HeaderFooterRegion {
       // Keep the session's cached result for the element: the editor's offset space counts THAT,
       // not the per-page number shown here, so a later edit diffs against the right text.
       this.callbacks.keepFieldText(marker);
-      marker.textContent = formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format);
+      setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format));
     }
   }
 

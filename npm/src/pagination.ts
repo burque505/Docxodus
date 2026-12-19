@@ -6,7 +6,7 @@
  */
 
 import { drawLineNumbers, hasLineNumbers, readSectionLineNumbers, setSectionLineNumbers, type SectionLineNumbers } from "./line-numbers.js";
-import { formatPageNumber } from "./page-number-format.js";
+import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
 import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk } from "./line-metrics.js";
 import {
   DEFAULT_MARGIN,
@@ -2482,13 +2482,13 @@ export class PaginationEngine {
     }
     if (fields.length === 0) return;
     for (const field of fields) field.shownWidth = field.element.getBoundingClientRect().width;
-    for (const field of fields) field.element.textContent = field.cached;
+    for (const field of fields) setFieldShownText(field.element, field.cached);
     const growth = new Map<HTMLElement, number>();
     for (const { element, tab, center, shownWidth } of fields) {
       const cachedWidth = element.getBoundingClientRect().width;
       growth.set(tab, (growth.get(tab) ?? 0) + (shownWidth - cachedWidth) * (center ? 0.5 : 1));
     }
-    for (const field of fields) field.element.textContent = field.shown;
+    for (const field of fields) setFieldShownText(field.element, field.shown);
     // (the tabs' own widths are fixed: read them all before any is changed)
     const sizes = new Map<HTMLElement, { screenWidth: number; cssWidth: number }>();
     for (const [tab, grown] of growth) {
@@ -2518,7 +2518,7 @@ export class PaginationEngine {
       const format = marker.dataset.fieldFormat ?? this.pageNumbering.get(sectionIndex)?.format;
       // The cached result the converter measured the line with; fitPageNumberTabs needs it.
       if (marker.dataset.fieldCached === undefined) marker.dataset.fieldCached = marker.textContent ?? "";
-      marker.textContent = formatPageNumber(kind === "PAGE" ? displayed : totalPages, format);
+      setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : totalPages, format));
     }
   }
 

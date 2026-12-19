@@ -65,3 +65,19 @@ export function formatPageNumber(value: number, format?: string | null): string 
   const renderer = format ? RENDERERS[format] : undefined;
   return (renderer ?? RENDERERS.decimal)(value);
 }
+
+/**
+ * Show `text` as the result of a PAGE / NUMPAGES marker (`[data-field]`), keeping what the marker holds: the field
+ * result's runs, each a span of its own size, font and colour. Writing the marker's textContent dropped them, so the
+ * number showed in the paragraph's size whatever its run said, and a line laid out for the run's size could overflow.
+ * The text goes into the first text the marker holds, any other text is emptied.
+ */
+export function setFieldShownText(marker: HTMLElement, text: string): void {
+  const walker = marker.ownerDocument.createTreeWalker(marker, 4 /* NodeFilter.SHOW_TEXT */);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  const first = texts.find((node) => node.data.length > 0) ?? texts[0];
+  if (!first) { marker.textContent = text; return; }
+  if (first.data !== text) first.data = text;
+  for (const node of texts) if (node !== first && node.data) node.data = "";
+}
