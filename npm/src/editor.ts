@@ -11370,15 +11370,16 @@ export class DocxEditor {
       }
     }
     if (!done && shown !== "") {
-      // a new line under the first, so aligned
-      if (typeof bridge.InsertParagraph !== "function") return false;
-      const made = edit(bridge.InsertParagraph(this.handle, anchor, "after", ""));
+      // a new line under the first (the first split at its end: the new one keeps its formatting), so aligned
+      const made = edit(bridge.SplitParagraph(this.handle, anchor, text.length));
       const id = made.success ? made.created?.[0]?.id : undefined;
       if (!id) return false;
       target = id;
       done = edit(bridge.SetParagraphFormat(this.handle, target, JSON.stringify({ alignment: align }))).success;
     }
     if (!done) return false;
+    // (the story drawn again from the session first: its line on screen still lacks the tabs, and would be saved so)
+    this.region.refresh(which);
     return this.region.insertPageNumber(which, target, field);
   }
 

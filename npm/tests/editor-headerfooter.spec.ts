@@ -945,7 +945,8 @@ test.describe('DocxEditor — header/footer region', () => {
         const xml = B.RawGetXml(out, id) as string;
         return {
           jc: (xml.match(/<w:jc w:val="(\w+)"/) || [])[1] ?? '',
-          text: (xml.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>|<w:tab\/>|<w:tab \/>/g) || [])
+          // (a tab in the text: <w:tab .../> without a position, which a tab stop has)
+          text: (xml.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>|<w:tab\b(?![^>]*w:pos)[^>]*\/>/g) || [])
             .map((t) => t.startsWith('<w:tab') ? '\t' : t.replace(/<[^>]+>/g, '')).join('').replace(/1$/, ''),
           page: /<w:instrText[^>]*>\s*PAGE\b/.test(xml),
         };
