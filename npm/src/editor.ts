@@ -1649,6 +1649,80 @@ function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: N
   return true;
 }
 
+/** An arrow key beside a field atom puts the caret on the atom's other side, and no further. The browser's own step over
+ *  the non-editable atom has no caret stop between it and a tab's empty box beside it, so it took the tab too: Left from
+ *  after a page number that follows a tab (a footer's "text, tab, tab, PAGE") landed before the tab, where Delete then
+ *  deleted the tab and the number moved. */
+function moveAcrossFieldAtom(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+    || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const start = selection.getRangeAt(0).startContainer;
+  const host = start.nodeType === 1 ? start as Element : start.parentElement;
+  const rtl = !!host && block.ownerDocument.defaultView!.getComputedStyle(host).direction === "rtl";
+  const backward = (ev.key === "ArrowLeft") !== rtl;
+  const field = fieldBesideCaret(block, backward);
+  // (only with a tab beyond the atom, where the browser's step goes too far; a link around the atom has its own steps)
+  if (!field || field.closest("a")) return;
+  const from = elementOffset(block, field), to = from + stripBidi(fieldText(field)).length;
+  if (blockContentText(block)[backward ? from - 1 : to] !== "\t") return;
+  ev.preventDefault();
+  collapseAtContentOffset(block, selection, backward ? from : to);
+}
+
+/** End and Shift+End (`forward`), Home and Shift+Home: the line's end or start from `point`, also past the layout wrapper
+ *  of a tab to a centre or right stop. That wrapper is an inline-flex box, and the browser's line boundary inside it is the
+ *  box's own edge: End in "text, tab, tab, PAGE" stopped after the text, before the tabs and the number, so Home,
+ *  Shift+End selected the text alone and a font size then left the number as it was. Null when the browser's own
+ *  boundary needs nothing more (no such wrapper on the way). */
+function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, forward: boolean): DomSelectionPoint | null {
+  const view = block.ownerDocument.defaultView;
+  const selection = view?.getSelection() as (Selection & { modify?: (a: string, d: string, g: string) => void }) | null | undefined;
+  if (!view || !selection || typeof selection.modify !== "function" || !block.querySelector("[data-docx-tab]")) return null;
+  const saved = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  const savedBackward = !!saved && selection.anchorNode === saved.endContainer && selection.anchorOffset === saved.endOffset && !saved.collapsed;
+  let crossed = false;
+  let result: DomSelectionPoint | null = null;
+  try {
+    selection.collapse(point.node, point.offset);
+    for (let i = 0; i < 8; i++) {
+      selection.modify("move", forward ? "forward" : "backward", "lineboundary");
+      const node = selection.focusNode;
+      if (!node || !block.contains(node)) break;
+      result = { node, offset: selection.focusOffset };
+      // the inline-flex wrapper the browser stopped in, at its edge in the key's direction
+      let wrap: HTMLElement | null = null;
+      for (let el = node.nodeType === 1 ? node as HTMLElement : node.parentElement; el && el !== block; el = el.parentElement) {
+        if (view.getComputedStyle(el).display === "inline-flex" && el.querySelector("[data-docx-tab]")) { wrap = el; break; }
+      }
+      if (!wrap || !wrap.parentNode) break;
+      const rest = block.ownerDocument.createRange();
+      if (forward) rest.setStart(node, selection.focusOffset), rest.setEnd(wrap, wrap.childNodes.length);
+      else rest.setStart(wrap, 0), rest.setEnd(node, selection.focusOffset);
+      if (stripBidi(rest.toString()) !== "") break;    // (text still before the edge: the line wraps there)
+      // beyond the wrapper, on the same line: on from there
+      const index = Array.prototype.indexOf.call(wrap.parentNode.childNodes, wrap);
+      const beyond = forward ? wrap.nextSibling : wrap.previousSibling;
+      if (!beyond) break;
+      const edge = wrap.getBoundingClientRect();
+      const probe = block.ownerDocument.createRange();
+      probe.selectNode(beyond);
+      const next = probe.getBoundingClientRect();
+      if (next.height > 0 && Math.abs((next.top + next.bottom) / 2 - (edge.top + edge.bottom) / 2) > edge.height / 2) break;
+      selection.collapse(wrap.parentNode, forward ? index + 1 : index);
+      crossed = true;
+    }
+  } finally {
+    selection.removeAllRanges();
+    if (saved) {
+      if (savedBackward) selection.setBaseAndExtent(saved.endContainer, saved.endOffset, saved.startContainer, saved.startOffset);
+      else selection.addRange(saved);
+    }
+  }
+  return crossed ? result : null;
+}
+
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
  *  wrapper if that step did not advance in the document's content text. */
 function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
@@ -7052,7 +7126,19 @@ export class DocxEditor {
     if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
+    moveAcrossFieldAtom(el, ev);
     moveAcrossTab(el, ev);
+    // End and Home past a tab's layout wrapper (Shift+End and Shift+Home: extendSelectionByKey)
+    if ((ev.key === "End" || ev.key === "Home") && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.defaultPrevented) {
+      const sel = el.ownerDocument.defaultView?.getSelection();
+      const to = sel?.focusNode ? lineBoundaryAcrossTabs(el, { node: sel.focusNode, offset: sel.focusOffset }, ev.key === "End") : null;
+      if (sel && to) {
+        ev.preventDefault();
+        sel.collapse(to.node, to.offset);
+        const at = caretOffsetIn(el);
+        if (at !== null) collapseAtContentOffset(el, sel, at);
+      }
+    }
     // Common formatting / history shortcuts.
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       const k = (ev.key ?? "").toLowerCase();
@@ -8975,8 +9061,18 @@ export class DocxEditor {
       return true;
     }
 
-    // Where the browser's own step takes a caret at the moving end (within that block).
+    // Shift+End/Home in one block past a tab's layout wrapper, where the browser's line boundary stops short.
     const across = anchorBlock !== focusBlock;
+    if (granularity === "lineboundary" && !across) {
+      const to = lineBoundaryAcrossTabs(focusBlock, ends.focus, forward);
+      if (to) {
+        ev.preventDefault();
+        sel.setBaseAndExtent(ends.anchor.node, ends.anchor.offset, to.node, to.offset);
+        return true;
+      }
+    }
+
+    // Where the browser's own step takes a caret at the moving end (within that block).
     const extend = sel as Selection & { modify?: (alter: string, direction: string, granularity: string) => void };
     if (typeof extend.modify !== "function") return false;
     let moved: DomSelectionPoint | null = null;
