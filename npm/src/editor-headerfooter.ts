@@ -386,7 +386,8 @@ export class HeaderFooterRegion {
   focusStory(which: BandWhich, near?: HTMLElement | null): boolean {
     if (this.pageRoot) {
       const pages = Array.from(this.pageRoot.querySelectorAll<HTMLElement>(".page-box"));
-      let page = near?.closest<HTMLElement>(".page-box") ?? pages[0] ?? null;
+      // (the caret's page; with no caret in the pages, the page most in view, as Word goes to the one on screen)
+      let page = (near?.isConnected ? near.closest<HTMLElement>(".page-box") : null) ?? mostInView(pages) ?? pages[0] ?? null;
       if (!page) return false;
       let area = page.querySelector<HTMLElement>(`.page-${which}`);
       if (!area) {
@@ -404,13 +405,14 @@ export class HeaderFooterRegion {
         area = page?.querySelector<HTMLElement>(`.page-${which}`) ?? null;
         if (!area) return false;
       }
-      this.editInPage(area, "end");
+      this.editInPage(area, "start");
       return true;
     }
     const band = which === "header" ? this.headerBand : this.footerBand;
     const block = band.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]');
     if (!block) return false;
-    placeCaretAtEnd(block);
+    placeCaretAtStart(block);
+    band.scrollIntoView({ block: "nearest" });
     return true;
   }
 
@@ -471,7 +473,7 @@ export class HeaderFooterRegion {
    * section it belongs to (`data-section-index`); the section's body anchor comes from the
    * first anchored block on the page (or an earlier page of the same section).
    */
-  private editInPage(area: HTMLElement, caret: "point" | "end", event?: MouseEvent): void {
+  private editInPage(area: HTMLElement, caret: "point" | "start", event?: MouseEvent): void {
     if (!this.pageRoot) return;
     const which: BandWhich = area.getAttribute("data-hf-page") === "footer" ? "footer" : "header";
     const kind = (area.dataset.hfType as HeaderFooterKind | undefined) ?? "default";
@@ -490,24 +492,30 @@ export class HeaderFooterRegion {
     }
     const blocks = Array.from(area.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
     if (blocks.length === 0) return;
-    let target: HTMLElement = blocks[blocks.length - 1];
     if (caret === "point" && event) {
-      const hit = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-anchor][contenteditable="true"]');
-      if (hit && area.contains(hit)) target = hit;
+      // The click's target was the page's clone, which the live story has just replaced: the paragraph clicked is
+      // found again by the click's point, in the live story (laid out as the clone was).
       const doc = area.ownerDocument;
       const point = caretFromPoint(doc, event.clientX, event.clientY);
-      if (point && target.contains(point.node)) {
+      const hit = point ? blocks.find((b) => b.contains(point.node)) : undefined;
+      if (point && hit) {
         const sel = doc.getSelection();
         const range = doc.createRange();
         range.setStart(point.node, point.offset);
         range.collapse(true);
+        hit.focus({ preventScroll: true });
         sel?.removeAllRanges();
         sel?.addRange(range);
-        target.focus({ preventScroll: true });
         return;
       }
+      // (no text at the point: the paragraph on the click's line, at its end; below them all, the last one)
+      const line = blocks.find((b) => event.clientY <= b.getBoundingClientRect().bottom) ?? blocks[blocks.length - 1];
+      placeCaretAtEnd(line);
+      return;
     }
-    placeCaretAtEnd(target);
+    // Go to Header / Go to Footer: the story's first paragraph, at its start (as Word), the area scrolled into view.
+    placeCaretAtStart(blocks[0]);
+    area.scrollIntoView({ block: "nearest" });
   }
 
   /** The full body anchor of the first anchored block on `page`, walking back to earlier pages. */
@@ -834,6 +842,32 @@ function inertClone(el: HTMLElement): HTMLElement {
     for (const attr of LIVE_BLOCK_ATTRS) node.removeAttribute(attr);
   }
   return clone;
+}
+
+/** Of `pages`, the one showing the most of itself in the window (null when none shows at all). */
+function mostInView(pages: HTMLElement[]): HTMLElement | null {
+  const view = pages[0]?.ownerDocument.defaultView;
+  if (!view) return null;
+  let best: HTMLElement | null = null;
+  let most = 0;
+  for (const page of pages) {
+    const r = page.getBoundingClientRect();
+    const shown = Math.min(r.bottom, view.innerHeight) - Math.max(r.top, 0);
+    if (shown > most) { most = shown; best = page; }
+  }
+  return best;
+}
+
+function placeCaretAtStart(el: HTMLElement): void {
+  const doc = el.ownerDocument;
+  el.focus({ preventScroll: true });
+  const sel = doc.getSelection();
+  if (!sel) return;
+  const range = doc.createRange();
+  range.selectNodeContents(el);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
 }
 
 function placeCaretAtEnd(el: HTMLElement): void {

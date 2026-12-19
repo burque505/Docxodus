@@ -890,4 +890,76 @@ test.describe('DocxEditor — header/footer region', () => {
     expect(res.hostPage).toBe('1');
     expect(res.hostText).toBe('1');
   });
+
+  // A footer of two paragraphs (Word often leaves an empty one under the line with the page number), several pages.
+  async function mountTwoLineFooter(page: Page) {
+    await page.evaluate(() => {
+      const w = window as any;
+      const D = w.Docxodus;
+      const h = D.DocxSessionBridge.OpenSession(D.DocxSessionBridge.CreateBlankDocx(), '{}');
+      let anchor = Object.keys(JSON.parse(D.DocxSessionBridge.Project(h)).anchorIndex).find((k) => k.startsWith('p:body:'))!;
+      D.DocxSessionBridge.ReplaceText(h, anchor, 'Paragraph one.');
+      for (let i = 0; i < 90; i++) {
+        anchor = Object.keys(JSON.parse(D.DocxSessionBridge.Project(h)).anchorIndex).filter((k) => k.startsWith('p:body:')).pop()!;
+        D.DocxSessionBridge.InsertParagraph(h, anchor, 'after', `Filler paragraph number ${i + 2} with enough words to take up a line or two of the page.`);
+      }
+      D.DocxSessionBridge.SetFooterText(h, anchor, 'default', 'Made-up case name\n\nSecond footer line');
+      const bytes: Uint8Array = D.DocxSessionBridge.Save(h);
+      D.DocxSessionBridge.CloseSession(h);
+      const { container, editor } = w.__hfMount(bytes, { headerFooter: true, paginated: true });
+      container.id = 'hf-two-line';
+      w.__hfEditor = editor;
+    });
+  }
+
+  test('page view: a click in a footer puts the caret where it was clicked, not in its last paragraph', async ({ page }) => {
+    await mountTwoLineFooter(page);
+    const first = page.locator('#hf-two-line .page-box').nth(1).locator('.page-footer span', { hasText: 'Made-up case name' }).first();
+    await first.scrollIntoViewIfNeeded();
+    const box = (await first.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const res = await page.evaluate(() => {
+      const a = document.activeElement as HTMLElement;
+      const sel = window.getSelection()!;
+      return {
+        story: a.closest('[data-hf-band]')?.getAttribute('data-hf-band'),
+        page: a.closest('.page-box')?.getAttribute('data-page-number'),
+        paragraph: (a.textContent || '').trim(),
+        caretIn: (sel.anchorNode?.textContent || '').trim(),
+        offset: sel.anchorOffset,
+      };
+    });
+    expect(res.story).toBe('footer');
+    expect(res.page).toBe('2');
+    expect(res.paragraph).toBe('Made-up case name');
+    expect(res.caretIn).toBe('Made-up case name');
+    expect(res.offset).toBeGreaterThan(2);
+    expect(res.offset).toBeLessThan(15);
+  });
+
+  test('page view: Go to Footer opens the footer of the page in view, at its start, and scrolls to it', async ({ page }) => {
+    await mountTwoLineFooter(page);
+    // the second page in view, the caret nowhere in the document
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.getSelection()?.removeAllRanges();
+      (document.querySelectorAll('#hf-two-line .page-box')[1] as HTMLElement).scrollIntoView({ block: 'start' });
+    });
+    const res = await page.evaluate(() => {
+      const w = window as any;
+      const went = w.__hfEditor.goToHeaderFooter('footer');
+      const a = document.activeElement as HTMLElement;
+      const sel = window.getSelection()!;
+      const area = a.closest('.page-footer') as HTMLElement;
+      const r = area.getBoundingClientRect();
+      return {
+        went,
+        page: a.closest('.page-box')?.getAttribute('data-page-number'),
+        paragraph: (a.textContent || '').trim(),
+        offset: sel.anchorOffset,
+        inView: r.top >= 0 && r.bottom <= window.innerHeight,
+      };
+    });
+    expect(res).toEqual({ went: true, page: '2', paragraph: 'Made-up case name', offset: 0, inView: true });
+  });
 });
