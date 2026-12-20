@@ -81,3 +81,43 @@ export function setFieldShownText(marker: HTMLElement, text: string): void {
   if (first.data !== text) first.data = text;
   for (const node of texts) if (node !== first && node.data) node.data = "";
 }
+
+/**
+ * A page number after a right or centre tab stays on the tab's line. The converter sizes the tab from its own font
+ * measure, and a browser that draws the number or rounds the line a hair wider than that wraps the number to the start
+ * of the next line ("Name, tab, tab, 1" in a footer: the 1 at the left under the name). Word never wraps there: the
+ * text after a right tab ends on the stop. A tab whose number ran off the line gives back what it overran by, as this
+ * browser measures it, with half a pixel to spare. The paginator runs it after fitPageNumberTabs
+ * (which fits only numbers that changed), the header and footer editor on the story it draws.
+ */
+export function keepPageNumbersOnTheirLine(markers: Iterable<HTMLElement>): void {
+  const overruns: Array<{ tab: HTMLElement; by: number; screenWidth: number; cssWidth: number }> = [];
+  const seen = new Set<HTMLElement>();
+  for (const marker of markers) {
+    if (marker.dataset.field !== "PAGE" && marker.dataset.field !== "NUMPAGES") continue;
+    const paragraph = marker.closest<HTMLElement>("p");
+    const view = marker.ownerDocument.defaultView;
+    if (!paragraph || !view || seen.has(paragraph)) continue;
+    seen.add(paragraph);
+    const tabs = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-tab]"))
+      .filter((t) => t.dataset.docxTab === "right" || t.dataset.docxTab === "center");
+    const tab = tabs.filter((t) => t.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+    if (!tab) continue;
+    // (a tab in a flex wrapper shrinks by itself; only a fixed-width one can push the number off its line)
+    if (view.getComputedStyle(tab).width.endsWith("%") || tab.style.width.endsWith("%")) continue;
+    const line = tab.getBoundingClientRect();
+    const box = marker.getBoundingClientRect();
+    const lineBox = paragraph.getBoundingClientRect();
+    if (!(box.height > 0) || !(line.width > 0)) continue;
+    // wrapped: the number begins below the tab's line; else it may still end past the paragraph's edge
+    const wrapped = box.top >= line.bottom + 1 || box.left < line.left - 1;
+    const past = wrapped ? box.width + (line.right - lineBox.right) : box.right - lineBox.right;
+    if (past <= 0) continue;
+    const cssWidth = parseFloat(view.getComputedStyle(tab).width);
+    overruns.push({ tab, by: past * (tab.dataset.docxTab === "center" ? 0.5 : 1), screenWidth: line.width, cssWidth });
+  }
+  for (const { tab, by, screenWidth, cssWidth } of overruns) {
+    if (!(cssWidth > 0)) continue;
+    tab.style.setProperty("width", `${Math.max(0, cssWidth - (by + 0.5) * cssWidth / screenWidth)}px`, "important");
+  }
+}

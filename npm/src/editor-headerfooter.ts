@@ -27,7 +27,7 @@
  * page 1 with no footer.
  */
 
-import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
+import { formatPageNumber, keepPageNumbersOnTheirLine, setFieldShownText } from "./page-number-format.js";
 import type { HeaderFooterKind, NumberFormat } from "./types.js";
 
 /** Which of the two stories an operation targets. */
@@ -663,6 +663,8 @@ export class HeaderFooterRegion {
       this.callbacks.keepFieldText(marker);
       setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format));
     }
+    // (the story drawn here, not by the paginator: its numbers kept on their lines too)
+    keepPageNumbersOnTheirLine(Array.from(area.querySelectorAll<HTMLElement>("[data-field]")));
   }
 
   private deactivateHost(host: HTMLElement): void {

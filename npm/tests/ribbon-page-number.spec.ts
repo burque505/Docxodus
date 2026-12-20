@@ -323,3 +323,50 @@ test('Home and End in a footer of text, a tab to the right and a page number go 
   });
   expect(text).toBe('Aa Last Updated |October| 2025|TAB|PAGE|1| Zz');
 });
+
+test('a page number after two tabs stays on its line when this browser draws it wider than the engine measured it: on opening and in the footer being edited', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  // (a browser that rounds wider: the number 6 px wider than the engine's measure)
+  await page.addStyleTag({ content: '[data-field="PAGE"] span { letter-spacing: 6px; }' });
+  await page.evaluate(() => {
+    const D = (window as any).Docxodus;
+    const B = D.DocxSessionBridge;
+    const h = B.OpenSession(B.CreateBlankDocx(), '{}');
+    const body = Object.keys(JSON.parse(B.Project(h)).anchorIndex).find((k: string) => k.startsWith('p:body:'))!;
+    B.ReplaceText(h, body, 'Paragraph one.');
+    // "Name, tab, tab, PAGE", as a footer made in Word has it (the Footer style's centre and right stops)
+    const footer = JSON.parse(B.SetFooterText(h, body, 'default', 'Laite v. Silva et al. NDA')).created[0].id;
+    B.ReplaceTextAtSpan(h, footer, 'Laite v. Silva et al. NDA'.length, 0, '\t\t', '');
+    // (its result saved as "1", as Word saves it: page 1 shows the same, so nothing refits it for a changed number)
+    B.InsertField(h, footer, 'Laite v. Silva et al. NDA'.length + 2, 'PAGE \\* MERGEFORMAT', '1');
+    const bytes: Uint8Array = B.Save(h);
+    B.CloseSession(h);
+    const host = document.createElement('div');
+    host.id = 'pn-host';
+    host.style.height = '700px';
+    document.body.appendChild(host);
+    const ribbon = (window as any).DocxodusEditor.mountRibbon(host, {});
+    ribbon.setExports(D);
+    ribbon.open(bytes, 'footer.docx');
+    ribbon.loader.done();
+    (window as any).__ribbon = ribbon;
+  });
+  await page.locator('#pn-host [data-tab="view"]').click();
+  await page.locator('#pn-host [data-dxr="viewpage"]').click();
+  await expect.poll(() => page.locator('#pn-host .page-box').count(), { timeout: 20000 }).toBeGreaterThan(0);
+  const onItsLine = () => page.evaluate(() => {
+    const field = document.querySelector<HTMLElement>('#pn-host .page-box .page-footer [data-field="PAGE"]')!;
+    const p = field.closest('p')!;
+    const name = Array.from(p.querySelectorAll('span')).find((s) => s.childElementCount === 0 && s.textContent!.includes('Laite'))!;
+    const box = field.getBoundingClientRect();
+    const line = name.getBoundingClientRect();
+    const edge = p.getBoundingClientRect().right;
+    return { sameLine: Math.abs(box.top - line.top) < line.height / 2, atMargin: box.right <= edge + 0.5 && box.right > edge - 4 };
+  });
+  await expect.poll(onItsLine).toEqual({ sameLine: true, atMargin: true });
+  // the footer being edited, drawn by the header and footer editor
+  await page.locator('#pn-host .page-box .page-footer [data-field="PAGE"]').first().click();
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"]')).toHaveCount(1);
+  await expect.poll(onItsLine).toEqual({ sameLine: true, atMargin: true });
+});

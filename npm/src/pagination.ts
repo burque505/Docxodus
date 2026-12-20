@@ -6,7 +6,7 @@
  */
 
 import { drawLineNumbers, hasLineNumbers, readSectionLineNumbers, setSectionLineNumbers, type SectionLineNumbers } from "./line-numbers.js";
-import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
+import { formatPageNumber, keepPageNumbersOnTheirLine, setFieldShownText } from "./page-number-format.js";
 import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk } from "./line-metrics.js";
 import {
   DEFAULT_MARGIN,
@@ -2445,6 +2445,7 @@ export class PaginationEngine {
     }
     // (every page's at once: fitted page by page, each page's reads laid the whole document out again)
     this.fitPageNumberTabs(all);
+    keepPageNumbersOnTheirLine(all);
   }
 
   /**

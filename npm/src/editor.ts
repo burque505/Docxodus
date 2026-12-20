@@ -1678,7 +1678,9 @@ function moveAcrossFieldAtom(block: HTMLElement, ev: KeyboardEvent): void {
  *  as it was; Home stopped at the tab, and typing landed after the text. Null when the paragraph has no tab (the
  *  browser's own boundary is right) or the point is not in it. */
 function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, forward: boolean): DomSelectionPoint | null {
-  if (!block.querySelector("[data-docx-tab]") || !block.contains(point.node)) return null;
+  // (a list's number is followed by a tab of its own, in its marker: not the paragraph's text)
+  const tabs = Array.from(block.querySelectorAll("[data-docx-tab]")).some((tab) => !isInMarker(tab));
+  if (!tabs || !block.contains(point.node)) return null;
   const at = contentOffsetOf(block, point.node, point.offset);
   const length = blockContentText(block).length;
   // a character's drawn box, null for one that shows none (a tab's box has no height)
@@ -1698,7 +1700,16 @@ function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, fo
   let edge = at;
   if (forward) while (edge < length && sameLine(boxOf(edge))) edge++;
   else while (edge > 0 && sameLine(boxOf(edge - 1))) edge--;
-  return contentPositionIn(block, edge);
+  const to = contentPositionIn(block, edge);
+  // A picture counts no text: at the paragraph's end (or start) the offset stops short of one past the last text, and
+  // the browser's own boundary, beyond it, is right (End then Backspace took the character before the picture).
+  if (edge === (forward ? length : 0)) {
+    const rest = block.ownerDocument.createRange();
+    if (forward) rest.setStart(to.node, to.offset), rest.setEnd(block, block.childNodes.length);
+    else rest.setStart(block, 0), rest.setEnd(to.node, to.offset);
+    if (rest.cloneContents().querySelector("img, svg, picture, canvas, video, object")) return null;
+  }
+  return to;
 }
 
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout

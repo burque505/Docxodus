@@ -956,17 +956,17 @@ test.describe('DocxEditor — header/footer region', () => {
     }, { footer, where, align });
   }
 
-  test('Bottom of page, right, in an empty footer: tabs to the right stop and the number at the right margin', async ({ page }) => {
+  test('Bottom of page, right, in an empty footer: the number alone, right-aligned, at the right margin', async ({ page }) => {
     const res = await pageNumberAt(page, '', 'bottom', 'right');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: '', text: '\t\t', page: true }]);
+    expect(res.paras).toEqual([{ jc: 'right', text: '', page: true }]);
     expect(res.at).toBeGreaterThan(0.97);
   });
 
-  test('Top of page, center, in a document with no header: a tab to the centre stop of a new header and the number', async ({ page }) => {
+  test('Top of page, center, in a document with no header: a new header of the number alone, centred', async ({ page }) => {
     const res = await pageNumberAt(page, '', 'top', 'center');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: '', text: '\t', page: true }]);
+    expect(res.paras).toEqual([{ jc: 'center', text: '', page: true }]);
     expect(res.at).toBeGreaterThan(0.48);
     expect(res.at).toBeLessThan(0.56);
   });
@@ -1023,25 +1023,25 @@ test.describe('DocxEditor — header/footer region', () => {
     expect(draftFirst).toBe(true);
   });
 
-  test('Bottom of page, right, after footer text: tabs to the right stop, the text kept, the number at the right margin', async ({ page }) => {
+  test('Bottom of page, right, in a footer with text: the footer replaced by the number alone at the right margin, as Word\'s gallery does', async ({ page }) => {
     const res = await pageNumberAt(page, 'Made-up case name', 'bottom', 'right');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: '', text: 'Made-up case name\t\t', page: true }]);
+    expect(res.paras).toEqual([{ jc: 'right', text: '', page: true }]);
     expect(res.at).toBeGreaterThan(0.97);
   });
 
-  test('Bottom of page, center, after short footer text: a tab to the centre stop', async ({ page }) => {
+  test('Bottom of page, center, in a footer with text: the footer replaced by the number alone, centred', async ({ page }) => {
     const res = await pageNumberAt(page, 'Made-up', 'bottom', 'center');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: '', text: 'Made-up\t', page: true }]);
+    expect(res.paras).toEqual([{ jc: 'center', text: '', page: true }]);
     expect(res.at).toBeGreaterThan(0.48);
     expect(res.at).toBeLessThan(0.56);
   });
 
-  test('Bottom of page, left, after footer text: the number on a new line of its own, the text kept', async ({ page }) => {
+  test('Bottom of page, left, in a footer with text: the footer replaced by the number alone, at the left', async ({ page }) => {
     const res = await pageNumberAt(page, 'Made-up case name', 'bottom', 'left');
     expect(res.ok).toBe(true);
-    expect(res.paras).toEqual([{ jc: '', text: 'Made-up case name', page: false }, { jc: 'left', text: '', page: true }]);
+    expect(res.paras).toEqual([{ jc: '', text: '', page: true }]);
   });
 
   test('page view: a click in a footer puts the caret where it was clicked, not in its last paragraph', async ({ page }) => {
