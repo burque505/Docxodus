@@ -72,6 +72,7 @@ public sealed partial class DocxSession
             InsertInlineAtOffset(element, characterOffset, insertion[0]);
             for (int i = 1; i < insertion.Count; i++) insertion[i - 1].AddAfterSelf(insertion[i]);
             CloseFieldsEndingHere(element, insertion[0], insertion[^1]);
+            TakeFormattingAtInsertion(element, runs);
             InvalidateProjectionCache();
             return new EditResult
             {
@@ -112,6 +113,30 @@ public sealed partial class DocxSession
             if (depth <= 0) return;
             next.Remove();
             first.AddBeforeSelf(next);
+        }
+    }
+
+    /// <summary>
+    /// The new field's runs take the run properties of the text where it was put, as Word's do:
+    /// the run just before it in the paragraph, else the run just after it (minus revision
+    /// markers). A field put into 8 pt text is 8 pt, not the style's size.
+    /// </summary>
+    private static void TakeFormattingAtInsertion(XElement paragraph, List<XElement> fieldRuns)
+    {
+        var mine = new HashSet<XElement>(fieldRuns);
+        var all = InlineRuns(paragraph).ToList();
+        var first = all.IndexOf(fieldRuns[0]);
+        var last = all.IndexOf(fieldRuns[^1]);
+        if (first < 0 || last < 0) return;
+        var neighbor = all.Take(first).LastOrDefault(r => !mine.Contains(r))
+            ?? all.Skip(last + 1).FirstOrDefault(r => !mine.Contains(r));
+        if (neighbor?.Element(W.rPr) is not { } source) return;
+        foreach (var run in fieldRuns)
+        {
+            if (run.Element(W.rPr) is not null) continue;
+            var copy = new XElement(source);
+            copy.Elements().Where(e => Internal.RevisionOps.RevWrapperNames.Contains(e.Name) || e.Name == W.rPrChange).Remove();
+            if (copy.HasElements) run.AddFirst(copy);
         }
     }
 

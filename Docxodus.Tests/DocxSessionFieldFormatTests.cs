@@ -88,6 +88,22 @@ public class DocxSessionFieldFormatTests
         Assert.All(Sizes(session), s => Assert.EndsWith(":", s));
     }
 
+    [Fact]
+    public void FF006_AnInsertedFieldTakesTheSizeOfTheTextBeforeIt()
+    {
+        using var session = new DocxSession(Build("<w:p>" + R("<w:rPr><w:sz w:val=\"16\"/></w:rPr><w:t>NDA</w:t>") + "</w:p>"));
+        Assert.True(session.InsertField(Paragraph(session), 3, "PAGE", "1").Success);
+        Assert.Equal(new[] { "NDA:16", "begin:16", "instrText:16", "separate:16", "1:16", "end:16" }, Sizes(session));
+    }
+
+    [Fact]
+    public void FF007_AtTheParagraphsStartItTakesTheSizeOfTheTextAfterIt()
+    {
+        using var session = new DocxSession(Build("<w:p>" + R("<w:rPr><w:sz w:val=\"16\"/></w:rPr><w:t>NDA</w:t>") + "</w:p>"));
+        Assert.True(session.InsertField(Paragraph(session), 0, "PAGE", "1").Success);
+        Assert.All(Sizes(session), s => Assert.EndsWith(":16", s));
+    }
+
     private static byte[] Build(string bodyXml)
     {
         var xml = $"<w:document xmlns:w=\"{W.w.NamespaceName}\"><w:body>{bodyXml}"
