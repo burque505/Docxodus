@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import * as fs from 'fs';
 
 /**
  * Insert > Page Number by position through the ribbon, in page view, as a user does it: the number at the bottom
@@ -104,4 +105,221 @@ test('the Header & Footer tab has the page number menu, positions too: Top of pa
   const shown = await numbers(page, 'header');
   expect(shown[0].at).toBeGreaterThan(0.48);
   expect(shown[0].at).toBeLessThan(0.56);
+});
+
+test('a double click on a page number after a tab selects the number alone, and Ctrl+[ twice makes it two points smaller, the tab untouched', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const bytes = Array.from(fs.readFileSync('../TestFiles/NVCA-Model-COI.docx'));
+  await page.evaluate((bytes) => {
+    const host = document.createElement('div');
+    host.id = 'pn-host';
+    host.style.height = '700px';
+    document.body.appendChild(host);
+    const ribbon = (window as any).DocxodusEditor.mountRibbon(host, {});
+    ribbon.setExports((window as any).Docxodus);
+    ribbon.open(new Uint8Array(bytes), 'coi.docx');
+    ribbon.loader.done();
+    (window as any).__ribbon = ribbon;
+  }, bytes);
+  await page.locator('#pn-host [data-tab="view"]').click();
+  await page.locator('#pn-host [data-dxr="viewpage"]').click();
+  await expect.poll(() => page.locator('#pn-host .page-box').count(), { timeout: 60000 }).toBeGreaterThan(0);
+  const shown = page.locator('#pn-host .page-box .page-footer [data-field="PAGE"]').first();
+  await shown.scrollIntoViewIfNeeded();
+  await shown.click();
+  // the footer opened for editing: the browser's word selection began in the tab before the number
+  await page.locator('#pn-host .page-footer [data-field="PAGE"]').first().dblclick();
+  const selected = () => page.evaluate(() => getSelection()!.toString().replace(/[\u200e\u200f]/g, ''));
+  expect(await selected()).toBe('i');
+  await page.keyboard.press('Control+BracketLeft');
+  expect(await selected()).toBe('i');
+  await page.keyboard.press('Control+BracketLeft');
+  await page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first().click();
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const B = w.Docxodus.DocxSessionBridge;
+    const out = B.OpenSession(w.__ribbon.live.save(), '{}');
+    const texts = Object.keys(JSON.parse(B.Project(out)).anchorIndex).filter((k: string) => k.includes(':ftr'))
+      .map((id) => B.RawGetXml(out, id) as string);
+    B.CloseSession(out);
+    return texts.find((t) => t.includes('w:val="18"')) ?? texts.join('\n');
+  });
+  const runs = xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) ?? [];
+  // 11 pt before (the paragraph's): 9 pt (sz 18) after two steps, on the number's result; the tab keeps its 10 pt
+  const result = runs[runs.findIndex((r) => r.includes('w:fldCharType="separate"')) + 1];
+  expect(result).toMatch(/<w:sz w:val="18"/);
+  for (const tab of runs.filter((r) => r.includes('<w:tab'))) expect(tab).toMatch(/<w:sz w:val="20"/);
+});
+
+test('a page number in a frame at the margin, which the page draws outside its footer: a click opens the footer at the number, shown once, where it stood; Ctrl+[ sizes the field', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const bytes = Array.from(fs.readFileSync('../TestFiles/WC/WC-BodyBookmarks-Before.docx'));
+  await page.evaluate((bytes) => {
+    const host = document.createElement('div');
+    host.id = 'pn-host';
+    host.style.height = '700px';
+    document.body.appendChild(host);
+    const ribbon = (window as any).DocxodusEditor.mountRibbon(host, {});
+    ribbon.setExports((window as any).Docxodus);
+    ribbon.open(new Uint8Array(bytes), 'framed.docx');
+    ribbon.loader.done();
+    (window as any).__ribbon = ribbon;
+  }, bytes);
+  await page.locator('#pn-host [data-tab="view"]').click();
+  await page.locator('#pn-host [data-dxr="viewpage"]').click();
+  await expect.poll(() => page.locator('#pn-host .page-box').count(), { timeout: 60000 }).toBeGreaterThan(1);
+  // the paginator lifted the framed number out of the footer onto the page
+  const lifted = page.locator('#pn-host .page-box').first().locator(':scope > [data-docx-running-story-content] [data-field="PAGE"]');
+  await expect(lifted).toHaveCount(1);
+  await lifted.scrollIntoViewIfNeeded();
+  const paper = page.locator('#pn-host .page-box').first();
+  const before = await lifted.boundingBox();
+  const paperBefore = (await paper.boundingBox())!;
+  await lifted.click();
+  const live = page.locator('#pn-host .page-box').first().locator('.page-footer [data-hf-focused="true"] [data-field="PAGE"]');
+  await expect(live).toHaveCount(1);
+  await expect(lifted).toBeHidden();
+  // where the frame stood, at the right margin
+  const after = (await live.boundingBox())!;
+  const paperAfter = (await paper.boundingBox())!;
+  expect(Math.abs((after.x - paperAfter.x) - (before!.x - paperBefore.x))).toBeLessThan(3);
+  expect(Math.abs((after.y - paperAfter.y) - (before!.y - paperBefore.y))).toBeLessThan(3);
+  await live.dblclick();
+  expect(await page.evaluate(() => getSelection()!.toString().replace(/[\u200e\u200f]/g, ''))).toBe('1');
+  await page.keyboard.press('Control+BracketLeft');
+  await page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first().click();
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const B = w.Docxodus.DocxSessionBridge;
+    const out = B.OpenSession(w.__ribbon.live.save(), '{}');
+    const texts = Object.keys(JSON.parse(B.Project(out)).anchorIndex).filter((k: string) => k.startsWith('p:ftr'))
+      .map((id) => B.RawGetXml(out, id) as string);
+    B.CloseSession(out);
+    return texts.find((t) => t.includes('w:framePr') && t.includes('<w:sz ')) ?? '';
+  });
+  // the field sized whole: its code's run too, which Word formats an updated number from
+  const runs = xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) ?? [];
+  expect(runs.find((r) => r.includes('instrText'))).toMatch(/<w:sz w:val=/);
+});
+
+/** The saved first footer's paragraphs: each one's alignment and its runs' content, in order (TAB, PAGE for a field's
+ *  code, its text). */
+const savedFooter = (page: Page) => page.evaluate(() => {
+  const w = window as any;
+  const B = w.Docxodus.DocxSessionBridge;
+  const out = B.OpenSession(w.__ribbon.live.save(), '{}');
+  const ids = Object.keys(JSON.parse(B.Project(out)).anchorIndex).filter((k: string) => k.startsWith('p:ftr'));
+  const paragraphs = ids.map((id) => {
+    const xml = B.RawGetXml(out, id) as string;
+    const jc = /<w:jc w:val="(\w+)"/.exec(xml)?.[1] ?? '';
+    const runs = (xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) ?? []).map((r) =>
+      r.includes('<w:tab') ? 'TAB' : r.includes('instrText') ? (/PAGE/.test(r) ? 'PAGE' : 'CODE')
+        : /<w:t[ >]/.test(r) ? (/<w:t[^>]*>([^<]*)</.exec(r)?.[1] ?? '') : '').filter(Boolean);
+    return `${jc}|${runs.join(' ')}`;
+  });
+  B.CloseSession(out);
+  return paragraphs;
+});
+
+/** The footer opened (Insert > Footer) and `text` typed in it. */
+async function typeInFooter(page: Page, text: string) {
+  await page.locator('#pn-host [data-tab="insert"]').click();
+  await page.locator('#pn-host [data-dxr="gotofooter"]').click();
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"]')).toHaveCount(1);
+  await page.keyboard.type(text);
+}
+
+test('Bottom of page, right, in a footer with text: the footer becomes the number alone at the right, as Word replaces it; one Undo brings the text back', async ({ page }) => {
+  await mount(page);
+  await typeInFooter(page, 'My typing.');
+  await page.locator('#pn-host [data-tab="insert"]').click();
+  await page.locator('#pn-host [data-dxr="pagenummenu"]').selectOption('bottom-right');
+  await expect.poll(async () => (await numbers(page, 'footer')).length).toBeGreaterThan(1);
+  await page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first().click();
+  expect(await savedFooter(page)).toEqual(['right|PAGE 1']);
+  expect(await page.locator('#pn-host .page-box').first().locator('.page-footer').innerText()).not.toContain('My typing');
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await savedFooter(page)).join()).toContain('My typing.');
+  expect((await savedFooter(page)).join()).not.toContain('PAGE');
+});
+
+test('Current position, twice, as Word: text, the number at the caret, two tabs and the number again, all on the line, the text kept', async ({ page }) => {
+  await mount(page);
+  await typeInFooter(page, 'My typing.');
+  await page.locator('#pn-host [data-tab="insert"]').click();
+  await page.locator('#pn-host [data-dxr="pagenummenu"]').selectOption('current');
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"] [data-field="PAGE"]')).toHaveCount(1);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.locator('#pn-host [data-dxr="pagenummenu"]').selectOption('current');
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"] [data-field="PAGE"]')).toHaveCount(2);
+  await page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first().click();
+  expect(await savedFooter(page)).toEqual(['|My typing. PAGE 1 TAB TAB PAGE 1']);
+  // every page shows its own number, both times
+  await expect.poll(async () => (await numbers(page, 'footer')).slice(0, 4).map((n) => n.shown)).toEqual(['1', '1', '2', '2']);
+});
+
+test('Current position in the body: the number at the caret, the paragraph kept', async ({ page }) => {
+  await mount(page);
+  const first = page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first();
+  await first.click();
+  await page.keyboard.press('End');
+  await page.locator('#pn-host [data-tab="insert"]').click();
+  await page.locator('#pn-host [data-dxr="pagenummenu"]').selectOption('current');
+  await expect(page.locator('#pn-host .page-content [data-field="PAGE"]')).toHaveCount(1);
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const B = w.Docxodus.DocxSessionBridge;
+    const out = B.OpenSession(w.__ribbon.live.save(), '{}');
+    const id = Object.keys(JSON.parse(B.Project(out)).anchorIndex).find((k: string) => k.startsWith('p:body:'))!;
+    const text = B.RawGetXml(out, id) as string;
+    B.CloseSession(out);
+    return text;
+  });
+  expect(xml).toContain('Paragraph one.');
+  expect(xml).toMatch(/PAGE\s+\\\* MERGEFORMAT/);
+});
+
+test('Home and End in a footer of text, a tab to the right and a page number go to the line\'s start and end: typed text lands there', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const bytes = Array.from(fs.readFileSync('../TestFiles/NVCA-Model-COI.docx'));
+  await page.evaluate((bytes) => {
+    const host = document.createElement('div');
+    host.id = 'pn-host';
+    host.style.height = '700px';
+    document.body.appendChild(host);
+    const ribbon = (window as any).DocxodusEditor.mountRibbon(host, {});
+    ribbon.setExports((window as any).Docxodus);
+    ribbon.open(new Uint8Array(bytes), 'coi.docx');
+    ribbon.loader.done();
+    (window as any).__ribbon = ribbon;
+  }, bytes);
+  await page.locator('#pn-host [data-tab="view"]').click();
+  await page.locator('#pn-host [data-dxr="viewpage"]').click();
+  await expect.poll(() => page.locator('#pn-host .page-box').count(), { timeout: 60000 }).toBeGreaterThan(0);
+  const shown = page.locator('#pn-host .page-box .page-footer [data-field="PAGE"]').first();
+  await shown.scrollIntoViewIfNeeded();
+  await shown.click();
+  // "Last Updated October 2025", a tab, the number: Home went to the tab, and typing landed after "2025"
+  await page.locator('#pn-host .page-footer [data-field="PAGE"]').first().click();
+  await page.keyboard.press('Home');
+  await page.keyboard.type('Aa ');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Zz');
+  await page.locator('#pn-host .page-content [data-anchor][contenteditable="true"]').first().click();
+  const text = await page.evaluate(() => {
+    const w = window as any;
+    const B = w.Docxodus.DocxSessionBridge;
+    const out = B.OpenSession(w.__ribbon.live.save(), '{}');
+    const xml = Object.keys(JSON.parse(B.Project(out)).anchorIndex).filter((k: string) => k.startsWith('p:ftr'))
+      .map((id) => B.RawGetXml(out, id) as string).find((t) => t.includes('Aa ')) ?? '';
+    B.CloseSession(out);
+    // (the runs' text, tabs and field code; not the paragraph's tab stops)
+    const runs = xml.slice(xml.indexOf('</w:pPr>') + 1).match(/<w:t[ >][^<]*<\/w:t>|<w:tab\b|<w:instrText/g) ?? [];
+    return runs.map((m) => m.startsWith('<w:tab') ? 'TAB' : m.startsWith('<w:instrText') ? 'PAGE' : m.replace(/<[^>]+>/g, '')).join('|');
+  });
+  expect(text).toBe('Aa Last Updated |October| 2025|TAB|PAGE|1| Zz');
 });

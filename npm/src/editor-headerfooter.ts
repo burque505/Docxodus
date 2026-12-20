@@ -64,7 +64,7 @@ export interface HeaderFooterRegionCallbacks {
   onActiveChange?: (host: HTMLElement | null, which: BandWhich | null) => void;
   /** Read a mutation's result JSON the way body edits are read (DocxEditor.parseEdit), so a
    *  refusal reaches the host's `onEditFailed` instead of being dropped here. */
-  parseEdit: (json: string) => { success: boolean };
+  parseEdit: (json: string) => { success: boolean; created?: { id: string }[]; modified?: { id: string }[] };
   /** Take a field marker's counted text off the DOM, into the editor's keeping (issue #1898). */
   keepFieldText: (field: HTMLElement) => void;
 }
@@ -469,6 +469,21 @@ export class HeaderFooterRegion {
       area.addEventListener("mousedown", listener);
       this.pageListeners.set(area, listener);
     }
+    // A framed page number (Word's page number in a frame at the margin) is lifted out of its area onto the page by
+    // the paginator: a click on it opens its story too, the caret in its paragraph.
+    for (const frame of Array.from(pageRoot.querySelectorAll<HTMLElement>(LIFTED_STORY_SELECTOR))) {
+      const anchor = liftedAnchorOf(frame);
+      const which = anchor ? storyOfAnchor(anchor) : null;
+      const area = which ? frame.closest(".page-box")?.querySelector<HTMLElement>(`.page-${which}`) : null;
+      if (!anchor || !area) continue;
+      const listener = (event: Event) => {
+        if (this.pageHosts.has(area)) return;
+        event.preventDefault();
+        this.editInPage(area, "point", event as MouseEvent, anchor);
+      };
+      frame.addEventListener("mousedown", listener);
+      this.pageListeners.set(frame, listener);
+    }
   }
 
   /** Release a page stack (before a remount replaces it). */
@@ -496,7 +511,7 @@ export class HeaderFooterRegion {
    * section it belongs to (`data-section-index`); the section's body anchor comes from the
    * first anchored block on the page (or an earlier page of the same section).
    */
-  private editInPage(area: HTMLElement, caret: "point" | "start", event?: MouseEvent): void {
+  private editInPage(area: HTMLElement, caret: "point" | "start", event?: MouseEvent, framed?: string): void {
     if (!this.pageRoot) return;
     const which: BandWhich = area.getAttribute("data-hf-page") === "footer" ? "footer" : "header";
     const kind = (area.dataset.hfType as HeaderFooterKind | undefined) ?? "default";
@@ -521,6 +536,13 @@ export class HeaderFooterRegion {
       const doc = area.ownerDocument;
       const point = caretFromPoint(doc, event.clientX, event.clientY);
       const hit = point ? blocks.find((b) => b.contains(point.node)) : undefined;
+      // A click on a lifted frame: its paragraph, at the point if the live frame lies under it, else at its end.
+      const frameBlock = framed ? blocks.find((b) => b.getAttribute("data-hf-anchor") === framed) : undefined;
+      if (frameBlock && hit !== frameBlock) {
+        frameBlock.focus({ preventScroll: true });
+        placeCaretAtEnd(frameBlock);
+        return;
+      }
       if (point && hit) {
         const sel = doc.getSelection();
         const range = doc.createRange();
@@ -624,10 +646,12 @@ export class HeaderFooterRegion {
     }
   }
 
-  /** Substitute PAGE / NUMPAGES markers in a page area from the page's own numbering. */
+  /** Substitute PAGE / NUMPAGES markers in a page area from the page's own numbering; the area's frames shown in it,
+   *  in place of the copies the paginator lifted onto its page (`showFramesInArea`). */
   private substituteFields(area: HTMLElement): void {
     const page = area.closest<HTMLElement>(".page-box");
     if (!page || !this.pageRoot) return;
+    showFramesInArea(area, page);
     const total = this.pageRoot.querySelectorAll(".page-box:not([data-section-filler])").length;
     const displayed = parseInt(page.dataset.displayedPageNumber || page.dataset.pageNumber || "1", 10);
     const format = this.sectionInfo?.pageNumberFormat;
@@ -701,12 +725,20 @@ export class HeaderFooterRegion {
 
   /** Create an empty story for `kind` so there is a paragraph to click into. */
   private seedStory(which: BandWhich, kind: HeaderFooterKind): void {
-    if (!this.bodyAnchorId) return;
+    this.emptyStory(which, kind);
+  }
+
+  /** Make the story `which` of the shown kind one empty paragraph, its content gone (Insert > Page Number > Top or Bottom
+   *  of Page, as Word replaces it): that paragraph's anchor, or null when the session refused. Not drawn again here. */
+  emptyStory(which: BandWhich, kind: HeaderFooterKind = this.kindOf(which)): string | null {
+    if (!this.bodyAnchorId) return null;
     const set = which === "header" ? this.bridge.SetHeaderText : this.bridge.SetFooterText;
     const res = this.callbacks.parseEdit(set(this.handle, this.bodyAnchorId, kind, ""));
-    if (!res.success) return;
+    if (!res.success) return null;
     this.callbacks.refreshAnchorMap();
     this.sectionInfo = this.readSectionInfo(this.bodyAnchorId);
+    // (under tracked changes the story's last paragraph is kept, and comes back as modified)
+    return res.created?.[0]?.id ?? res.modified?.[0]?.id ?? null;
   }
 
   // ─── continuous view: bands ──────────────────────────────────────────
@@ -914,4 +946,48 @@ function caretFromPoint(doc: Document, x: number, y: number): { node: Node; offs
   if (position) return { node: position.offsetNode, offset: position.offset };
   const range = d.caretRangeFromPoint?.(x, y);
   return range ? { node: range.startContainer, offset: range.startOffset } : null;
+}
+
+/** What the paginator lifted out of a header or footer onto its page: a framed page number, a footer text box. */
+const LIFTED_STORY_SELECTOR = ".page-box > [data-docx-running-story-content]";
+
+/** The anchor of the story paragraph a lifted frame shows, or null. */
+function liftedAnchorOf(frame: HTMLElement): string | null {
+  return frame.querySelector<HTMLElement>("[data-source-anchor-id]")?.dataset.sourceAnchorId ?? null;
+}
+
+/** Which story a header or footer paragraph's anchor ("p:ftr1:…", "p:hdr2:…") belongs to, or null. */
+function storyOfAnchor(anchor: string): BandWhich | null {
+  const part = anchor.split(":")[1] ?? "";
+  return part.startsWith("ftr") ? "footer" : part.startsWith("hdr") ? "header" : null;
+}
+
+/**
+ * Once an area shows its story from the session (live, or a live story's copy), its paragraphs come flat, a framed one
+ * too: each paragraph the paginator lifted onto the page in a frame is put where that frame stood (measured once, before
+ * the lifted copy is hidden), as Word draws a page number framed at the margin, and the lifted copy is hidden, or the
+ * page showed the number twice and the copy, on top, took the clicks.
+ */
+function showFramesInArea(area: HTMLElement, page: HTMLElement): void {
+  const which = area.classList.contains("page-footer") ? "footer" : "header";
+  for (const lifted of Array.from(page.querySelectorAll<HTMLElement>(":scope > [data-docx-running-story-content]"))) {
+    const anchor = liftedAnchorOf(lifted);
+    if (!anchor || storyOfAnchor(anchor) !== which) continue;
+    const unid = anchor.split(":").pop() ?? "";
+    const block = Array.from(area.querySelectorAll<HTMLElement>("[data-anchor]")).find((b) =>
+      b.getAttribute("data-hf-anchor") === anchor || b.getAttribute("data-anchor") === unid);
+    if (!block) continue;
+    if (lifted.dataset.hfLeft === undefined) {
+      // (in the area's own pixels: a zoomed page stack scales what getBoundingClientRect reads)
+      const box = area.getBoundingClientRect();
+      const at = lifted.getBoundingClientRect();
+      const scale = box.width > 0 ? area.offsetWidth / box.width : 1;
+      lifted.dataset.hfLeft = String((at.left - box.left) * scale);
+      lifted.dataset.hfTop = String((at.top - box.top) * scale);
+    }
+    block.style.position = "absolute";
+    block.style.left = `${lifted.dataset.hfLeft}px`;
+    block.style.top = `${lifted.dataset.hfTop}px`;
+    lifted.style.display = "none";
+  }
 }

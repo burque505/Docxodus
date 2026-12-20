@@ -112,13 +112,23 @@ public sealed partial class DocxSession
                 : null;
 
             int consumed = 0;
-            foreach (var run in InlineRuns(element).ToList())
+            var runs = InlineRuns(element).ToList();
+            var formatted = new HashSet<XElement>();
+            foreach (var run in runs)
             {
                 var runText = RunText(run);
                 int runStart = consumed;
                 int runEnd = consumed + runText.Length;
                 consumed = runEnd;
                 if (runEnd <= actualSpan.Start || runStart >= actualSpan.Start + actualSpan.Length) continue;
+                formatted.Add(run);
+            }
+            // A field whose whole shown result is formatted is formatted whole, as Word formats a selected field: its
+            // begin, code, separator and end runs hold no text, so the span never reached them, and Word formats an
+            // updated result from the code's run (a page number made smaller came back at its old size after F9).
+            formatted.UnionWith(FieldChromeOfWhollyFormattedFields(runs, formatted));
+            foreach (var run in runs.Where(formatted.Contains))
+            {
                 if (trackFormatChanges)
                     ApplyFormatToRunTracked(run, op, revisionAuthor, revisionDate!);
                 else
@@ -137,6 +147,37 @@ public sealed partial class DocxSession
         {
             return FailInternal(ex, anchorId);
         }
+    }
+
+    /// <summary>The runs of the complex fields among <paramref name="runs"/> (in order) that hold no result text, for each
+    /// field whose result runs that hold text are all in <paramref name="formatted"/>, at least one of them: the begin,
+    /// code, separator and end runs <see cref="ApplyFormat(string, CharSpan?, FormatOp)"/> formats with the result.</summary>
+    private static IEnumerable<XElement> FieldChromeOfWhollyFormattedFields(List<XElement> runs, HashSet<XElement> formatted)
+    {
+        var chrome = new List<XElement>();
+        if (formatted.Count == 0) return chrome;
+        // Open fields, innermost last: their runs without result text, their result runs with text, past the separator.
+        var open = new List<(List<XElement> Chrome, List<XElement> Result, bool InResult)>();
+        foreach (var run in runs)
+        {
+            var type = run.Elements(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)).FirstOrDefault();
+            if (type == "begin") { open.Add((new List<XElement> { run }, new List<XElement>(), false)); continue; }
+            if (open.Count == 0) continue;
+            var top = open[^1];
+            if (type == "separate") { top.Chrome.Add(run); open[^1] = (top.Chrome, top.Result, true); continue; }
+            if (type == "end")
+            {
+                top.Chrome.Add(run);
+                open.RemoveAt(open.Count - 1);
+                if (top.Result.Count > 0 && top.Result.All(formatted.Contains)) chrome.AddRange(top.Chrome);
+                // An inner field's runs are part of the outer field's result.
+                if (open.Count > 0) open[^1].Result.AddRange(top.Result);
+                continue;
+            }
+            if (RunText(run).Length > 0) { if (top.InResult) top.Result.Add(run); else top.Chrome.Add(run); }
+            else top.Chrome.Add(run);
+        }
+        return chrome;
     }
 
     private string NextTrackedFormatRevisionDate()

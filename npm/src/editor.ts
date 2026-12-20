@@ -1671,59 +1671,34 @@ function moveAcrossFieldAtom(block: HTMLElement, ev: KeyboardEvent): void {
   collapseAtContentOffset(block, selection, backward ? from : to);
 }
 
-/** End and Shift+End (`forward`), Home and Shift+Home: the line's end or start from `point`, also past the layout wrapper
- *  of a tab to a centre or right stop. That wrapper is an inline-flex box, and the browser's line boundary inside it is the
- *  box's own edge: End in "text, tab, tab, PAGE" stopped after the text, before the tabs and the number, so Home,
- *  Shift+End selected the text alone and a font size then left the number as it was. A tab to a centre stop at the
- *  line's start sits in an inline-block box, which stops the browser the same way. Null when the browser's own
- *  boundary needs nothing more (no such wrapper on the way). */
+/** End and Shift+End (`forward`), Home and Shift+Home, in a paragraph holding tabs: the visual line's end or start from
+ *  `point`, found from where the text is drawn, not by the browser's line boundary. A tab to a centre or right stop is
+ *  laid out in a flex box holding the text before it too, whose parts the browser takes for lines of their own: End in
+ *  "text, tab, tab, PAGE" stopped after the text, so Shift+End selected the text alone and a font size left the number
+ *  as it was; Home stopped at the tab, and typing landed after the text. Null when the paragraph has no tab (the
+ *  browser's own boundary is right) or the point is not in it. */
 function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, forward: boolean): DomSelectionPoint | null {
-  const view = block.ownerDocument.defaultView;
-  const selection = view?.getSelection() as (Selection & { modify?: (a: string, d: string, g: string) => void }) | null | undefined;
-  if (!view || !selection || typeof selection.modify !== "function" || !block.querySelector("[data-docx-tab]")) return null;
-  const saved = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
-  const savedBackward = !!saved && selection.anchorNode === saved.endContainer && selection.anchorOffset === saved.endOffset && !saved.collapsed;
-  let crossed = false;
-  let result: DomSelectionPoint | null = null;
-  try {
-    selection.collapse(point.node, point.offset);
-    for (let i = 0; i < 8; i++) {
-      selection.modify("move", forward ? "forward" : "backward", "lineboundary");
-      const node = selection.focusNode;
-      if (!node || !block.contains(node)) break;
-      result = { node, offset: selection.focusOffset };
-      // the inline-flex (or inline-block) wrapper the browser stopped in, at its edge in the key's direction
-      let wrap: HTMLElement | null = null;
-      for (let el = node.nodeType === 1 ? node as HTMLElement : node.parentElement; el && el !== block; el = el.parentElement) {
-        // (an inline-block one too: a centre tab's at the start of a line, "tab, tab, PAGE", where Shift+End selected nothing)
-        const display = view.getComputedStyle(el).display;
-        if ((display === "inline-flex" || display === "inline-block") && el.querySelector("[data-docx-tab]")) { wrap = el; break; }
-      }
-      if (!wrap || !wrap.parentNode) break;
-      const rest = block.ownerDocument.createRange();
-      if (forward) rest.setStart(node, selection.focusOffset), rest.setEnd(wrap, wrap.childNodes.length);
-      else rest.setStart(wrap, 0), rest.setEnd(node, selection.focusOffset);
-      if (stripBidi(rest.toString()) !== "") break;    // (text still before the edge: the line wraps there)
-      // beyond the wrapper, on the same line: on from there
-      const index = Array.prototype.indexOf.call(wrap.parentNode.childNodes, wrap);
-      const beyond = forward ? wrap.nextSibling : wrap.previousSibling;
-      if (!beyond) break;
-      const edge = wrap.getBoundingClientRect();
-      const probe = block.ownerDocument.createRange();
-      probe.selectNode(beyond);
-      const next = probe.getBoundingClientRect();
-      if (next.height > 0 && Math.abs((next.top + next.bottom) / 2 - (edge.top + edge.bottom) / 2) > edge.height / 2) break;
-      selection.collapse(wrap.parentNode, forward ? index + 1 : index);
-      crossed = true;
-    }
-  } finally {
-    selection.removeAllRanges();
-    if (saved) {
-      if (savedBackward) selection.setBaseAndExtent(saved.endContainer, saved.endOffset, saved.startContainer, saved.startOffset);
-      else selection.addRange(saved);
-    }
-  }
-  return crossed ? result : null;
+  if (!block.querySelector("[data-docx-tab]") || !block.contains(point.node)) return null;
+  const at = contentOffsetOf(block, point.node, point.offset);
+  const length = blockContentText(block).length;
+  // a character's drawn box, null for one that shows none (a tab's box has no height)
+  const boxOf = (offset: number): DOMRect | null => {
+    if (offset < 0 || offset >= length) return null;
+    const range = contentRangeIn(block, offset, 1);
+    return (range ? Array.from(range.getClientRects()) : []).find((r) => r.width > 0 && r.height > 0) ?? null;
+  };
+  // the caret's line: where the browser draws it, else the character beside it that shows
+  const caret = block.ownerDocument.createRange();
+  caret.setStart(point.node, point.offset);
+  let line: DOMRect | null = Array.from(caret.getClientRects()).find((r) => r.height > 0) ?? null;
+  for (let i = 1; !line && i <= length; i++) line = boxOf(at - i) ?? boxOf(at + i - 1);
+  if (!line) return null;
+  const middle = (r: DOMRect) => (r.top + r.bottom) / 2;
+  const sameLine = (r: DOMRect | null) => !r || Math.abs(middle(r) - middle(line!)) <= line!.height / 2;
+  let edge = at;
+  if (forward) while (edge < length && sameLine(boxOf(edge))) edge++;
+  else while (edge > 0 && sameLine(boxOf(edge - 1))) edge--;
+  return contentPositionIn(block, edge);
 }
 
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
@@ -2095,9 +2070,16 @@ function keepCaretBesideFields(ev: MouseEvent): void {
   const block = ev.currentTarget as HTMLElement;
   const selection = block.ownerDocument.defaultView?.getSelection();
   if (!selection?.rangeCount) return;
-  let atom = fieldOf(selection.anchorNode);
-  while (atom?.parentElement?.closest("[data-field]")) atom = fieldOf(atom.parentElement);
-  if (!atom || !block.contains(atom) || !atom.contains(selection.focusNode)) return;
+  const outermost = (node: Node | null): HTMLElement | null => {
+    let field = fieldOf(node);
+    while (field?.parentElement?.closest("[data-field]")) field = fieldOf(field.parentElement);
+    return field && block.contains(field) ? field : null;
+  };
+  // A double click goes by the atom clicked: the browser's word selection may begin in a tab before it (a page number
+  // after a tab), and sizing that selection sized the tab too.
+  const clicked = ev.detail >= 2 ? outermost(ev.target as Node) : null;
+  const atom = clicked ?? outermost(selection.anchorNode);
+  if (!atom || (!clicked && !atom.contains(selection.focusNode))) return;
   const box = atomBox(block, atom);
   if (ev.detail >= 2) {
     const range = block.ownerDocument.createRange();
@@ -11307,14 +11289,10 @@ export class DocxEditor {
   }
 
   /**
-   * Insert > Page Number > Top or Bottom of Page, Left, Center or Right: a page number in the header (`top`) or the footer
-   * (`bottom`) of the current page's section, in its first line, keeping any text there. Right and Center put tabs up to
-   * the line's right (or centre) stop and the number there, empty line or not, so text can still be typed at the left of
-   * the line (a line right-aligned would leave the caret nowhere but beside the number); a line with text keeps it: Right puts tabs after the text up to the
-   * line's right tab stop (one at the text's right edge is added to the paragraph when its style has none) and the
-   * number there, as Word's footers have it ("text, tab, tab, PAGE"); Center does the same up to the centre stop when the
-   * text ends before it; otherwise, and for Left, the number goes on a new line of its own under the first, so aligned.
-   * The tabs and the number take the line's formatting (its last run's). Returns false when nothing was inserted.
+   * Insert > Page Number > Top or Bottom of Page, Left, Center or Right, as Word's gallery does it: the header (`top`) or
+   * footer (`bottom`) of the current page's section becomes one paragraph holding the page number, so aligned, whatever
+   * it held (Word replaces it too; a number in the text keeps its place by Current Position, `insertPageNumberAtCaret`).
+   * One undo step. The caret waits at the start of the number's line. Returns false when nothing was inserted.
    */
   insertPageNumberAt(
     where: "top" | "bottom",
@@ -11324,84 +11302,88 @@ export class DocxEditor {
     this.assertOpen();
     if (!this.region) return false;
     const which: BandWhich = where === "top" ? "header" : "footer";
-    // (typing not committed yet in the story goes to the session first, as insertPageNumber does)
+    // (typing not committed yet in the story goes to the session first: the repaint would commit it over the new story)
     const active = this.activeBlock;
     if (active && this.region.bandOf(active)) {
       const id = active.getAttribute("data-hf-anchor");
       if (id && !this.syncBlock(active, id)) return false;
     }
-    const blocks = this.region.openStoryForPageNumber(which);
-    const first = blocks[0];
-    const anchor = first?.getAttribute("data-hf-anchor");
-    if (!first || !anchor) return false;
+    // (the story on the current page opened, as Word takes the caret into it)
+    if (this.region.openStoryForPageNumber(which).length === 0) return false;
     const bridge = this.exports.DocxSessionBridge;
-    const edit = (json: string) => this.parseEdit(json);
-    const text = blockContentText(first);
-    const shown = stripBidi(text).replace(/\s/g, "");
-    let target = anchor;
-    let done = false;
-    if (align !== "left" && typeof bridge.GetTabStops === "function" && typeof bridge.SetTabStops === "function") {
-      // the line's text width, from its section (the page less its margins)
-      const body = this.region.sectionBodyAnchor;
-      let width = 9360;
-      try {
-        const s = body ? JSON.parse(bridge.GetSectionInfo(this.handle, body)) as SectionInfo | null : null;
-        if (s && s.pageWidthTwips > 0) width = s.pageWidthTwips - s.marginLeftTwips - s.marginRightTwips;
-      } catch { /* (Word's 6.5 inches) */ }
-      let info: TabStopsInfo | null = null;
-      try { info = JSON.parse(bridge.GetTabStops(this.handle, anchor)) as TabStopsInfo | null; } catch { info = null; }
-      let stops = info?.stops ?? [];
-      let stop = align === "right"
-        ? stops.filter((s) => s.alignment === "right").sort((a, b) => b.positionTwips - a.positionTwips)[0]
-        : stops.find((s) => s.alignment === "center");
-      if (!stop && align === "right") {
-        // the paragraph's own stops (those its style doesn't give it), and a right one at the text's edge
-        const own = stops.filter((s) => !info?.styleStops.some((t) => t.positionTwips === s.positionTwips && t.alignment === s.alignment));
-        stop = { positionTwips: width, alignment: "right", leader: "none" };
-        if (edit(bridge.SetTabStops(this.handle, anchor, JSON.stringify([...own, stop]))).success) stops = [...stops, stop];
-        else stop = undefined;
-      }
-      // where the line's text ends, in twips from the paragraph's left edge (its box is the text's width)
-      const box = first.getBoundingClientRect();
-      const range = first.ownerDocument.createRange();
-      range.selectNodeContents(first);
-      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0);
-      const lastLine = rects.length ? Math.max(...rects.map((r) => r.top)) : box.top;
-      const end = rects.filter((r) => Math.abs(r.top - lastLine) < 2).reduce((x, r) => Math.max(x, r.right), box.left);
-      const endTwips = box.width > 0 ? (end - box.left) * (width / box.width) : 0;
-      const oneLine = rects.length === 0 || rects.every((r) => Math.abs(r.top - rects[0].top) < box.height / 2);
-      if (stop && oneLine && stop.positionTwips > endTwips + 60) {
-        const tabs = stops.filter((s) => s.positionTwips > endTwips + 60 && s.positionTwips <= stop!.positionTwips).length || 1;
-        // (an empty line shows a placeholder space the session doesn't hold: the tabs go at its start)
-        done = edit(bridge.ReplaceTextAtSpan(this.handle, anchor, shown === "" ? 0 : text.length, 0, "\t".repeat(tabs))).success;
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    let target: string | null = null;
+    try {
+      target = this.region.emptyStory(which);
+      const ok = target !== null
+        && this.parseEdit(bridge.InsertPageNumberField(this.handle, target, field, "")).success
+        && (align === "left" || this.parseEdit(bridge.SetParagraphFormat(this.handle, target, JSON.stringify({ alignment: align }))).success);
+      if (!ok) target = null;
+    } finally {
+      if (tx) {
+        if (target) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
       }
     }
-    if (!done && shown === "") {
-      // (Left, or no stop to tab to: the empty line takes the alignment)
-      done = edit(bridge.SetParagraphFormat(this.handle, anchor, JSON.stringify({ alignment: align }))).success;
-    }
-    if (!done && shown !== "") {
-      // a new line under the first (the first split at its end: the new one keeps its formatting), so aligned
-      const made = edit(bridge.SplitParagraph(this.handle, anchor, text.length));
-      const id = made.success ? made.created?.[0]?.id : undefined;
-      if (!id) return false;
-      target = id;
-      done = edit(bridge.SetParagraphFormat(this.handle, target, JSON.stringify({ alignment: align }))).success;
-    }
-    if (!done) return false;
-    // (the story drawn again from the session first: its line on screen still lacks the tabs, and would be saved so)
     this.region.refresh(which);
-    if (!this.region.insertPageNumber(which, target, field)) return false;
-    // the caret at the start of the number's line, where text before it is typed (after the number it could only be
-    // typed beside it)
+    if (!target) return false;
     const line = this.region.openStoryForPageNumber(which).find((b) => b.getAttribute("data-hf-anchor") === target);
     const selection = line ? line.ownerDocument.getSelection() : null;
     if (line && selection) {
       line.focus({ preventScroll: true });
-      // (before the line's first child, not inside the first tab's box, where Shift+End found no line to select)
       selection.collapse(line, 0);
     }
     return true;
+  }
+
+  /**
+   * Insert > Page Number > Current Position: a PAGE field (`PAGE \* MERGEFORMAT`, as Word writes it) where the caret is,
+   * in a header, a footer or the body, everything else kept; a selection in one paragraph is replaced. It shows the
+   * number of the caret's page. Returns false when nothing was inserted.
+   */
+  insertPageNumberAtCaret(): boolean {
+    this.assertOpen();
+    const code = "PAGE \\* MERGEFORMAT";
+    const block = this.activeBlock;
+    const page = block?.closest<HTMLElement>(".page-box");
+    const shown = page?.dataset.displayedPageNumber ?? page?.dataset.pageNumber ?? "1";
+    const band = block && this.region ? this.region.bandOf(block) : null;
+    const anchorId = block?.getAttribute("data-hf-anchor");
+    if (!block || !band || !anchorId || !this.region) return this.insertField(code, null, shown).ok;
+    // In a header or footer: the story drawn again in place (a remount would close it).
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.InsertField !== "function") return false;
+    const span = selectionSpanIn(block);
+    const at = span?.start ?? caretOffsetIn(block);
+    const synced = this.syncBlock(block, anchorId);
+    if (!synced || at === null) return false;
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    let ok = false;
+    let id = synced;
+    let before = 0;
+    try {
+      if (span) id = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, span.start, span.length, "", "")).modified?.[0]?.id ?? id;
+      before = this.sessionTextOf(id)?.length ?? 0;
+      const res = this.parseEdit(bridge.InsertField(this.handle, id, at, code, shown));
+      ok = res.success;
+      id = res.modified?.[0]?.id ?? id;
+    } catch {
+      ok = false;
+    } finally {
+      if (tx) {
+        if (ok) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+    }
+    const which = this.region.whichOf(band);
+    this.region.refresh(which);
+    if (!ok) return false;
+    {
+      const end = at + ((this.sessionTextOf(id)?.length ?? before) - before);
+      const line = this.region.openStoryForPageNumber(which).find((b) => b.getAttribute("data-hf-anchor") === id);
+      if (line) { line.focus({ preventScroll: true }); placeCaretAtOffset(line, end); }
+      return true;
+    }
   }
 
   /**
@@ -11949,7 +11931,15 @@ export class DocxEditor {
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     let el: HTMLElement | null = this.activeBlock;
     if (sel && sel.rangeCount > 0) {
-      const n = sel.getRangeAt(0).startContainer;
+      const range = sel.getRangeAt(0);
+      let n: Node = range.startContainer;
+      // A selection that begins between children (a page number selected whole, as a double click or a size change
+      // leaves it) sizes from its first text, not from the paragraph: a second Ctrl+[ read the paragraph's size again.
+      if (!range.collapsed && n.nodeType === 1) {
+        const walker = n.ownerDocument!.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT,
+          { acceptNode: (t) => (t.textContent && range.intersectsNode(t) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) });
+        n = walker.nextNode() ?? n;
+      }
       const candidate = n.nodeType === 3 ? n.parentElement : (n as HTMLElement);
       if (candidate && this.container.contains(candidate)) el = candidate;
     }

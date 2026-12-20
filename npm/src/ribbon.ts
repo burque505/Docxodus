@@ -3890,11 +3890,13 @@ class RibbonSurface implements RibbonEditor {
     // (the Insert tab's menu, and the Header & Footer tab's)
     for (const name of ["pagenummenu", "hfpagenummenu"]) {
       this.wireSelect(name, "page number", (v) => {
+        // (Word's Current Position: the number where the caret is)
+        if (v === "current") { this.live!.insertPageNumberAtCaret(); return; }
         const position = pageNumberPosition(v);
         if (!position) { this.live!.insertPageNumber(pageNumberField(v)); return; }
         const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
         this.live!.insertPageNumberAt(where, align, "currentPage");
-      }, (v) => pageNumberPosition(v) ? cmd("pageNumber", { position: v }) : cmd("pageNumber", { field: pageNumberField(v) }));
+      }, (v) => v === "current" || pageNumberPosition(v) ? cmd("pageNumber", { position: v }) : cmd("pageNumber", { field: pageNumberField(v) }));
     }
 
     // Colour pickers: the native input steals focus, so the engine's last-selection

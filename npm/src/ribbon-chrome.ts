@@ -1249,6 +1249,7 @@ export const RIBBON_HTML = `
             <option value="bottom-left">Bottom of page, left</option>
             <option value="bottom-center">Bottom of page, center</option>
             <option value="bottom-right">Bottom of page, right</option>
+            <option value="current">Current position</option>
             <option value="currentPage">Page number</option>
             <option value="totalPages">Total pages</option>
             <option value="pageOf">Page X of Y</option>
@@ -1801,6 +1802,7 @@ export const RIBBON_HTML = `
             <option value="bottom-left">Bottom of page, left</option>
             <option value="bottom-center">Bottom of page, center</option>
             <option value="bottom-right">Bottom of page, right</option>
+            <option value="current">Current position</option>
           </select>
         </div>
       </div>

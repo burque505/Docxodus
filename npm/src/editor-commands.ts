@@ -486,12 +486,13 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   footnote: { group: "insert", description: "Insert a footnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertFootnote(a.optString("text")) },
   endnote: { group: "insert", description: "Insert an endnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertEndnote(a.optString("text")) },
   pageNumber: {
-    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer). With a position, Word's Top or Bottom of Page: the header's or footer's first line, left, center or right, its text kept (right: tabs to the right tab stop, then the number).",
-    args: { "field?": "currentPage|totalPages|pageOfTotal", "position?": "top-left|top-center|top-right|bottom-left|bottom-center|bottom-right" },
+    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer). With a position, Word's Top or Bottom of Page: the header or footer becomes the number alone, left, center or right, what it held replaced, as Word does; current: Word's Current Position, the number at the caret, everything else kept.",
+    args: { "field?": "currentPage|totalPages|pageOfTotal", "position?": "top-left|top-center|top-right|bottom-left|bottom-center|bottom-right|current" },
     run: (e, a) => {
       const field = a.optOneOf("field", ["currentPage", "totalPages", "pageOfTotal"] as const) ?? "currentPage";
-      const position = a.optOneOf("position", ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"] as const);
+      const position = a.optOneOf("position", ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right", "current"] as const);
       if (!position) return e.insertPageNumber(field);
+      if (position === "current") return must(e.insertPageNumberAtCaret(), "pageNumber", "there is no caret to put the page number at");
       const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
       must(e.insertPageNumberAt(where, align, field), "pageNumber", "the header or footer could not take the page number there");
     },
