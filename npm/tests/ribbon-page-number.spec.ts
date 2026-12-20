@@ -370,3 +370,64 @@ test('a page number after two tabs stays on its line when this browser draws it 
   await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"]')).toHaveCount(1);
   await expect.poll(onItsLine).toEqual({ sameLine: true, atMargin: true });
 });
+
+test('a page number put at the end of the footer\'s name (Current position) leaves the old number after the tabs on its line, drawn wider than measured', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  // (a browser that rounds wider: each number 3 px wider than the engine's measure)
+  await page.addStyleTag({ content: '[data-field="PAGE"] span { letter-spacing: 3px; }' });
+  await page.evaluate(() => {
+    const D = (window as any).Docxodus;
+    const B = D.DocxSessionBridge;
+    const h = B.OpenSession(B.CreateBlankDocx(), '{}');
+    const body = Object.keys(JSON.parse(B.Project(h)).anchorIndex).find((k: string) => k.startsWith('p:body:'))!;
+    B.ReplaceText(h, body, 'Paragraph one.');
+    const footer = JSON.parse(B.SetFooterText(h, body, 'default', 'Laite v. Silva et al. NDA')).created[0].id;
+    B.ReplaceTextAtSpan(h, footer, 'Laite v. Silva et al. NDA'.length, 0, '\t\t', '');
+    B.InsertField(h, footer, 'Laite v. Silva et al. NDA'.length + 2, 'PAGE \\* MERGEFORMAT', '1');
+    const bytes: Uint8Array = B.Save(h);
+    B.CloseSession(h);
+    const host = document.createElement('div');
+    host.id = 'pn-host';
+    host.style.height = '700px';
+    document.body.appendChild(host);
+    const ribbon = (window as any).DocxodusEditor.mountRibbon(host, {});
+    ribbon.setExports(D);
+    ribbon.open(bytes, 'footer.docx');
+    ribbon.loader.done();
+    (window as any).__ribbon = ribbon;
+  });
+  await page.locator('#pn-host [data-tab="view"]').click();
+  await page.locator('#pn-host [data-dxr="viewpage"]').click();
+  await expect.poll(() => page.locator('#pn-host .page-box').count(), { timeout: 20000 }).toBeGreaterThan(0);
+  // the caret at the end of the name, then Insert > Page Number > Current position
+  const b = await page.evaluate(() => {
+    const leaf = Array.from(document.querySelectorAll<HTMLElement>('#pn-host .page-box .page-footer span'))
+      .find((s) => s.childElementCount === 0 && s.textContent === 'Laite v. Silva et al. NDA')!;
+    leaf.scrollIntoView({ block: 'center' });
+    const r = leaf.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+  await page.mouse.click(b.x + b.width - 1, b.y + b.height / 2);
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"]')).toHaveCount(1);
+  await page.locator('#pn-host [data-tab="insert"]').click();
+  await page.locator('#pn-host [data-dxr="pagenummenu"]').selectOption('current');
+  await expect(page.locator('#pn-host .page-footer [data-hf-focused="true"] [data-field="PAGE"]')).toHaveCount(2);
+  // the old number (the last one): on the name's line, at the right margin
+  const lastOnItsLine = () => page.evaluate(() => {
+    const fields = document.querySelectorAll<HTMLElement>('#pn-host .page-box:first-child .page-footer [data-field="PAGE"]');
+    const field = fields[fields.length - 1];
+    if (fields.length !== 2 || !field) return { count: fields.length };
+    const p = field.closest('p')!;
+    const name = Array.from(p.querySelectorAll('span')).find((s) => s.childElementCount === 0 && s.textContent!.includes('Laite'))!;
+    const box = field.getBoundingClientRect();
+    const line = name.getBoundingClientRect();
+    const edge = p.getBoundingClientRect().right;
+    return { count: 2, sameLine: Math.abs(box.top - line.top) < line.height / 2, atMargin: box.right <= edge + 0.5 && box.right > edge - 4 };
+  });
+  await expect.poll(lastOnItsLine).toEqual({ count: 2, sameLine: true, atMargin: true });
+  // and on the page, once the footer is closed
+  await page.evaluate(() => (window as any).__ribbon.live.closeHeaderFooter());
+  await expect.poll(() => page.evaluate(() => (window as any).__ribbon.live.activeStoryKind)).toBeNull();
+  await expect.poll(lastOnItsLine).toEqual({ count: 2, sameLine: true, atMargin: true });
+});

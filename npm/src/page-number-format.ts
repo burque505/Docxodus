@@ -97,12 +97,14 @@ export function keepPageNumbersOnTheirLine(markers: Iterable<HTMLElement>): void
     if (marker.dataset.field !== "PAGE" && marker.dataset.field !== "NUMPAGES") continue;
     const paragraph = marker.closest<HTMLElement>("p");
     const view = marker.ownerDocument.defaultView;
-    if (!paragraph || !view || seen.has(paragraph)) continue;
-    seen.add(paragraph);
+    if (!paragraph || !view) continue;
     const tabs = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-tab]"))
       .filter((t) => t.dataset.docxTab === "right" || t.dataset.docxTab === "center");
     const tab = tabs.filter((t) => t.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
-    if (!tab) continue;
+    // (every number is looked at, a paragraph may hold several: "NDA{PAGE}<tab><tab>{PAGE}"'s first one has no tab
+    // before it, and its paragraph's second one must still be kept on its line; a tab is fitted once)
+    if (!tab || seen.has(tab)) continue;
+    seen.add(tab);
     // (a tab in a flex wrapper shrinks by itself; only a fixed-width one can push the number off its line)
     if (view.getComputedStyle(tab).width.endsWith("%") || tab.style.width.endsWith("%")) continue;
     const line = tab.getBoundingClientRect();
