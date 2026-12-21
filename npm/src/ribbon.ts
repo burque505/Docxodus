@@ -4544,6 +4544,7 @@ class RibbonSurface implements RibbonEditor {
     replace.addEventListener("focus", () => { this.findSpecialTarget = "replace"; });
     this.wireFindOptions();
     text.addEventListener("keydown", (event) => {
+      if (this.findFieldHistoryKey(event)) return;
       if (event.key === "Enter") {
         event.preventDefault();
         this.stepFind(event.shiftKey ? -1 : 1);
@@ -4553,6 +4554,7 @@ class RibbonSurface implements RibbonEditor {
       }
     });
     replace.addEventListener("keydown", (event) => {
+      if (this.findFieldHistoryKey(event)) return;
       if (event.key === "Enter") {
         event.preventDefault();
         this.replaceCurrent();
@@ -4581,6 +4583,22 @@ class RibbonSurface implements RibbonEditor {
       if (button) this.keepSelection(button);
     }
     bar.hidden = true;
+  }
+
+  /**
+   * (dAHKxodus fork) Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z in the find bar's fields undo and redo in the document, as Word's
+   * Find and Replace does: one Ctrl+Z after Replace All takes back every replacement, where the browser undid the
+   * fields' typing a letter at a time first. The hits are found again after the step.
+   */
+  private findFieldHistoryKey(event: KeyboardEvent): boolean {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || !this.live) return false;
+    const key = event.key.toLowerCase();
+    const step = key === "y" || (key === "z" && event.shiftKey) ? "redo" : key === "z" ? "undo" : null;
+    if (!step) return false;
+    event.preventDefault();
+    this.run(step, () => (step === "undo" ? this.live!.undo() : this.live!.redo()), cmd(step));
+    this.refreshFind(true);
+    return true;
   }
 
   private openFindBar(withReplace: boolean): void {

@@ -2684,6 +2684,29 @@ function lostCitation(el: HTMLElement): boolean {
   return citationsIn(el) < (committedCitations.get(el) ?? 0);
 }
 
+/** (dAHKxodus fork) The note citations `el` shows, in order, each as `fn:<w:id>` or `en:<w:id>`. */
+function citationIdsIn(el: HTMLElement): string[] {
+  return Array.from(el.querySelectorAll<HTMLElement>("a.footnote-ref, a.endnote-ref")).map((a) => {
+    const kind = a.classList.contains("endnote-ref") ? "en" : "fn";
+    return `${kind}:${a.getAttribute("data-footnote-id") ?? /^(?:fn|en)-ref-(.+)$/.exec(a.id)?.[1] ?? ""}`;
+  });
+}
+
+/** (dAHKxodus fork) The citations `el` showed when it was last committed (`markCommitted`). */
+const committedCitationIds = new WeakMap<HTMLElement, string[]>();
+
+/** (dAHKxodus fork) The notes whose citations an edit since `el`'s last commit took off the page: a selection holding a
+ *  citation, deleted, deletes its note, as Word does (the session would keep the citation, and the page draw it again). */
+function citationsTakenOut(el: HTMLElement): string[] {
+  const left = citationIdsIn(el);
+  return (committedCitationIds.get(el) ?? []).filter((id) => {
+    const at = left.indexOf(id);
+    if (at < 0) return !id.endsWith(":");
+    left.splice(at, 1);
+    return false;
+  });
+}
+
 /** (dAHKxodus fork) Whether block `el` shows an edit its committed baseline (`markCommitted`) does not: text other than
  *  the baseline's (typing the session does not hold yet, or text it refused), or a picture taken out. False for a block
  *  never committed. */
@@ -2697,6 +2720,7 @@ function holdsUncommittedEdit(el: HTMLElement): boolean {
 function markCommitted(el: HTMLElement): void {
   committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
   committedCitations.set(el, citationsIn(el));
+  committedCitationIds.set(el, citationIdsIn(el));
   const text = blockContentText(el);
   committedTexts.set(el, text);
   const fields = liveFields(el);
@@ -7381,6 +7405,19 @@ export class DocxEditor {
         sel.collapse(to.node, to.offset);
         const at = caretOffsetIn(el);
         if (at !== null) collapseAtContentOffset(el, sel, at);
+        // End goes past the note citations (and other content that takes no room in the text) that end its line, as in
+        // Word: the offset names both their sides, and the caret landed before them.
+        if (ev.key === "End" && at !== null && sel.rangeCount) {
+          const caret = sel.getRangeAt(0);
+          const line = caret.getClientRects()[0] ?? caret.getBoundingClientRect();
+          const { here } = islandsAt(el, caret);
+          const onLine = here.filter((island) => {
+            const r = island.getBoundingClientRect();
+            const mid = (r.top + r.bottom) / 2;
+            return r.height > 0 && mid >= line.top - 2 && mid <= line.bottom + 2;
+          });
+          if (onLine.length > 0) placeCaretPast(el, at, here.indexOf(onLine[onLine.length - 1]) + 1);
+        }
       }
     }
     moveToLineEnd(el, ev);
@@ -8535,9 +8572,23 @@ export class DocxEditor {
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
     let result: EditResultLite | null = null;
+    // (dAHKxodus fork) Notes whose citations the edit deleted go with them, in the same undo step, as in Word. With
+    // changes tracked the citation stays (the session would delete the note outright, untracked).
+    const taken = this.options.trackedChanges === TrackedChangeMode.RenderInline ? [] : citationsTakenOut(el);
+    const bridge = this.exports.DocxSessionBridge;
+    const tx = taken.length > 0 && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
     try {
       result = this.commitTextChange(el, fullId);
+      if (taken.length > 0 && (result === null || result.success)) {
+        const removed = this.deleteNotesOf(taken);
+        if (!removed.success || result === null) result = removed;
+      }
+      if (tx !== undefined) {
+        if (result?.success) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
       if (result && !result.success) this.restoreBlock(el, fullId);
+      else if (result?.success && taken.length > 0) this.notesDeleted();
       return result;
     } finally {
       this.heldFailures = outer;
@@ -8547,6 +8598,44 @@ export class DocxEditor {
       if (result?.success) this.refusedInCommit.push(...refused);
       else for (const error of refused) this.reportEditFailure(error);
     }
+  }
+
+  /** (dAHKxodus fork) Delete the notes `ids` (`fn:<w:id>`, `en:<w:id>`: `citationsTakenOut`) with every citation of
+   *  them. The first refusal is the result. */
+  private deleteNotesOf(ids: string[]): EditResultLite {
+    const bridge = this.exports.DocxSessionBridge;
+    let last: EditResultLite = { success: true } as EditResultLite;
+    for (const kind of ["fn", "en"] as const) {
+      const mine = ids.filter((id) => id.startsWith(`${kind}:`)).map((id) => id.slice(3));
+      if (mine.length === 0) continue;
+      const notes = typeof bridge.ListNotes === "function"
+        ? JSON.parse(bridge.ListNotes(this.handle, kind === "en")) as { id: string; defAnchorId: string }[] : [];
+      for (const id of new Set(mine)) {
+        const note = notes.find((n) => n.id === id);
+        if (!note) continue;
+        last = this.parseEdit(bridge.DeleteBlock(this.handle, note.defAnchorId));
+        if (!last.success) return last;
+      }
+    }
+    return last;
+  }
+
+  /** (dAHKxodus fork) After a commit deleted notes (`deleteNotesOf`): once its caller has finished, the page shows the
+   *  notes left, numbered again, and the citations in other paragraphs with their new numbers. */
+  private notesDeletedPending = false;
+  private notesDeleted(): void {
+    if (this.notesDeletedPending) return;
+    this.notesDeletedPending = true;
+    setTimeout(() => {
+      this.notesDeletedPending = false;
+      if (this.closed) return;
+      // (typing begun since, in the paragraph the click went to, reaches the session first: the repaint draws again the
+      // paragraphs whose citations took new numbers, and would draw them without it)
+      this.flushActiveBlock();
+      this.reconcile();
+      this.renumberNoteChrome("footnote");
+      this.renumberNoteChrome("endnote");
+    }, 0);
   }
 
   /** Refusals of parts of a commit that succeeded, waiting for its caller to finish it (see `commitOrRestore`). */
