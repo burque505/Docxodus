@@ -11416,8 +11416,12 @@ export class DocxEditor {
     let story: { which: BandWhich; offset: number } | null = null;
     if (this.typingPause !== null) clearTimeout(this.typingPause); // (committed below, if anything)
     this.typingPause = null;
+    // A block that took a note citation off the page, or one left active without the focus (a replacement selected), is
+    // committed as upstream's commands commit it (`flushActiveBlock`), which draws it again (#1940); else the typing is one step.
+    if (el?.isConnected && (!focused || lostCitation(el))) {
+      if (!this.flushActiveBlock()) return;
+    } else if (focused && el && this.commitTypingStep(el) === false) return; // refused: the block shows the session again
     if (focused && el) {
-      if (this.commitTypingStep(el) === false) return; // refused: the block shows the session again
       const offset = caretOffsetIn(el) ?? 0;
       const band = this.region?.bandOf(el);
       if (band) story = { which: this.region!.whichOf(band), offset };
@@ -11428,6 +11432,10 @@ export class DocxEditor {
     }
     // (the paragraphs shown, to find where the step changed them: the caret goes there, as Word's does)
     const blocksBefore = story ? null : this.editableList();
+    // (an undone Enter joins the caret's paragraph to the one before: the caret goes back where it split, on its side of
+    // the note citations and shown deletions there, `paragraphBeforeCaret`)
+    const head = caret ? this.paragraphBeforeCaret() : null;
+    const caretUnid = caret ? el!.getAttribute("data-anchor") : null;
     const sectionsBefore = timed("undo:sections", () => this.sectionSignature(blocksBefore ?? undefined));
     const stylesBefore = this.stylesEdited ? this.stylesSignature() : null;
     if (!timed("undo:step", () => step(this.handle))) return;
@@ -11467,6 +11475,16 @@ export class DocxEditor {
       // changed no text (formatting, a style) keeps the caret where it was. (The body's blocks are
       // blocksAfter: only the header and footer bands were repainted since, which it leaves out.)
       const blocks = blocksAfter;
+      const joined = head && caretUnid && !blocks.some((b) => b.getAttribute("data-anchor") === caretUnid)
+        ? blocks.find((b) => b.getAttribute("data-anchor") === head.unid) : undefined;
+      if (joined && this.sessionTextOf(this.anchorIdOf(joined) ?? "")?.startsWith(head!.text)) {
+        this.activeBlock = joined;
+        joined.focus({ preventScroll: true });
+        placeCaretPast(joined, head!.text.length, head!.islands);
+        const sel = joined.ownerDocument.defaultView?.getSelection();
+        if (sel?.focusNode) this.revealPoint({ node: sel.focusNode, offset: sel.focusOffset } as DomSelectionPoint);
+        return;
+      }
       const changed = blocksBefore ? timed("undo:caret", () => firstBlockChange(blocksBefore, blocks)) : null;
       if (changed) {
         const at = blocks[changed.index];
@@ -11485,6 +11503,28 @@ export class DocxEditor {
     this.activeBlock = target;
     const offset = (story ?? caret)!.offset;
     placeCaretAtOffset(target, Math.min(offset, blockContentText(target).length));
+  }
+
+  /** The paragraph before the one holding the caret and the text the session holds in it, read before an undo or redo:
+   *  an undone Enter joins the two, and the caret goes back to where that text ends (`blockAfterRepaint`, issue #1940). */
+  private paragraphBeforeCaret(): { unid: string; text: string; islands: number } | null {
+    const block = this.activeBlock;
+    const blocks = block?.isConnected ? this.editableList() : [];
+    const head = blocks[blocks.indexOf(block!) - 1];
+    const unid = head?.getAttribute("data-anchor");
+    const text = head ? this.sessionTextOf(this.anchorIdOf(head) ?? "") : null;
+    if (!head || !unid || text === null) return null;
+    // Note citations and shown deletions take no room in the text, so the offset of the split names both their sides. The
+    // ones the caret was after stand before it once the two paragraphs are joined: those an Enter after them kept at the
+    // end of the paragraph before (issue #1958), and those it took into the new paragraph that the caret, at its start,
+    // is after (issue #1940).
+    const sel = head.ownerDocument.defaultView?.getSelection();
+    const caret = sel?.rangeCount && block!.contains(sel.focusNode) ? sel.getRangeAt(0) : null;
+    const atStart = caret?.collapsed && contentOffsetOf(block!, caret.startContainer, caret.startOffset) === 0;
+    const end = head.ownerDocument.createRange();
+    end.selectNodeContents(head);
+    end.collapse(false);
+    return { unid, text, islands: atStart ? islandsBefore(head, end) + islandsBefore(block!, caret!) : 0 };
   }
 
   /**
@@ -11539,6 +11579,8 @@ export class DocxEditor {
     // session's text in the block, the caret mapped into it as the commit trimmed it.
     // (the baseline is the block's committed text, `markCommitted`: since upstream 17.2 it lives off the DOM)
     const wasBlank = trimSpaces(stripBidi(committedTexts.get(el) ?? "")).length === 0;
+    // (a word deletion that took a note citation off the page: the session keeps it, so the block is drawn again, #1940)
+    const lost = lostCitation(el);
     const domCaret = wasBlank ? caretOffsetIn(el) : null;
     const caretAfter = domCaret === null ? null : trimmedSplitOffset(el, domCaret);
     // (a refusal restores the block from the session and is reported once it is restored, `commitOrRestore`)
@@ -11548,7 +11590,8 @@ export class DocxEditor {
     try {
       const modified = result.modified?.[0];
       const id = modified?.id ?? fullId;
-      if (wasBlank) this.showCommittedText(el, id, caretAfter);
+      if (wasBlank || lost) this.showCommittedText(el, id, wasBlank ? caretAfter : caretOffsetIn(el));
+      if (lost) this.maybeRenumberNotes(el);
       // The block keeps its unid, and its render signature still describes the text BEFORE the
       // typing. Undo gives the session that text back, so the repaint's diff would match the
       // signature and leave the typing on screen. Without one the block reads as a single-block swap
@@ -15549,9 +15592,17 @@ export class DocxEditor {
     if (this.closed || !query) return 0;
     const matches = this.find(query, options);
     if (matches.length === 0) return 0;
-    return this.replaceMatches(matches.map((match) => ({
-      match, text: match.expand ? match.expand(replacement) : replacement,
-    })));
+    // Typing pending in the active block reaches the session first, and a block it took a note citation from is drawn again
+    // only after the replacements (#1940): drawn first, it could redraw the page and take the matches off it.
+    let redrawLater: (() => void) | undefined;
+    if (!this.flushActiveBlock((redraw) => { redrawLater = redraw; })) return 0;
+    try {
+      return this.replaceMatches(matches.map((match) => ({
+        match, text: match.expand ? match.expand(replacement) : replacement,
+      })));
+    } finally {
+      redrawLater?.();
+    }
   }
 
   /**
