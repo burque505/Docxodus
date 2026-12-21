@@ -267,7 +267,22 @@ du -sh "$WASM_DIST"
 # rules above) keeps the fork's own budget with those 12 KiB on top: 6104 + 12 KiB.
 # 2026-12-13 (dAHKxodus fork): merging upstream 17.2.0 (budget 6012 KiB, 8 KiB over 6004 for #1898/#1899 above)
 # keeps the fork's own budget with those 8 KiB on top: 6116 + 8 KiB.
-WIRE_BUDGET_BYTES=$((6124 * 1024))
+# The markup comparison of #1941 (reading attribute order and namespace declarations as no change, in the numbering,
+# style, theme and part comparisons, and its review round): CI measured the branch at 6,156,143 bytes on build and
+# 6,155,466 to 6,158,121 on two compare runners, up to 1,833 over 6012 KiB, against 6,151,180 and 6,150,122 for main
+# 99ed626e. 8 KiB more covers it and the spread between runners; assembly roots, dependencies and the AOT profile are
+# unchanged.
+# The Consolidate list restart (#1949: the numbering copy's override and content comparison, the move of a reviewer's
+# restarted list, and its review rounds), on top of #1941: CI measured the branch at 6,160,765 bytes on build and
+# 6,161,078 on compare, against 6,156,143 and 6,155,466 for #1941 below it on the same jobs, about 5 KB more; #1941's own
+# compare runners differed by 2.7 KB. 8 KiB more covers it and that spread; assembly roots, dependencies and the AOT
+# profile are unchanged.
+# CI measured 6,175,966 bytes for bookmarks (#1957) and 6,175,159 for lists and fields (#1974).
+# Allow 32 KiB for their combined growth with the editor and field instruction changes. The
+# local combined build measured 6,170,432 bytes on a different runtime. No new assembly roots.
+# 2026-12-21 (dAHKxodus fork): merging upstream 17.3.0 (budget 6060 KiB, 48 KiB over 6012 for #1941/#1949/
+# #1957/#1974 above) keeps the fork's own budget with those 48 KiB on top: 6124 + 48 KiB.
+WIRE_BUDGET_BYTES=$((6172 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

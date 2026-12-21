@@ -375,7 +375,7 @@ public sealed partial class DocxSession
         bool split = !inline && offset > 0 && offset < length;
         if (split)
         {
-            if (SplitWouldCutAField(paragraph, offset))
+            if (SplitWouldCutAField(paragraph, offset, null))
                 return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
                     "the paste lands between a field's begin and end marks; paste before or after the field", anchorId);
             var splitResult = SplitParagraph(anchorId, offset);

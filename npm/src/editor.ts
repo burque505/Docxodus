@@ -17,7 +17,7 @@
  * full fidelity, and save() is lossless for them.
  */
 
-import { DRAWING_HOST_ATTRIBUTE, liftedDrawingHomes, paginateHtml } from "./pagination.js";
+import { DRAWING_HOST_ATTRIBUTE, HOSTS_PROMOTED_DRAWING_ATTRIBUTE, liftedDrawingHomes, paginateHtml } from "./pagination.js";
 import { startSpan, timed } from "./timing.js";
 import { drawLineNumbers, hasLineNumbers } from "./line-numbers.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
@@ -132,7 +132,8 @@ export interface DocxEditorExports {
       replace: string,
       deletedTextSide?: string,
     ) => string;
-    SplitParagraph: (handle: number, anchor: string, offset: number) => string;
+    /** `deletedTextSide`: "before" | "after" | "" — see `splitSideAt`; an engine older than issue #1958 ignores it. */
+    SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
     MergeParagraphs: (handle: number, first: string, second: string) => string;
     /** An anchor's live facts (`AnchorInfo` JSON); its visibleText checks a merge's join. */
     GetAnchorInfo?: (handle: number, anchorId: string) => string;
@@ -969,9 +970,23 @@ export function serializeInlineMarkdown(block: HTMLElement): string {
   // browser's bogus trailing <br> serializes as a hard break — EXCEPT the single space a user
   // types before a page-number field goes in: "Page " + PAGE must not commit as "Page". The
   // engine writes it with xml:space="preserve"; `trimBounds` counts it the same way.
-  const md = trimSpaces(merged.map(segToMarkdown).join(""));
-  const content = md.startsWith("\n") ? "  " + md : md;
-  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) ? " " : ""));
+  trimEdgeSpaces(merged, keepsTrailingSpace(block));
+  return escapeLeadingBlockMarkers(merged.map(segToMarkdown).join(""));
+}
+
+/**
+ * Trim, in place, the spaces the text of `segs` starts and ends with (as far as a line break), and with `keep` end it in
+ * one space. The text is trimmed, not its markdown, so emphasis keeps the spaces inside it (issue #1940): a bold empty
+ * paragraph's placeholder space, which typed text lands after, is not saved as the bold text's first character; a space
+ * before a line break stays in the emphasis it ends, where the markdown parser keeps it (it drops the plain spaces before a
+ * break); and the space kept at the end takes the formatting of the text it ends.
+ */
+function trimEdgeSpaces(segs: InlineSeg[], keep: boolean): void {
+  for (const seg of segs) if (seg.text === "\n" || (seg.text = seg.text.replace(LEADING_SPACES, ""))) break;
+  for (const seg of [...segs].reverse()) if (seg.text === "\n" || (seg.text = seg.text.replace(TRAILING_SPACES, ""))) break;
+  const last = segs[segs.length - 1];
+  if (keep && last && last.text !== "\n") last.text += " ";
+  else if (keep) segs.push({ text: " ", bold: false, italic: false, href: null });
 }
 
 /**
@@ -1220,7 +1235,30 @@ interface CrossBlockDragSelection {
 
 /** True if `block` renders as a list item (has a generated marker as its first child). */
 function isListBlock(block: HTMLElement): boolean {
-  return !!block.querySelector(":scope > [data-list-marker]");
+  return !!listMarkerOf(block);
+}
+
+/** A list item's number: the marker the converter opens the block with, or, with tracked changes shown inline, the one
+ *  inside the chrome of the tracked insertion or deletion of the item's paragraph mark, as a new item made with Enter
+ *  shows it (#1940). Null for a block that is no list item. */
+function listMarkerOf(block: Element): HTMLElement | null {
+  return block.querySelector<HTMLElement>(":scope > [data-list-marker], :scope > ins > [data-list-marker], :scope > del > [data-list-marker]");
+}
+
+/** The children of list item `block` that draw its number and the tab after it, in order: the marker the converter opens
+ *  the block with, or, with tracked changes shown inline, each tracked insertion or deletion of the item's paragraph mark
+ *  that holds a piece of it, as the number and its tab of a new item made with Enter (#1940, #1961). Empty for a block
+ *  that is no list item. */
+function listNumberParts(block: Element): HTMLElement[] {
+  const marker = listMarkerOf(block);
+  const parts: HTMLElement[] = [];
+  for (let part = marker && marker.parentElement !== block ? marker.parentElement : marker; part; part = part.nextElementSibling as HTMLElement | null) {
+    if (part.hasAttribute("data-editor-list-separator")) break;
+    if (!part.matches("[data-list-marker]") && !(part.matches("ins, del") && part.children.length > 0
+      && Array.from(part.children).every((child) => child.matches("[data-list-marker]")))) break;
+    parts.push(part);
+  }
+  return parts;
 }
 
 /**
@@ -1230,7 +1268,12 @@ function isListBlock(block: HTMLElement): boolean {
  * generated, outside the converter-owned marker wrapper.
  */
 function ensureListMarkerSeparator(block: HTMLElement): void {
-  const marker = block.querySelector<HTMLElement>(":scope > [data-list-marker]");
+  // After every piece of the number: a tracked item's number and its tab are in tracked changes of their own (#1961),
+  // which hold no caret either, as the number's own marker holds none: else the browser put the caret, and the text typed
+  // into a new item, before them.
+  const parts = listNumberParts(block);
+  for (const part of parts) part.setAttribute("contenteditable", "false");
+  const marker = parts.pop();
   if (!marker) return;
   const next = marker.nextElementSibling as HTMLElement | null;
   if (next?.hasAttribute("data-editor-list-separator")) return;
@@ -1272,6 +1315,8 @@ const NOTE_NUMBER_SELECTOR = ".footnote-number, .endnote-number";
  * runs hold `w:t`, as Word writes it, or `w:delText` (issue #1282), so the editor does as well.
  */
 const RENDERED_TEXT_DELETION_SELECTOR = 'del[class*="-del"], del[class*="move-from"]';
+/** A note citation as the page draws it: the number of a footnote or an endnote. */
+const NOTE_CITATION_SELECTOR = "a.footnote-ref, a.endnote-ref";
 /** The pilcrow the renderer draws at the end of a paragraph whose mark is a pending deletion. */
 const DELETED_PARAGRAPH_MARK_SELECTOR = 'span[class*="para-mark-del"]';
 const RENDERED_DELETION_SELECTOR = RENDERED_TEXT_DELETION_SELECTOR + ", " + DELETED_PARAGRAPH_MARK_SELECTOR;
@@ -1529,10 +1574,11 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
 
-/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. */
+/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. A note
+ *  citation's link to its note is the page's chrome, not a link of the document's (issue #1958). */
 function holdsDocumentLink(el: HTMLElement): boolean {
   const kept = committedElements.get(el);
-  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link));
+  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link) && !isGeneratedChrome(link));
 }
 
 /** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
@@ -1753,6 +1799,42 @@ function collapseAtContentOffset(block: HTMLElement, selection: Selection, offse
   // uses for an empty line supplies one; atomText excludes this placeholder from saved text.
   if (node === block && at === block.childNodes.length) block.append(block.ownerDocument.createElement("br"));
   selection.collapse(node, at);
+}
+
+/**
+ * End moves the caret to its line's end as the browser does, and on across the tabs the browser stops before there (issue
+ * #1940): the text before a tab is drawn in a layout wrapper with the tab's empty box, End does not leave the wrapper, and
+ * the caret stayed before the tab, so text typed then went in before it, even with more text after the tab on that line.
+ * While the caret stops right before a tab on its own line, it crosses the tab and the browser ends the line again from
+ * there: the line's end is still the browser's own, also at a soft wrap, where the caret stays drawn at the end of the
+ * line and not at the start of the next.
+ */
+function moveToLineEnd(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.key !== "End" || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  ev.preventDefault();
+  selection.modify("move", "forward", "lineboundary");
+  const text = blockContentText(block);
+  // Each character's box, a field atom's own when the character is inside one; a tab's box is drawn with no height.
+  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, false);
+  const sameLine = (a: DOMRect | null | undefined, b: DOMRect | null | undefined) => !!a && !!b
+    && (a.top + a.bottom) / 2 >= b.top - 1 && (a.top + a.bottom) / 2 <= b.bottom + 1;
+  for (let at = caretOffsetIn(block); at !== null && text[at] === "\t";) {
+    // The tab is on the caret's line, the line of the character before the caret, unless the caret starts a line.
+    if (at > 0 && text[at - 1] !== "\n" && !sameLine(box(at), box(at - 1))) break;
+    collapseAtContentOffset(block, selection, at + 1);
+    const crossed = selection.getRangeAt(0).cloneRange();
+    selection.modify("move", "forward", "lineboundary");
+    const next = caretOffsetIn(block);
+    // Past a tab that ends the block there is no line end to go to, and the browser's step goes back before the tab.
+    if (next === null || next <= at) {
+      selection.removeAllRanges();
+      selection.addRange(crossed);
+      break;
+    }
+    at = next;
+  }
 }
 
 /**
@@ -2447,11 +2529,15 @@ function livePictures(el: HTMLElement): Element[] {
     .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
 }
 
+const pictureSize = (picture: Element) => [picture.getAttribute("width"), picture.getAttribute("height"),
+  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null];
+const pastedPictureSizes = new WeakMap<Element, ReturnType<typeof pictureSize>>();
+
 /** What a picture shows, to tell it from another: its element, image, size and text alternative. Not the rest of its
  *  style, which can follow what is beside it: a paragraph showing only pictures aligns the last of them. */
 const pictureKey = (picture: Element): string => JSON.stringify([picture.localName,
-  ...["src", "data", "alt", "aria-label", "width", "height"].map((name) => picture.getAttribute(name)),
-  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null]);
+  ...["src", "data", "alt", "aria-label"].map((name) => picture.getAttribute(name)),
+  ...(pastedPictureSizes.get(picture) ?? pictureSize(picture))]);
 
 /** A floating picture the paginator moved out of its paragraph into the page (see `DRAWING_HOST_ATTRIBUTE`). */
 const PROMOTED_DRAWING_SELECTOR = '[data-docx-drawing-anchor="true"]';
@@ -2611,7 +2697,8 @@ function holdsUncommittedEdit(el: HTMLElement): boolean {
 function markCommitted(el: HTMLElement): void {
   committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
   committedCitations.set(el, citationsIn(el));
-  committedTexts.set(el, blockContentText(el));
+  const text = blockContentText(el);
+  committedTexts.set(el, text);
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   const links = new Map<HTMLElement, HTMLElement[]>();
@@ -2631,7 +2718,11 @@ function markCommitted(el: HTMLElement): void {
     const pieces = linkPieces(el, link);
     return [pieces, markers, pieces.some(linkShows)];
   }), ...bare.map((markers): [HTMLElement[], HTMLElement[], boolean] => [[], markers, false])]);
-  committedPictures.set(el, livePictures(el).map((picture) => [picture, elementOffset(el, picture)]));
+  // Removal compares both the removed picture and its surviving neighbours with the session's offsets.
+  // Convert them here, while the padding and the recorded text still describe the same commit.
+  const { leading, trailing } = paddedEdges(el, text);
+  committedPictures.set(el, livePictures(el).map((picture) =>
+    [picture, Math.max(0, Math.min(elementOffset(el, picture), text.length - trailing) - leading)]));
 }
 
 /** What a field is apart from its element: its kind, type and counted text. */
@@ -2679,12 +2770,13 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
  * order and text put them in `next`.
  */
 function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
-  alive: Map<HTMLElement, HTMLElement>): [number, number, string][] | null {
+  alive: Map<HTMLElement, HTMLElement>, lead = 0): [number, number, string][] | null {
   const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
   let from = 0, to = 0;
-  for (const part of [...kept.map(([field, at, n]) => [at, elementOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
+  // `lead`: the page characters before the session's text (`paddedEdges`), which `old` and `next` leave out.
+  for (const part of [...kept.map(([field, at, n]) => [at, elementOffset(el, alive.get(field)!) - lead, n]), [old.length, next.length, 0]]) {
     const [at, now, n] = part;
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
@@ -2826,13 +2918,46 @@ function caretOffsetIn(block: HTMLElement): number | null {
 }
 
 /**
+ * The content of `block` that takes no room in its text and holds no caret, in document order: a tracked deletion shown
+ * inline, a picture, a field that shows no text, a note citation. One offset in the text names every side of such
+ * content, so the side the caret is on is told by these elements (`deletedTextSideOf`, `islandsAt`).
+ */
+function islandsIn(block: HTMLElement): Element[] {
+  const pictures = new Set(livePictures(block));
+  const blankFields = new Set<Element>(liveFields(block).filter((field) => !stripBidi(fieldText(field)).length));
+  return Array.from(block.querySelectorAll(
+    `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}, ${EMBEDDED_OBJECT_SELECTOR}, [data-field]`,
+  )).filter((island) => island.matches(RENDERED_TEXT_DELETION_SELECTOR) || pictures.has(island) || blankFields.has(island)
+    // A deleted citation is part of its deletion.
+    || (island.matches(NOTE_CITATION_SELECTOR) && !island.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR)));
+}
+
+/**
  * Which side of content that takes no room in the content offsets the text the user typed sits on, for an insertion of
  * `length` characters at content offset `start` of the block's current text: a rendered tracked deletion (issue #1290),
- * a picture or a field that counts no text (issue #1898), each of which the session's `deletedTextSide` places beside.
+ * a picture or a field that counts no text (issue #1898), a note citation (issue #1940), each of which the session's
+ * `deletedTextSide` places beside.
  * The offset alone names both sides of such content, and the commit runs on blur, when the caret is gone; where the
  * typed characters landed in the DOM still says. Undefined when none touches the insertion, or one touches each side.
  */
 function deletedTextSideOf(block: HTMLElement, start: number, length: number): "before" | "after" | undefined {
+  // A note citation shows its number, and the session passes one only as the first thing at an offset: it decides only
+  // where nothing else that takes no room touches the typed text (issue #1940).
+  const islands = islandsIn(block);
+  const citations = islands.filter((island) => island.matches(NOTE_CITATION_SELECTOR));
+  return sideOf(block, islands.filter((island) => !citations.includes(island)), start, length)
+    ?? sideOf(block, citations, start, length) ?? promotedPictureSide(block);
+}
+
+/** In page view, the side of the picture that a paragraph showing nothing else holds and the page draws outside it
+ *  (`HOSTS_PROMOTED_DRAWING_ATTRIBUTE`): text typed into the paragraph, and a split of it, goes after the picture, as the
+ *  caret is after a paragraph's only picture where the paragraph shows it (#1961). */
+function promotedPictureSide(block: HTMLElement): "after" | undefined {
+  return block.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE) ? "after" : undefined;
+}
+
+/** The side `deletedTextSideOf` reads from the content `noRoom`. */
+function sideOf(block: HTMLElement, noRoom: Element[], start: number, length: number): "before" | "after" | undefined {
   let before = false;
   let after = false;
   // Content at the typed text's edge decides. Failing that, whitespace may separate the content from the typed text: an
@@ -2842,11 +2967,6 @@ function deletedTextSideOf(block: HTMLElement, start: number, length: number): "
   let atEdgeAfter = false;
   const text = blockContentText(block);
   const blank = (from: number, to: number) => from <= to && trimSpaces(text.slice(from, to)).length === 0;
-  const noRoom = [
-    ...Array.from(block.querySelectorAll(RENDERED_TEXT_DELETION_SELECTOR)),
-    ...livePictures(block),
-    ...liveFields(block).filter((field) => !stripBidi(fieldText(field)).length),
-  ];
   for (const node of noRoom) {
     const parent = node.parentNode;
     if (!parent) continue;
@@ -2862,10 +2982,10 @@ function deletedTextSideOf(block: HTMLElement, start: number, length: number): "
 
 /** True when nothing in `block` would serialize as inline markdown: no bold, italic, link or
  *  line break, so its text can go in as a plain span insertion without losing anything. */
-function holdsOnlyPlainText(block: HTMLElement): boolean {
+function holdsOnlyPlainText(block: HTMLElement, allowBreaks = false): boolean {
   const segs: InlineSeg[] = [];
   collectInlineSegments(block, segs);
-  return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && seg.text !== "\n");
+  return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && (allowBreaks || seg.text !== "\n"));
 }
 
 /** The text `part` of `block` shows, as a copy gives it (issue #1886): each field the text it shows, a symbol the glyph
@@ -3046,25 +3166,79 @@ function trimmedSplitOffset(block: HTMLElement, domOffset: number): number {
   return Math.max(0, Math.min(domOffset - Math.min(domOffset, leading), trimmedLen));
 }
 
-/** Blocks whose text went in from their start (`commitText`), without the spaces before it, since they were drawn. */
-const committedFromStart = new WeakSet<HTMLElement>();
+/**
+ * How many characters at each end of a block's committed text (`markCommitted`) the session does not hold, where a commit
+ * that rewrote the paragraph from its start (`commitText`) dropped them: the spaces its text started and ended with, but
+ * one it kept at the end. A block drawn since has none recorded (`paddingOf`).
+ */
+const committedPadding = new WeakMap<HTMLElement, { start: number; end: number }>();
+
+/** `block`'s padding, for `holdsNoText`: as a commit recorded it (`committedPadding`), else as the block is drawn. A
+ *  paragraph the session holds empty is drawn as one placeholder no-break space; any other text, spaces included, is the
+ *  session's, the document's spaces or spaces typed since (issue #1940). */
+function paddingOf(block: HTMLElement): { start: number; end: number } {
+  return committedPadding.get(block) ?? { start: committedTexts.get(block) === "\u00a0" ? 1 : 0, end: 0 };
+}
+
+/** How many spaces `text` starts with: tabs and line breaks are text, not padding. */
+function leadingSpaceCount(text: string): number {
+  return text.length - text.replace(LEADING_SPACES, "").length;
+}
+
+/** Whether the session holds none of `block`'s committed text `old`: it is empty, or all of it padding (`paddingOf`),
+ *  as the placeholder an empty paragraph is drawn with. */
+function holdsNoText(block: HTMLElement, old: string): boolean {
+  return trimSpaces(old).length === 0 && old.length <= paddingOf(block).start;
+}
 
 /**
- * How far `block`'s DOM content text is offset from, and longer than, its committed form. Its leading spaces are left
- * out only where its text goes in from its start (`rewritesFromStart`), which drops them: a block whose committed text
- * is only spaces, as the placeholder an empty paragraph shows, and one committed that way since it was drawn. Anywhere
- * else they are the session's text, as the space after a footnote's number (issue #1925).
+ * Whether the next commit of block `el`, whose committed text is `old`, rewrites the paragraph from its start, rather than
+ * replacing spans of its text (`commitText`): the session holds none of its text (`holdsNoText`), and the paragraph holds
+ * nothing a rewrite would lose: a field (even one whose cached result is empty), a picture once its placeholder became the
+ * caret's break (`placeholderSpaceToBreak`), the head of a paragraph the page view split, or a link of the document's whose
+ * text is only white space (#1933). Every offset a command sends before that commit is measured the same way
+ * (`trimBounds`, issue #1940).
+ */
+function rewritesFromStart(el: HTMLElement, old: string): boolean {
+  const pictured = livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE);
+  // A plain, empty paragraph can take literal text and breaks through the span API.
+  // Markdown would trim spaces at the edges and before line breaks (#1961).
+  // Keep the markdown path for authored direction marks, which offsets ignore.
+  if (!old && !BIDI_MARK_RE.test(el.textContent ?? "") && holdsOnlyPlainText(el, true)) return false;
+  return holdsNoText(el, old) && !liveFields(el).length && (!pictured || old.length > 0)
+    && el.dataset.docxSplitParagraph !== "true" && !holdsDocumentLink(el);
+}
+
+/** How many of the spaces `text`, `block`'s text as committed or as the page shows it, starts and ends with were dropped by
+ *  a commit that rewrote the paragraph from its start (`committedPadding`): the session's text is `text` without them. Only
+ *  what such a commit recorded: a lone no-break space a paragraph is drawn with is its placeholder only where its commit
+ *  rewrites it from its start (`rewritesFromStart`); in a paragraph whose commits go by spans it is the document's own, as
+ *  a link's text or a note reference's place in the text. */
+function paddedEdges(block: HTMLElement, text: string): { leading: number; trailing: number } {
+  const padding = committedPadding.get(block);
+  if (!padding) return { leading: 0, trailing: 0 };
+  const leading = Math.min(padding.start, leadingSpaceCount(text));
+  const rest = text.slice(leading);
+  return { leading, trailing: Math.min(padding.end, rest.length - rest.replace(TRAILING_SPACES, "").length) };
+}
+
+/**
+ * How far `block`'s DOM content text is offset from, and longer than, the text the session holds once it is committed.
+ * A block whose next commit rewrites it from its start (`rewritesFromStart`) loses the spaces its text starts and ends
+ * with, but one it keeps at the end. Any other block's commit goes by spans, and leaves out only its padding (`paddedEdges`):
+ * every other space it shows is the session's, as the space after a footnote's number (issue #1925), a paragraph of the
+ * document's spaces, spaces typed at the start of a list item, or spaces typed after a paragraph's only picture or field
+ * (issue #1940).
  */
 function trimBounds(block: HTMLElement): { leading: number; trimmedLen: number } {
   const content = blockContentText(block);
-  const fromStart = committedFromStart.has(block) || trimSpaces(committedTexts.get(block) ?? "").length === 0;
-  const leading = fromStart ? content.length - content.replace(LEADING_SPACES, "").length : 0;
-  return {
-    leading,
-    // Mirrors serializeInlineMarkdown: trailing whitespace dropped (as the placeholder space after a lone break, which
-    // the session does not hold either), plus the one trailing space a commit keeps.
-    trimmedLen: content.slice(leading).replace(TRAILING_SPACES, "").length + (keepsTrailingSpace(block) ? 1 : 0),
-  };
+  if (rewritesFromStart(block, committedTexts.get(block) ?? "")) {
+    const leading = leadingSpaceCount(content);
+    // Mirrors serializeInlineMarkdown: trailing whitespace dropped, plus the one trailing space a commit keeps.
+    return { leading, trimmedLen: content.slice(leading).replace(TRAILING_SPACES, "").length + (keepsTrailingSpace(block) ? 1 : 0) };
+  }
+  const { leading, trailing } = paddedEdges(block, content);
+  return { leading, trimmedLen: content.length - leading - trailing };
 }
 
 /**
@@ -3230,8 +3404,10 @@ function caretOnEdgeLine(block: HTMLElement, down: boolean): boolean {
   if (text.endsWith("\n") && caret === text.length) return down;
   if (down && text.endsWith("\n")) return false;
   const at = down ? (caret > 0 && text[caret - 1] !== "\n" ? caret - 1 : caret) : Math.min(caret, text.length - 1);
-  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, down);
-  const [mine, edge] = [box(at), box(down ? text.length - 1 : 0)];
+  const box = (offset: number, last: boolean) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, last);
+  // In a field atom the caret's line is the field's last when the caret is after it and its first when before it; the
+  // block's edge line is its last going down and its first going up.
+  const [mine, edge] = [box(at, at < caret), box(down ? text.length - 1 : 0, down)];
   if (!mine || !edge) return false;
   return Math.min(mine.bottom, edge.bottom) - Math.max(mine.top, edge.top) > Math.min(mine.height, edge.height) / 2;
 }
@@ -3314,33 +3490,44 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   sel.addRange(range);
 }
 
-/** Whether the collapsed caret in `block` is right before a tracked deletion shown inline, with no text between. */
-function caretBeforeDeletion(block: HTMLElement): boolean {
+/** What Enter just before it moves into the new paragraph with the text after it, and what the caret goes before at the
+ *  start of a block that starts with it (`placeCaretAtStart`): a tracked deletion shown inline, a note citation. */
+const LEADING_ISLAND_SELECTOR = `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}`;
+
+/**
+ * The side of the content at the collapsed caret's offset in `block` that takes no room in the text and holds no caret
+ * (`islandsAt`: a tracked deletion shown inline, a picture, a field that shows nothing, a note citation) a split there
+ * keeps it on. The offset names every side of that content (issue #1958). With the caret before all of it, "before" takes
+ * it into the new paragraph with the text after it, as Enter before a deletion does (issue #1926); with any of it before
+ * the caret, "after" keeps it all at the end of the paragraph, as Enter after a footnote's citation keeps the citation in
+ * Word: a paragraph mark cannot go between two of them, and each stays with the text it follows. With none of it at the
+ * caret, the side of a picture page view draws outside the paragraph (`promotedPictureSide`), else undefined.
+ */
+function splitSideAt(block: HTMLElement): "before" | "after" | undefined {
   const selection = block.ownerDocument.defaultView?.getSelection();
-  if (!selection?.isCollapsed || !selection.rangeCount) return false;
-  const { startContainer: node, startOffset: offset } = selection.getRangeAt(0);
-  if (!block.contains(node) || (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset)))) return false;
-  const next = nodeAfter(block, node, offset);
-  return !!(next?.nodeType === 1 ? next as Element : next?.parentElement)?.closest(RENDERED_TEXT_DELETION_SELECTOR);
+  const caret = selection?.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (!caret || !block.contains(caret.startContainer)) return undefined;
+  const { here, before } = islandsAt(block, caret);
+  return !here.length ? promotedPictureSide(block) : before ? "after" : "before";
 }
 
 /**
- * Place the caret at the start of `block`'s text before the tracked deletion it starts with, as Word does after Enter
- * just before the deletion (issue #1926): offset 0 alone does not tell that side from the other, and in a block whose
- * text is all deleted it named the block's end. A list item's number stays before it. Where something that takes no
- * place in the text comes first (a picture, a field that shows nothing), or the deletion is inside an insertion, whose
- * start the session cannot put text before, the caret goes to offset 0 as before.
+ * Place the caret at the start of `block`'s text before the tracked deletion or the note citation it starts with, as
+ * Word does after Enter just before it (issues #1926, #1940): offset 0 alone does not tell that side from the other, and
+ * in a block whose text is all deleted it named the block's end. A list item's number stays before it. Where something
+ * that takes no place in the text comes first (a picture, a field that shows nothing), or the deletion or citation is
+ * inside an insertion, whose start the session cannot put text before, the caret goes to offset 0 as before.
  */
 function placeCaretAtStart(block: HTMLElement): void {
-  const deletion = block.querySelector(RENDERED_TEXT_DELETION_SELECTOR);
-  const parent = deletion?.parentNode;
+  const island = block.querySelector(LEADING_ISLAND_SELECTOR);
+  const parent = island?.parentNode;
   const selection = block.ownerDocument.defaultView?.getSelection();
-  const before = (other: Element) => !!(other.compareDocumentPosition(deletion!) & Node.DOCUMENT_POSITION_FOLLOWING);
-  if (!deletion || !parent || !selection || !block.isConnected || deletion.closest("ins")
-    || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)) !== 0
+  const before = (other: Element) => !!(other.compareDocumentPosition(island!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (!island || !parent || !selection || !block.isConnected || island.closest("ins")
+    || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, island)) !== 0
     || livePictures(block).some(before) || liveFields(block).some(before)) return placeCaretAtOffset(block, 0);
   block.focus();
-  if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)))
+  if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, island)))
     placeCaretAtOffset(block, 0);
 }
 
@@ -3689,20 +3876,41 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
-/** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
- *  place in the text, so that offset alone does not tell which side of one the caret is on. */
+/** The islands of `block` (`islandsIn`: shown deletions, pictures, fields that show no text, note citations) at the
+ *  collapsed `caret`'s offset, and how many of them stand before it. They take no place in the text, so that offset
+ *  alone does not tell which side of one the caret is on. The offsets are the session's: the spaces the page shows
+ *  before the text that the session does not hold (`trimBounds`) are left out. */
+function islandsAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
+  const { leading } = trimBounds(block);
+  const unpadded = (offset: number) => Math.max(0, offset - leading);
+  const at = unpadded(contentOffsetOf(block, caret.startContainer, caret.startOffset));
+  const here = islandsIn(block).filter((island) => unpadded(elementOffset(block, island)) === at);
+  return { here, before: here.filter((island) => caret.comparePoint(island, 0) < 0).length };
+}
+
+/** How many of `block`'s islands at the collapsed `caret`'s offset stand before it (`islandsAt`). */
+function islandsBefore(block: HTMLElement, caret: Range): number {
+  return islandsAt(block, caret).before;
+}
+
+/** (dAHKxodus fork) How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it: the
+ *  paste's `picturesBefore` (pictures only, as the engine counts them there). */
 function picturesBefore(block: HTMLElement, caret: Range): number {
   const at = contentOffsetOf(block, caret.startContainer, caret.startOffset);
   return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
 }
 
-/** Put the collapsed caret of `block` at content offset `at`, past the first `pictures` of its pictures there
- *  (`picturesBefore`). */
-function placeCaretPast(block: HTMLElement, at: number, pictures = 0): void {
+/** Put the collapsed caret of `block` at content offset `at`; given `islands` (`islandsBefore`), with that many of the
+ *  islands there before it. The offset names every side of the islands at it, and offset 0 lands after a picture the
+ *  paragraph starts with: a caret that lands with another count moves just after the last of its islands, or before
+ *  the first when it had none. One that lands right stays, so nothing else at the offset is crossed. */
+function placeCaretPast(block: HTMLElement, at: number, islands?: number): void {
   selectRange(block, at, 0);
-  const picture = pictures ? livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[pictures - 1] : null;
-  if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
-    Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (islands === undefined || !selection?.rangeCount) return;
+  const { here, before } = islandsAt(block, selection.getRangeAt(0));
+  const island = before === islands ? undefined : islands ? here[islands - 1] : here[0];
+  if (island) selection.collapse(island.parentNode!, Array.prototype.indexOf.call(island.parentNode!.childNodes, island) + (islands ? 1 : 0));
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
@@ -3952,10 +4160,18 @@ export class DocxEditor {
    *  focus has gone to a dialog that stays open beside the document (Cross-reference).
    *
    *  Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then
-   *  and the pictures at that offset it was after (`picturesBefore`), for the same controls: a format they apply to the
+   *  and the islands at that offset it was after (`islandsBefore`), for the same controls: a format they apply to the
    *  whole paragraph puts the caret back there (`showFormatted`), read through that block, which a commit on blur may
    *  have drawn again since. */
-  private lastCaret: { unid: string; offset: number; pictures: number; block: HTMLElement } | null = null;
+  private lastCaret: { unid: string; offset: number; islands: number; block: HTMLElement } | null = null;
+
+  /** The column a run of ArrowUp/ArrowDown steps keeps (issue #1940): the caret's x where the run began, the point the last
+   *  step left the caret at, and that point's x then (`left`), so a caret moved since, or a page laid out anew (a zoom, a
+   *  resize), starts a new run (`verticalColumn`). `node` is null just after a step the browser takes itself, between the
+   *  lines of one paragraph, until the point it lands at is read (`followVerticalGoal`, or the next step). Keep the
+   *  key event until then because a host can still cancel the step as the event bubbles. */
+  private verticalGoal: { x: number; node: Node; offset: number; left: number }
+    | { x: number; node: null; key: KeyboardEvent } | null = null;
 
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
@@ -4331,6 +4547,7 @@ export class DocxEditor {
     this.shadeMixedSelection();
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     if (!sel || sel.rangeCount === 0) return; // no selection info — keep the cache as-is
+    this.followVerticalGoal(sel);
     const range = sel.getRangeAt(0);
     const startBlock = this.editableBlockOf(range.startContainer);
     const endBlock = this.editableBlockOf(range.endContainer);
@@ -4346,7 +4563,7 @@ export class DocxEditor {
       const unid = block.getAttribute("data-anchor");
       if (unid && block.contains(range.startContainer))
         this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset),
-          pictures: picturesBefore(block, range), block };
+          islands: islandsBefore(block, range), block };
       return;
     }
     if (
@@ -4409,6 +4626,7 @@ export class DocxEditor {
 
   /** Start tracking a normal primary-button text drag inside one editable block. */
   private readonly onMouseDown = (event: MouseEvent): void => {
+    this.verticalGoal = null;    // a click ends a run of vertical steps, wherever it puts the caret
     if (this.closed || !this.options.editable) return;
     if (this.textBoxMouseDown(event)) return;
     if (this.pictureMouseDown(event)) return;
@@ -5434,8 +5652,13 @@ export class DocxEditor {
     // A block only partly in view keeps its handle, pulled to the edge it is disappearing past.
     const top = rect.top
       + (unit.tagName === "TABLE" ? 6 : Math.max(0, (rect.height - BLOCK_HANDLE_HEIGHT) / 2));
+    // A list item's number hangs left of its paragraph's box: the handle goes left of the number, which a click puts the
+    // caret beside (#1928), rather than over it, where a click on the number opened the move menu (issue #1940). A hidden
+    // number (w:vanish) is drawn with no height and moves nothing.
+    const number = listMarkerOf(unit)?.getBoundingClientRect();
+    const left = number && number.width > 0 && number.height > 0 ? Math.min(rect.left, number.left) : rect.left;
     handle.style.left = `${clampToRange(
-      rect.left - (BLOCK_HANDLE_WIDTH + BLOCK_HANDLE_GAP),
+      left - (BLOCK_HANDLE_WIDTH + BLOCK_HANDLE_GAP),
       clip.left,
       clip.right - BLOCK_HANDLE_WIDTH,
     )}px`;
@@ -6830,16 +7053,24 @@ export class DocxEditor {
 
   /**
    * A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
-   * (issue #1887). It becomes the break Chromium itself holds the caret with on a line that shows nothing, which no
-   * offset or commit counts (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886):
-   * text typed after the fields is measured right by every command before it is committed, and nothing has to take the
-   * space out by script later, which put the browser's own undo history out of step with the page.
+   * (issue #1887), as does one that shows nothing but line breaks or a floating picture (issue #1940). It becomes the
+   * break Chromium itself holds the caret with on a line that shows nothing, which no offset or commit counts
+   * (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886): text typed after the
+   * fields, the break or the picture is measured right by every command before it is committed, its leading spaces
+   * included, and nothing has to take the space out by script later, which put the browser's own undo history out of
+   * step with the page. An empty paragraph with inline formatting keeps its placeholder so typing inherits that formatting. Its text goes in from its start
+   * (`rewritesFromStart`), which drops it, and every offset a command sends before then is measured without it
+   * (`trimBounds`).
    */
   private placeholderSpaceToBreak(el: HTMLElement): void {
-    if (liveFields(el).length === 0) return;
-    const fullId = this.anchorIdOf(el);
+    if (!/[\u00a0 ]$/.test(stripBidi(el.textContent ?? ""))) return; // the placeholder is the last thing drawn
     const text = blockContentText(el);
-    if (!fullId || !/[\u00a0 ]$/.test(text)) return;
+    const before = text.slice(0, -1);
+    if (!/[\u00a0 ]$/.test(text) || !(liveFields(el).length > 0 || /^\n+$/.test(before)
+      || (before === "" && (livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE)
+        || holdsOnlyPlainText(el))))) return;
+    const fullId = this.anchorIdOf(el);
+    if (!fullId) return;
     let space: Text | null = null;
     const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -6848,11 +7079,18 @@ export class DocxEditor {
     }
     if (!space || !/^[\u00a0 ]$/.test(stripBidi(space.data)) || this.sessionTextOf(fullId) !== text.slice(0, -1)) return;
     const original = space.data;
-    space.data = original.replace(/[\u00a0 ]/, "");
     const placeholder = el.ownerDocument.createElement("br");
-    el.append(placeholder);
-    if (isPlaceholderBreak(placeholder) && blockContentText(el) === text.slice(0, -1)) return;
-    placeholder.remove();
+    // Keep the caret in the empty run so typed text inherits its font and
+    // the first span remains the run the user can select.
+    const inRun = !before && original.length === 1 && space.parentElement?.tagName === "SPAN";
+    if (inRun) space.replaceWith(placeholder);
+    else {
+      space.data = original.replace(/[\u00a0 ]/, "");
+      el.append(placeholder);
+    }
+    if (isPlaceholderBreak(placeholder) && blockContentText(el) === before) return;
+    if (inRun) placeholder.replaceWith(space);
+    else placeholder.remove();
     space.data = original;
   }
 
@@ -6964,6 +7202,11 @@ export class DocxEditor {
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);
+    // A single no-break space can also be the paragraph's entire authored text. Only this ambiguous
+    // baseline needs a session lookup. Record zero padding so commands and typing keep that character.
+    if (committedTexts.get(el) === "\u00a0" && this.sessionTextOf(this.anchorIdOf(el) ?? "") === "\u00a0") {
+      committedPadding.set(el, { start: 0, end: 0 });
+    }
     el.addEventListener("focus", () => {
       this.activeBlock = el;
       // Follow the caret's section so a cover-page-plus-body document shows the stories that
@@ -7119,7 +7362,12 @@ export class DocxEditor {
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
     if (this.cellSel && this.cellSelectionKey(ev)) return;
+    // Any key but a vertical step ends a run of steps, so the next one starts from the caret's own column.
+    const vertical = (ev.key === "ArrowUp" || ev.key === "ArrowDown")
+      && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing;
+    if (!vertical) this.verticalGoal = null;
     if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
+    if (vertical) this.keepColumnThroughBrowserStep(el, ev);
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
     moveAcrossFieldAtom(el, ev);
@@ -7135,6 +7383,7 @@ export class DocxEditor {
         if (at !== null) collapseAtContentOffset(el, sel, at);
       }
     }
+    moveToLineEnd(el, ev);
     // Common formatting / history shortcuts.
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       const k = (ev.key ?? "").toLowerCase();
@@ -7325,10 +7574,8 @@ export class DocxEditor {
    *  it with: inside a table cell only one of the same cell, and never a table cell's paragraph
    *  from outside the table; inside a text box only one of the same box. */
   private joinableNeighbour(el: HTMLElement, step: -1 | 1): HTMLElement | null {
-    // (a text box's paragraphs join only each other; page view lifts the box among the text's)
-    const box = textBoxOf(el);
-    const all = Array.from(this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
-      .filter((b) => textBoxOf(b) === box);
+    // Among its story's blocks: page view shows a header or footer opened in place among the body's (#1961).
+    const all = this.storyBlocks(el);
     const i = all.indexOf(el);
     const other = i < 0 ? null : all[i + step] ?? null;
     if (!other) return null;
@@ -7439,9 +7686,17 @@ export class DocxEditor {
   private splitAtCaret(el: HTMLElement): void {
     if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
-    // The session moves a tracked deletion at the split into the new paragraph, whichever side of it the caret was on:
-    // the caret goes back to that side (issue #1926).
-    const beforeDeletion = caretBeforeDeletion(el);
+    // Content at the split that holds no caret stays on the side of the caret it was on: after it, at the end of this
+    // paragraph (issue #1958); before it, it goes into the new one, and the caret goes back to its side there (issues
+    // #1926, #1940).
+    const side = splitSideAt(el);
+    const placeCaret = (block: HTMLElement) => {
+      if (side !== "before") return placeCaretAtOffset(block, 0);
+      placeCaretAtStart(block);
+      // Before a picture or a field that shows nothing the new paragraph starts with too (#1961): offset 0 is after one.
+      const selection = block.ownerDocument.defaultView?.getSelection();
+      if (selection?.rangeCount && islandsBefore(block, selection.getRangeAt(0)) > 0) placeCaretPast(block, 0, 0);
+    };
     const unid = el.getAttribute("data-anchor");
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
@@ -7455,7 +7710,7 @@ export class DocxEditor {
     // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost), measured after the
     // sync.
     const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
-    const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
+    const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset, side ?? ""));
     if (!res.success) return;
     const first = res.modified?.[0];
     const second = res.created?.[0];
@@ -7470,8 +7725,7 @@ export class DocxEditor {
       const band = this.region?.bandOf(el);
       this.refreshAfter(el, idx + 1, false);
       const created = band ? band.querySelector<HTMLElement>(`[data-hf-anchor="${second.id}"]`) : this.activeBlock;
-      if (created && beforeDeletion) placeCaretAtStart(created);
-      else if (created && band) placeCaretAtOffset(created, 0);
+      if (created && (side === "before" || band)) placeCaret(created);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
     }
@@ -7495,8 +7749,7 @@ export class DocxEditor {
     this.wireBlock(firstEl);
     this.wireBlock(secondEl);
     if (inBand) this.region!.afterStoryEdit(secondEl);
-    if (beforeDeletion) placeCaretAtStart(secondEl);
-    else placeCaretAtOffset(secondEl, 0);
+    placeCaret(secondEl);
     this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
   }
 
@@ -7622,7 +7875,7 @@ export class DocxEditor {
     try {
       // A paragraph that was empty takes its text from its start: the session's text is the page's without the
       // placeholder space before it.
-      const shift = this.rewritesFromStart(el, old, fullId) ? (next.match(LEADING_SPACES)?.[0].length ?? 0) : 0;
+      const shift = rewritesFromStart(el, old) ? leadingSpaceCount(next) : paddedEdges(el, next).leading;
       let result: EditResultLite | null = null;
       if (pictures.length) {
         result = this.removePictures(el, fullId, pictures);
@@ -7750,18 +8003,6 @@ export class DocxEditor {
         + "whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image" });
   }
 
-  /** Whether the text of an edit of block `el` (session block `fullId`), whose committed text is `old`, goes in from the
-   *  paragraph's start rather than as spans of its text: see `commitText`. */
-  private rewritesFromStart(el: HTMLElement, old: string, fullId: string): boolean {
-    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    return trimSpaces(old).length === 0 && !liveFields(el).length
-      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
-      && el.dataset.docxSplitParagraph !== "true"
-      // A link the document has, whose text is only white space, is the session's: the text goes in beside it, and the
-      // link stays as it is, its address never read back from the page (#1933).
-      && !holdsDocumentLink(el);
-  }
-
   /**
    * Give the session what a paste, a drop or a host's `insertHTML` brought beyond its text, once that text is committed to
    * block `fullId` (issue #1911): the bold and italic the page shows on the inserted text where the session's runs differ
@@ -7872,18 +8113,21 @@ export class DocxEditor {
     gone: [HTMLElement, number, number][]): EditResultLite | null {
     if (old === next && !gone.length) return null;
 
-    // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
-    // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
+    // A baseline the session holds none of (`holdsNoText`) means the paragraph was (or rendered as)
+    // empty, so the typed text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
     // field in a tool-generated footer) or a picture (issue #1906): that is content, and the
     // span path below keeps it while inserting the typed text beside it. A field inside a
     // rendered tracked deletion is not the paragraph's content (issue #1887). An empty split
     // head likewise needs a span insertion so the authored break and the content on later
     // pages survive. A paragraph showing only a floating picture renders the placeholder space,
-    // which the session does not hold: the text goes in at its start, and the picture stays.
+    // which the session does not hold; where it is still drawn (`placeholderSpaceToBreak` usually makes
+    // it the caret's break), the text goes in at its start, and the picture stays.
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    if (this.rewritesFromStart(el, old, fullId)) {
-      // The spaces before its text are then not the session's (`trimBounds`), until the block is drawn again.
-      committedFromStart.add(el);
+    if (rewritesFromStart(el, old)) {
+      // The spaces its text starts and ends with, but one kept at the end, are then not the session's (`committedPadding`),
+      // until the block is drawn again.
+      const ending = next.length - next.replace(TRAILING_SPACES, "").length;
+      committedPadding.set(el, { start: leadingSpaceCount(next), end: ending - (ending && keepsTrailingSpace(el) ? 1 : 0) });
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
       // the paragraph holds a bookmark; an untracked rewrite would discard a shown deletion. The
@@ -7891,25 +8135,24 @@ export class DocxEditor {
       // break or inline formatting.
       const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
       const typed = trimSpaces(next) + (keepsTrailingSpace(el) ? " " : "");
-      // The side of a shown deletion the text was typed on. A whole-paragraph rewrite would put
-      // it after the deletion whichever side that was, so plain text goes in as a span insertion
-      // on its own side; a line break or inline formatting still needs the rewrite.
+      // The side of a shown deletion, or of other content that holds no caret (`islandsIn`), the
+      // text was typed on. A whole-paragraph rewrite would put it after the deletion whichever side
+      // that was, so plain text goes in as a span insertion on its own side; a line break or inline
+      // formatting still needs the rewrite.
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
-      const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
+      const besideIsland = side !== undefined && holdsOnlyPlainText(el);
       // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
       const breaksOnly = /^\n+$/.test(typedText);
-      if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
-        // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
-        // Taken from `typed`, which keeps a trailing space the commit keeps: breaks followed by that space are not at the end,
-        // and the markdown already holds them.
-        const breaks = typed.slice(trimTrailing(typed, "\n").length);
+      if (!pictured && !besideIsland && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+        // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step. Only those
+        // the markdown sent leaves off are added: a space typed on the line after them keeps them in it (issue #1940).
+        const markdown = serializeInlineMarkdown(el);
+        const sent = trimTrailing(markdown, "  \n");
+        const breaks = "\n".repeat((markdown.length - sent.length) / 3);
         const bridge = this.exports.DocxSessionBridge;
         const tx = breaks && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
-        let whole = this.parseEdit(
-          bridge.ReplaceText(this.handle, fullId, trimTrailing(serializeInlineMarkdown(el), "  \n")),
-          { expectRejection: true },
-        );
+        let whole = this.parseEdit(bridge.ReplaceText(this.handle, fullId, sent), { expectRejection: true });
         const held = whole.success && breaks ? this.sessionTextOf(whole.modified?.[0]?.id ?? fullId) : null;
         if (held !== null) {
           whole = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, whole.modified?.[0]?.id ?? fullId, held.length, 0, breaks),
@@ -7929,11 +8172,24 @@ export class DocxEditor {
       );
     }
 
+    // A paragraph committed from its start and not drawn again since still shows the spaces that commit dropped
+    // (`paddedEdges`): the session holds its text without them, so the edit is measured without them too (issue #1940).
+    // `lead` is where the session's text starts on the page.
+    const was = paddedEdges(el, old), now = paddedEdges(el, next), lead = now.leading;
+    if (was.leading || was.trailing || now.leading || now.trailing) {
+      old = old.slice(was.leading, old.length - was.trailing);
+      next = next.slice(now.leading, next.length - now.trailing);
+      fields = fields.map(([field, at, n]) => [field, at - was.leading, n]);
+      gone = gone.map(([field, at, n]) => [field, at - was.leading, n]);
+      if (old === next && !gone.length) return null;
+      committedPadding.set(el, { start: now.leading, end: now.trailing });
+    }
+
     // The edit as spans of the committed text, each to be replaced by text of `next`: one per part between the field
     // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
     // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
     // character of its counted text is matched with the same character beside it or typed in its place.
-    let spans = editSpans(el, old, next, fields, alive);
+    let spans = editSpans(el, old, next, fields, alive, lead);
     if (!spans) {
       const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
@@ -7947,7 +8203,7 @@ export class DocxEditor {
     if (!spans.length) return null;
 
     // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.
-    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, old, fields, alive, ...spans[0]);
+    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, old, fields, alive, ...spans[0], spans[0][0] + lead);
     const bridge = this.exports.DocxSessionBridge;
     const tx = bridge.BeginTransaction?.(this.handle);
     let text = old, id = fullId, result: EditResultLite | null = null;
@@ -7963,7 +8219,7 @@ export class DocxEditor {
     let made = false;
     try {
       for (const [k, [start, len, middle]] of Array.from(spans.entries()).reverse()) {
-        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k]);
+        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k] + lead);
         if (!result?.success) return result;
         id = result.modified?.[0]?.id ?? id;
         text = text.slice(0, start) + middle + text.slice(start + len);
@@ -8048,6 +8304,11 @@ export class DocxEditor {
         { expectRejection: true }, // a refusal here only selects the fallback below
       );
       if (inserted.success) return inserted;
+      // With no text held there is no neighbour to anchor on: the refusal stands, and is reported (review of #1966).
+      if (!held) {
+        this.reportEditFailure(inserted.error);
+        return inserted;
+      }
       if (start > 0) { start -= 1; len = 1; middle = held[start] + middle; }
       else { len = 1; middle = middle + held[0]; }
     }
@@ -8079,7 +8340,26 @@ export class DocxEditor {
         this.showAgain(el, ref, true, caretOffsetIn(el), !shownAgain);
         return undefined;
       }
+      const added = pastedInto.has(el) ? addedPictures(el, committedPictures.get(el) ?? []) : [];
       markCommitted(el);
+      if (added.length) {
+        // A paste left on screen still has clipboard sizing. Remember the session's rendered size
+        // for later removal checks, including when a neighbouring picture is the one removed.
+        const rendered = this.renderInto(id);
+        const shown = committedPictures.get(el)!;
+        const held = rendered ? livePictures(rendered) : [];
+        if (rendered && shown.length === held.length) {
+          for (const [picture] of added) {
+            const i = shown.findIndex(([other]) => other === picture);
+            const saved = held[i];
+            if (saved && elementOffset(rendered, saved) === shown[i][1]
+              && saved.getAttribute("src") === picture.getAttribute("src")
+              && saved.getAttribute("alt") === picture.getAttribute("alt")) {
+              pastedPictureSizes.set(picture, pictureSize(saved));
+            }
+          }
+        }
+      }
       return id;
     } finally {
       this.reportFinishedCommit();
@@ -8223,7 +8503,7 @@ export class DocxEditor {
       const range = el.ownerDocument.createRange();
       // With nothing before it, at the very start, past a list item's number: the text's own first place is past any note
       // citation and markers there, so inside a link starting there.
-      const number = el.querySelector(":scope > [data-list-marker]");
+      const number = listNumberParts(el).pop();
       const { node, offset } = at > 0 ? contentPositionIn(el, at) : number
         ? { node: el, offset: Array.prototype.indexOf.call(el.childNodes, number) + 1 } : { node: el, offset: 0 };
       range.setStart(node, offset);
@@ -8305,6 +8585,20 @@ export class DocxEditor {
     if (!this.options.paginated) return false;
     const id = this.anchorIdOf(el);
     return el.dataset.docxSplitParagraph === "true" || (!!id && this.hostsPromotedDrawing(id));
+  }
+
+  /** Whether `block` is the first part of a paragraph the page view splits across pages whose later part holds text: the
+   *  session holds more of the paragraph's text than the block showed when it was last drawn or committed (text typed
+   *  since is not the session's yet), or cannot say. A field counts what it shows there, not all the text it counts,
+   *  as one whose result runs over the break shows the rest on the next page. A paragraph holding only a page break is
+   *  split too, with nothing after it, and one whose picture the page placed outside it is not split. */
+  private continuesOnNextPage(block: HTMLElement): boolean {
+    if (block.dataset.docxSplitParagraph !== "true") return false;
+    const id = this.anchorIdOf(block);
+    const held = id ? this.sessionTextOf(id) : null;
+    const unshown = liveFields(block).reduce((sum, field) => sum + Math.max(0, stripBidi(fieldText(field)).length - stripBidi(field.textContent ?? "").length), 0);
+    return held === null
+      || held.trim().length > (committedTexts.get(block) ?? blockContentText(block)).trim().length - unshown;
   }
 
   /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */
@@ -8401,10 +8695,7 @@ export class DocxEditor {
 
   /** The editable block immediately before `el` within its own root, or null. */
   private previousEditable(el: HTMLElement): HTMLElement | null {
-    const box = textBoxOf(el);
-    const all = Array.from(
-      this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    ).filter((b) => textBoxOf(b) === box);
+    const all = this.storyBlocks(el);
     const i = all.indexOf(el);
     return i > 0 ? all[i - 1] : null;
   }
@@ -9151,13 +9442,15 @@ export class DocxEditor {
     let at = story.indexOf(el) + (down ? 1 : -1);
     while (story[at] && scope(story[at]) !== scope(el)) at += down ? 1 : -1;
     const target = story[at];
-    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block (`spansPages`):
-    // at that edge the browser's own step stands, rather than one that skips the fragment.
-    if (!target || target.closest("table") || this.spansPages(down ? el : target)) return false;
+    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block and takes no
+    // caret: at that edge the caret stays, rather than skip the text there (`continuesOnNextPage`).
+    if (!target || target.closest("table") || this.continuesOnNextPage(down ? el : target)) return false;
     ev.preventDefault();
-    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
+    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there. A
+    // step that goes on from where the last one left the caret keeps that run's column (`verticalColumn`), so a short
+    // paragraph or line on the way does not pull the caret to its end for the rest of the run (issue #1940).
     const from = { node: sel.focusNode, offset: sel.focusOffset };
-    const x = caretRect(from)?.left;
+    const x = this.verticalColumn(from);
     target.scrollIntoView({ block: "nearest" });
     const point = this.pointOnLineOf(target, from, down, x) ?? DocxEditor.blockEdge(target, !down);
     const offset = contentOffsetOf(target, point.node, point.offset);
@@ -9165,9 +9458,52 @@ export class DocxEditor {
     // The block left commits as it loses the focus, which can draw the page again.
     target.focus({ preventScroll: true });
     const now = target.isConnected ? target : this.editableList().find((block) => block.getAttribute("data-anchor") === unid);
-    // At offset 0 the caret goes before a tracked deletion the text starts with, as at the start of the line.
+    // At offset 0 the caret goes before a tracked deletion or a note citation the text starts with, as at the start of
+    // the line.
     if (now) offset === 0 ? placeCaretAtStart(now) : placeCaretAtOffset(now, offset);
+    this.verticalGoal = null;
+    const landed = now?.ownerDocument.defaultView?.getSelection();
+    const landing = landed?.focusNode ? { node: landed.focusNode, offset: landed.focusOffset } : null;
+    const left = landing ? caretRect(landing)?.left : undefined;
+    if (x !== undefined && landing && left !== undefined)
+      this.verticalGoal = { x, node: landing.node, offset: landing.offset, left };
     return true;
+  }
+
+  /** The column a vertical step from `from` keeps: the run's (`verticalGoal`), while the caret is where the run left it and
+   *  the page shows that point where it did; else the caret's own x. */
+  private verticalColumn(from: DomSelectionPoint): number | undefined {
+    const here = caretRect(from)?.left;
+    const goal = this.verticalGoal;
+    if (!goal || here === undefined) return here;
+    if (goal.node === null) return goal.key.defaultPrevented ? here : goal.x;
+    return goal.node === from.node && goal.offset === from.offset && Math.abs(here - goal.left) < 1 ? goal.x : here;
+  }
+
+  /** Keep the run's column through a vertical step the browser takes itself, between the lines of one paragraph (issue
+   *  #1940): the browser keeps a column only within the paragraph, so a short line there would narrow the run. Where the
+   *  step lands is read when the selection changes (`followVerticalGoal`). */
+  private keepColumnThroughBrowserStep(el: HTMLElement, key: KeyboardEvent): void {
+    const sel = el.ownerDocument.defaultView?.getSelection();
+    const x = sel?.isCollapsed && sel.focusNode && el.contains(sel.focusNode)
+      ? this.verticalColumn({ node: sel.focusNode, offset: sel.focusOffset }) : undefined;
+    this.verticalGoal = x === undefined ? null : { x, node: null, key };
+  }
+
+  /** On a selection change: a run of vertical steps keeps its column only while the caret stays where the last step left
+   *  it. The point a step the browser took itself lands at becomes that place; any other change ends the run. */
+  private followVerticalGoal(sel: Selection): void {
+    const goal = this.verticalGoal;
+    const node = sel.focusNode;
+    if (!goal) return;
+    if (!sel.isCollapsed || !node || !this.editableBlockOf(node)) {
+      this.verticalGoal = null;
+    } else if (goal.node === null) {
+      const left = goal.key.defaultPrevented ? undefined : caretRect({ node, offset: sel.focusOffset })?.left;
+      this.verticalGoal = left === undefined ? null : { x: goal.x, node, offset: sel.focusOffset, left };
+    } else if (goal.node !== node || goal.offset !== sel.focusOffset) {
+      this.verticalGoal = null;
+    }
   }
 
   /** The point in `target`'s first (going down) or last (going up) line nearest the x of `from` (or `left`, read from it
@@ -9764,9 +10100,9 @@ export class DocxEditor {
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       const text = shownTextIn(block, part);
       // A selection that ends where a list item starts holds none of it, its number included.
-      const marker = numbers && !part.collapsed ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
-      const number = marker && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
-        ? listNumberText(marker) : "";
+      const parts = numbers && !part.collapsed ? listNumberParts(block) : [];
+      const number = parts.length && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
+        ? parts.map(listNumberText).join("") : "";
       const id = trimSpaces(text) ? undefined : this.anchorIdOf(block);
       return number + (id && this.sessionTextOf(id) === "" ? "" : text);
     }).join("\n");
@@ -10116,17 +10452,17 @@ export class DocxEditor {
     const kept = !span && live === null && this.lastCaret?.unid === unid ? this.lastCaret : null;
     // Past the spaces the page shows before the text that the session does not hold (`trimBounds`), but not clamped at
     // the text's end as an offset sent to the session is: every space the paragraph ends with may be its own, and the
-    // redraw puts an offset past its end at its end. Then past the pictures at that offset the caret was after.
+    // redraw puts an offset past its end at its end. Then past the islands at that offset the caret was after.
     const unpadded = (from: HTMLElement, offset: number) => Math.max(0, offset - trimBounds(from).leading);
     const caret = live !== null ? unpadded(block, live) : kept ? unpadded(kept.block, kept.offset) : null;
     const selection = block.ownerDocument.defaultView?.getSelection();
-    const pictures = live !== null && selection?.rangeCount ? picturesBefore(block, selection.getRangeAt(0)) : kept?.pictures ?? 0;
+    const islands = live !== null && selection?.rangeCount ? islandsBefore(block, selection.getRangeAt(0)) : kept?.islands ?? 0;
     let fresh: HTMLElement | null;
     if (this.affectsList(res) || force) {
       this.refreshAfter(block, this.blockIndex(block), false, remount);
       fresh = this.activeBlock;
-      if (fresh && caret !== null) placeCaretPast(fresh, caret, pictures);
-    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, pictures);
+      if (fresh && caret !== null) placeCaretPast(fresh, caret, islands);
+    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, islands);
     if (fresh && span) selectRange(fresh, span.start, span.length);
     else if (caret === null) fresh?.focus();
   }
@@ -11248,13 +11584,43 @@ export class DocxEditor {
    * block's table cannot drop text the session never got. False when the session refused the text (the block is then
    * restored from it): the history op must not run. A header/footer band outside page view is left alone: the
    * incremental repaint after an undo does not cover the bands, so typing taken back there would stay on screen; it
-   * stays pending and its blur commits it. Page view repaints by a remount, margin stories included.
+   * stays pending and its blur commits it. Page view repaints by a remount, margin stories included. With `later`, a
+   * block drawn again for a lost note citation is drawn when the caller runs the redraw it is handed, not here.
    */
-  private flushActiveBlock(): boolean {
+  private flushActiveBlock(later?: (redraw: () => void) => void): boolean {
     const block = this.activeBlock;
     if (!block?.isConnected || (this.isBandBlock(block) && !this.options.paginated)) return true;
     const fullId = this.anchorIdOf(block);
-    return !fullId || this.syncBlock(block, fullId) !== undefined;
+    if (!fullId) return true;
+    // Typing that took a note citation off the page, which the session keeps, is committed here in place, so nothing draws
+    // the block again: it is drawn again now, as a blur's commit draws it (#1924), or every later citation takes the number
+    // and the link of the note before its own (#1940). The command that flushed acts elsewhere, so the block may change.
+    const lost = lostCitation(block);
+    if (this.syncBlock(block, fullId) === undefined) return false;
+    const redraw = () => {
+      if (!lost || !block.isConnected) return;
+      const focused = block.contains(block.ownerDocument.activeElement), active = this.activeBlock;
+      const unid = active?.getAttribute("data-anchor"), inBody = !!active && !this.isBandBlock(active);
+      const selected = focused || !active ? null : selectionSpanIn(active);
+      this.showAgain(block, undefined, focused, focused ? caretOffsetIn(block) : null);
+      // Drawn after the caller's edit and without the caret, the block does not become the active one: the block the
+      // edit left active, as a replacement it selected, is still the one Undo commits first. In page view the redraw can
+      // draw the whole page again, that block with it: a body block is found again by its anchor, as a repaint puts the
+      // caret back, and what was selected in it is selected again, where the repaint puts back only a caret. A header's
+      // or footer's block is never looked for among the body's: the page's redraw closed the story it was in. The host
+      // hears of the redraw (`showAgain`) and may move the focus to its own control: it keeps it, as after `swapBlock`.
+      if (focused || !active) return;
+      const shown = active.isConnected ? active
+        : inBody ? this.editableList().find((el) => el.getAttribute("data-anchor") === unid) : undefined;
+      if (!shown) return;
+      this.activeBlock = shown;
+      const now = shown.ownerDocument.activeElement;
+      if (selected && shown !== active && (!now || now === shown.ownerDocument.body || this.container.contains(now)))
+        selectRange(shown, selected.start, selected.length);
+    };
+    if (later) later(redraw);
+    else redraw();
+    return true;
   }
 
   // ─── Header/footer region commands (no-ops unless `headerFooter` is on) ───────────────
@@ -15120,30 +15486,57 @@ export class DocxEditor {
     replacement: string,
     options: { focus?: boolean } = {},
   ): boolean {
-    const block = match.block;
-    // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
-    // can redraw the page (`swapBlock`), which rebuilds that block from the session.
-    if (this.closed || (this.activeBlock !== block && !this.flushActiveBlock()) || !block.isConnected) return false;
+    let block = match.block;
+    // A match whose block has left the page since it was found is stale: the block was drawn again, as a commit on leaving
+    // it draws it, so its text may no longer be the text the match's offsets name.
+    if (this.closed || !block.isConnected) return false;
     const text = match.expand ? match.expand(replacement) : replacement;
-    if (match.endBlock || text.includes("\r")) return this.replaceMatches([{ match, text }]) > 0;
-    const unid = block.getAttribute("data-anchor");
-    if (!unid) return false;
-    let fullId = this.anchorIdOf(block);
-    if (!fullId) return false;
-    fullId = this.syncBlock(block, fullId);
-    if (!fullId) return false;
-    const span = trimmedSpan(block, { start: match.start, length: match.length });
-    if (span.length === 0) return false;
-    const runText = streamToRunText(text);
-    const res = this.parseEdit(
-      this.exports.DocxSessionBridge.ReplaceTextAtSpan(
-        this.handle, fullId, span.start, span.length, runText,
-      ),
-    );
-    if (!res.success) return false;
-    const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
-    if (fresh && options.focus !== false) selectRange(fresh, span.start, runText.length);
-    return true;
+    if (match.endBlock || text.includes("\r")) {
+      if (this.activeBlock !== block && !this.flushActiveBlock()) return false;
+      return this.replaceMatches([{ match, text }]) > 0;
+    }
+    // The match in the session's offsets, read from the drawing it was found in: the one below can be replaced.
+    const found = trimmedSpan(block, { start: match.start, length: match.length });
+    // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
+    // can redraw the page (`swapBlock`), which rebuilds that block from the session. The flush draws that block again if
+    // it lost a note citation (#1940), which in page view can redraw the whole page: a header's or footer's match would go
+    // with the story shown live there, so for one the block is drawn again after the replacement instead.
+    const inBand = this.isBandBlock(block);
+    let redrawLater: (() => void) | undefined;
+    if (this.activeBlock !== block && !this.flushActiveBlock(inBand ? (redraw) => { redrawLater = redraw; } : undefined)) {
+      return false;
+    }
+    try {
+      // A body paragraph the flush took off the page is found again in the block now shown for it. Its text in the
+      // session is unchanged, so the match keeps its session offsets.
+      let redrawn = false;
+      if (!block.isConnected && !inBand) {
+        const anchor = block.getAttribute("data-anchor");
+        block = this.editableList().find((shown) => shown.getAttribute("data-anchor") === anchor) ?? block;
+        redrawn = true;
+      }
+      if (!block.isConnected) return false;
+      const unid = block.getAttribute("data-anchor");
+      if (!unid) return false;
+      let fullId = this.anchorIdOf(block);
+      if (!fullId) return false;
+      fullId = this.syncBlock(block, fullId);
+      if (!fullId) return false;
+      const span = redrawn ? found : trimmedSpan(block, { start: match.start, length: match.length });
+      if (span.length === 0) return false;
+      const runText = streamToRunText(text);
+      const res = this.parseEdit(
+        this.exports.DocxSessionBridge.ReplaceTextAtSpan(
+          this.handle, fullId, span.start, span.length, runText,
+        ),
+      );
+      if (!res.success) return false;
+      const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
+      if (fresh && options.focus !== false) selectRange(fresh, span.start, runText.length);
+      return true;
+    } finally {
+      redrawLater?.();
+    }
   }
 
   /** Replace every hit of `query` (read with `options`, as `find` reads it); returns how many
@@ -16503,11 +16896,11 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
-   *  its text (past the first `pictures` of the pictures there, `placeCaretPast`), the caret goes there before the host
+   *  its text (past the first `islands` of the islands there, `placeCaretPast`), the caret goes there before the host
    *  hears of the edit, so a host that moves the focus keeps it. Without `announce`, the host does not hear of it here:
    *  the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
-    announce = true, pictures = 0): HTMLElement | null {
+    announce = true, islands?: number): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
@@ -16516,7 +16909,7 @@ export class DocxEditor {
     if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
       // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
       if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
-      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, pictures);
+      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, islands);
       if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
@@ -16534,7 +16927,7 @@ export class DocxEditor {
     // The throwaway render numbers citation markers from 1 — repair in place.
     this.maybeRenumberNotes(fresh);
     if (inBand) this.region!.afterStoryEdit(fresh);
-    if (caret !== null) placeCaretPast(fresh, caret, pictures);
+    if (caret !== null) placeCaretPast(fresh, caret, islands);
     if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
     return fresh;
   }
@@ -16641,10 +17034,11 @@ export class DocxEditor {
     return all.filter((el) => !skip.has(el));
   }
 
+  /** `el`'s index among its story's blocks (`storyBlocks`): for a body block, without the blocks of a story page view
+   *  shows live inside a page box. A remount restores the focus by that index among the body's blocks, so counting such a
+   *  story's blocks in it put the caret as many blocks on. */
   private blockIndex(el: HTMLElement): number {
-    return Array.from(
-      this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    ).indexOf(el);
+    return this.storyBlocks(el).indexOf(el);
   }
 
   /**
@@ -16701,11 +17095,11 @@ export class DocxEditor {
    *  remount guard). */
   private static domKindOf(el: HTMLElement): string {
     if (el.tagName === "TABLE") return "tbl";
-    return el.querySelector(":scope > [data-list-marker]") ? "li" : "p";
+    return listMarkerOf(el) ? "li" : "p";
   }
 
   private static listMarkerText(el: Element | null): string | null {
-    const m = el?.querySelector(":scope > [data-list-marker]");
+    const m = el ? listMarkerOf(el) : null;
     return m ? m.textContent : null;
   }
 
@@ -16714,7 +17108,8 @@ export class DocxEditor {
    * {@link remount} whenever it cannot prove the patch correct. Same focus contract
    * as remount.
    */
-  private reconcile(focusIndex = -1, caretAtEnd = false): void {
+  private reconcile(focusIndex = -1, caretAtEnd = false,
+    head: { unid: string; text: string; islands: number } | null = null): void {
     this.clearCellSelection();
     // The body block the ribbon and caret are on, and where the caret is in it: a repaint that rebuilds that block (a
     // table re-rendered around the active cell, any remount) puts both back, so the next key still reaches the editor.
@@ -16724,11 +17119,12 @@ export class DocxEditor {
     const caret = index >= 0 && active!.ownerDocument.activeElement === active ? caretOffsetIn(active!) ?? 0 : null;
     const putBack = (): void => {
       if (index < 0 || active!.isConnected) return;
-      const target = this.blockAfterRepaint(before, index);
+      const target = this.blockAfterRepaint(before, index, head);
       this.activeBlock = target?.block ?? null;
       // Focus elsewhere (a ribbon button) stays there.
       if (target && caret !== null)
-        placeCaretAtOffset(target.block, target.atEnd ? blockContentText(target.block).length : caret);
+        target.islands === undefined ? placeCaretAtOffset(target.block, target.offset ?? caret)
+          : placeCaretPast(target.block, target.offset!, target.islands);
     };
     const remount = (): void => {
       this.remount(focusIndex, caretAtEnd);
@@ -16936,10 +17332,15 @@ export class DocxEditor {
 
   /**
    * The live block that stands for `before[index]` once a repaint has rebuilt it: the block with its unid (kept across
-   * edits, undo and remounts), else, when the repaint took it away (an undone Enter), the end of the nearest earlier block
-   * still there, as Word puts the caret back where the Enter was; else the block now at its position.
+   * edits, undo and remounts), else, when the repaint took it away, the end of the nearest earlier block still there.
+   * After an undo or redo that joined the caret's paragraph to the one before (`head`, read before it: an undone Enter),
+   * the caret goes where that paragraph's text ended instead, where the Enter split it, as Word puts it back (issue
+   * #1940), past the note citations and shown deletions the caret was after there (`islands`), which take no room in the
+   * text. Else the block now at its position. No `offset`: the caret keeps its own.
    */
-  private blockAfterRepaint(before: HTMLElement[], index: number): { block: HTMLElement; atEnd: boolean } | null {
+  private blockAfterRepaint(before: HTMLElement[], index: number,
+    head: { unid: string; text: string; islands: number } | null = null):
+    { block: HTMLElement; offset?: number; islands?: number } | null {
     const blocks = this.editableList();
     const byUnid = new Map<string, HTMLElement>();
     for (const el of blocks) {
@@ -16948,10 +17349,15 @@ export class DocxEditor {
     }
     for (let i = index; i >= 0; i--) {
       const live = byUnid.get(before[i].getAttribute("data-anchor") ?? "");
-      if (live) return { block: live, atEnd: i < index };
+      if (live && i === index) return { block: live };
+      if (!live) continue;
+      const joined = i === index - 1 && head?.unid === before[i].getAttribute("data-anchor")
+        && this.sessionTextOf(this.anchorIdOf(live) ?? "")?.startsWith(head.text);
+      return joined ? { block: live, offset: head!.text.length, islands: head!.islands }
+        : { block: live, offset: blockContentText(live).length };
     }
     const at = blocks[Math.min(index, blocks.length - 1)];
-    return at ? { block: at, atEnd: false } : null;
+    return at ? { block: at } : null;
   }
 
   /** The patch itself. Returns false to request the remount fallback. */

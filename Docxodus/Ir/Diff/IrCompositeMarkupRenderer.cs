@@ -182,6 +182,9 @@ internal static class IrCompositeMarkupRenderer
                 // These are live body nodes; note parts have their own id space and are rendered separately.
                 IrMarkupRenderer.ReconcileCompositeBookmarkClones(state, authors);
                 state.CompositeBookmarks = null;
+                // A field spanning paragraphs whose opening or ending paragraph a reviewer replaced keeps one begin and one end
+                // (issues #1952, #1956).
+                IrMarkupRenderer.ShareReplacedFieldCharacters(bodyEl);
                 main.PutXDocument();
 
                 // NOTE SCOPES (N-way): rewrite reviewer-sourced body note references into the base-anchored
@@ -191,6 +194,10 @@ internal static class IrCompositeMarkupRenderer
                 ReconcileUnchangedCompositeNoteMarkers(script, main, baseIr, reviewerIrs, authors, state);
                 RenderCompositeNoteScopes(script, state, main, baseIr, reviewerIrs, authors, settings, ImportReviewerRelationships);
 
+                foreach (var part in Stories(main).Where(part => part != main))
+                    if (part.GetXDocument().Root is { } story && IrMarkupRenderer.ShareReplacedFieldCharacters(story))
+                        part.PutXDocument();
+
                 // Carry each reviewer's missing styles + numbering into the base-based package (continuity for
                 // right-only styles / legal numbering referenced by cloned content). Order is reviewer index;
                 // first-writer-wins matches the two-way single-right behavior for a one-reviewer consolidate.
@@ -198,23 +205,66 @@ internal static class IrCompositeMarkupRenderer
                 // threading) into the base-based comments part — comment markers are AlwaysKeep, so they ride the
                 // composite token diff exactly as in two-way Compare and must be reconciled the same way.
                 var styleIdRemap = new StyleIdRemap();
-                foreach (var reviewer in reviewers)
+                // A list a reviewer restarted, or a list of the reviewer's own whose id another list holds, is copied
+                // under an id no document uses (issues #1949, #1955).
+                var reservedNumIds = reviewers.SelectMany(r => DefinedNumIds(r.Doc)).ToHashSet();
+                var listChanges = new List<(int Reviewer, Dictionary<int, int> Copies)>();
+                for (int r = 0; r < reviewers.Count; r++)
                 {
+                    var reviewer = reviewers[r];
                     using var revStream = new OpenXmlMemoryStreamDocument(reviewer.Doc);
                     using var wDocRev = revStream.GetMeasuredWordprocessingDocument();
+                    var before = StyleIdRemap.ChildrenSnapshot(main.StyleDefinitionsPart);
                     if (main.StyleDefinitionsPart != null &&
                         wDocRev.MainDocumentPart?.StyleDefinitionsPart != null)
                         PackageMerge.CopyMissingStylesFromOneDocToAnother(wDocRev, wDoc, styleIdRemap);
                     // The reviewer's numbering levels and comments, merged after its styles, may name a style
                     // copied under a fresh id (issue #1184).
+                    var importedIds = StyleIdRemap.ChildrenSnapshot(main.StyleDefinitionsPart).Except(before)
+                        .Where(e => e.Name == W.style).SelectMany(e => e.Descendants(W.numPr).Elements(W.numId))
+                        .Where(e => !e.Ancestors().Any(a => a.Name.LocalName.EndsWith("Change", StringComparison.Ordinal))).ToList();
                     var numberingBeforeCopy = StyleIdRemap.ChildrenSnapshot(main.NumberingDefinitionsPart);
-                    PackageMerge.CopyMissingNumberingFromOneDocToAnother(
-                        wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage());
+                    var aligned = script.ReviewerComparisons?[r] is { } comparison
+                        ? IrMarkupRenderer.CollectAlignedNumIdPairs(baseIr, reviewerIrs[r], comparison.Operations,
+                            comparison.NoteOps?.Select(note => (IEnumerable<IrEditOp>)note.Ops) ?? [])
+                        : null;
+                    var ownLists = OwnLists(main, state.ParagraphSources, r, aligned, baseIr, reviewerIrs[r],
+                        wDocRev.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument());
+                    foreach (var element in importedIds)
+                        if (int.TryParse((string?)element.Attribute(W.val), out var id) && id > 0 && !baseIr.Numbering.Nums.ContainsKey(id))
+                            ownLists.Add(id);
+                    var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
+                        wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage(), reservedNumIds: reservedNumIds,
+                        ownFromNumIds: ownLists, source: reviewerIrs[r], destination: baseIr);
                     styleIdRemap.ApplyToChildrenAddedSince(main.NumberingDefinitionsPart, numberingBeforeCopy);
+                    var ownMap = numIdMap.Where(m => ownLists.Contains(m.Key)).ToDictionary(m => m.Key, m => m.Value);
+                    var copies = new Dictionary<int, int>();
+                    var reviewerLists = reviewerIrs[r].Numbering.Nums;
+                    foreach (var (id, winner) in script.ListReviewers ?? new Dictionary<int, int>())
+                    {
+                        if (!reviewerLists.TryGetValue(id, out var list))
+                            continue;
+                        if (winner == r && numIdMap.TryGetValue(IrCompositeMerger.DefinitionList(reviewerIrs[r], id), out var copy))
+                            copies[id] = copy;
+                        // A new continuation follows the winning definition, including a
+                        // decision to keep the original. An explicit restart stays separate.
+                        foreach (var own in ownLists)
+                            if (reviewerLists.TryGetValue(own, out var instance) && instance.AbstractNumId == list.AbstractNumId &&
+                                instance.StartOverrides.Count == 0)
+                                ownMap[own] = id;
+                    }
+                    RenumberOwnLists(main, state.ParagraphSources, r, ownMap);
+                    foreach (var element in importedIds)
+                        if (int.TryParse((string?)element.Attribute(W.val), out var id) && numIdMap.TryGetValue(id, out var mapped))
+                            element.SetAttributeValue(W.val, mapped);
+                    if (importedIds.Count > 0)
+                        main.StyleDefinitionsPart!.PutXDocument();
+                    listChanges.Add((r, copies));
                     var commentsBeforeMerge = StyleIdRemap.ChildrenSnapshot(main.WordprocessingCommentsPart);
                     IrMarkupRenderer.MergeRightCommentDefinitions(main, wDocRev.MainDocumentPart, streamDoc, revStream);
                     styleIdRemap.ApplyToChildrenAddedSince(main.WordprocessingCommentsPart, commentsBeforeMerge);
                 }
+                MoveListsChangedInPlace(main, listChanges, authors, state);
 
                 // Reconcile the assembled body's comment markers (unique ids, 1:1 range pairing, exactly-one
                 // resolved definition per reference) — the multi-source analogue of the two-way NormalizeComments.
@@ -229,6 +279,8 @@ internal static class IrCompositeMarkupRenderer
 
                 // The base's and the reviewers' surviving bookmarks can share ids; renumber them unique,
                 // each start kept with its own end (issue #840).
+                if (IrMarkupRenderer.JoinCompositeBookmarks(bodyEl))
+                    main.PutXDocument();
                 BookmarkIds.MakeUnique(main);
 
                 // Declare the namespaces the reviewers' cloned content uses on the output part roots —
@@ -250,6 +302,112 @@ internal static class IrCompositeMarkupRenderer
             }
             return streamDoc.GetModifiedWmlDocument();
         }
+    }
+
+    /// <summary>The story parts whose paragraphs a consolidate renders: the body, the notes, the headers and footers.</summary>
+    private static IEnumerable<OpenXmlPart> Stories(MainDocumentPart main) =>
+        new OpenXmlPart?[] { main, main.FootnotesPart, main.EndnotesPart }
+            .Concat(main.HeaderParts).Concat(main.FooterParts).OfType<OpenXmlPart>();
+
+    /// <summary>The numId a paragraph's own live <c>w:numPr</c> names: none for a paragraph a revision deletes, which
+    /// keeps the base's.</summary>
+    private static int? LiveNumId(XElement paragraph) =>
+        paragraph.Element(W.pPr) is { } pPr && pPr.Element(W.rPr)?.Elements().Any(e => e.Name == W.del || e.Name == W.moveFrom) != true
+            ? ParagraphListId(pPr) : null;
+
+    // A style and a paragraph may spell the same decimal id differently, e.g. 01 and 1.
+    private static int? ParagraphListId(XElement pPr) =>
+        int.TryParse((string?)pPr.Element(W.numPr)?.Element(W.numId)?.Attribute(W.val), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : null;
+
+    /// <summary>
+    /// The lists of reviewer <paramref name="reviewer"/>'s own (issue #1955): the numIds the paragraphs taken from its
+    /// document name (<paramref name="sources"/>) that are not one of the base's lists. Each copy starts as the base, so
+    /// an id the base defines (<paramref name="baseIr"/>) names the base's list in every copy, and a change a
+    /// reviewer makes to such a list is decided with the base's lists. An id past them names a list only in its own copy,
+    /// so Word numbers the next list each copy adds alike, and two reviewers' new lists can both be 2; it is the base's
+    /// only when the reviewer's comparison aligns a paragraph on it with a base paragraph whose list numbers alike, as
+    /// Compare's copy reads one list across two documents.
+    /// </summary>
+    private static HashSet<int> OwnLists(MainDocumentPart main, Dictionary<XElement, int> sources, int reviewer,
+        IReadOnlyCollection<(int FromNumId, int ToNumId)>? aligned, IrDocument baseIr, IrDocument reviewerIr, XDocument? reviewerNumbering)
+    {
+        var own = new HashSet<int>();
+        if (aligned is null || reviewerNumbering is null)
+            return own;
+        // With no numbering part yet, the base has no lists, and every list the reviewer's paragraphs name is its own.
+        var numbering = main.NumberingDefinitionsPart?.GetXDocument();
+        var definitionsMatch = PackageMerge.CompareDefinitions(reviewerNumbering, reviewerIr, baseIr);
+        foreach (var id in Stories(main).SelectMany(part => part.GetXDocument().Descendants(W.p))
+                     .Where(p => sources.TryGetValue(p, out var source) && source == reviewer).Select(LiveNumId).OfType<int>().Distinct())
+            if (!baseIr.Numbering.Nums.ContainsKey(id) && !aligned.Any(pair => pair.FromNumId == id &&
+                    numbering is not null && PackageMerge.NumberAlike(reviewerNumbering, id, numbering, pair.ToNumId, definitionsMatch)))
+                own.Add(id);
+        return own;
+    }
+
+    /// <summary>Give reviewer <paramref name="reviewer"/>'s paragraphs the ids its own lists took in the consolidated
+    /// document (<paramref name="ownNumIdMap"/>). The id is renamed, not changed: the paragraph keeps the revisions it
+    /// records (issue #1955).</summary>
+    private static void RenumberOwnLists(MainDocumentPart main, Dictionary<XElement, int> sources, int reviewer,
+        Dictionary<int, int> ownNumIdMap)
+    {
+        if (ownNumIdMap.Count == 0)
+            return;
+        foreach (var part in Stories(main))
+        {
+            var changed = false;
+            foreach (var paragraph in part.GetXDocument().Descendants(W.p))
+                if (sources.TryGetValue(paragraph, out var source) && source == reviewer &&
+                    LiveNumId(paragraph) is { } id && ownNumIdMap.TryGetValue(id, out var mapped))
+                {
+                    paragraph.Element(W.pPr)!.Element(W.numPr)!.Element(W.numId)!.SetAttributeValue(W.val, mapped);
+                    changed = true;
+                }
+            if (changed)
+                part.PutXDocument();
+        }
+    }
+
+    private static void MoveListsChangedInPlace(MainDocumentPart main, List<(int Reviewer, Dictionary<int, int> Copies)> changes,
+        IReadOnlyList<string> authors, IrMarkupRenderer.RenderState state)
+    {
+        if (changes.All(c => c.Copies.Count == 0))
+            return;
+        var paragraphStyles = main.StyleDefinitionsPart?.GetXDocument().Root?.Elements(W.style)
+            .Where(style => ((string?)style.Attribute(W.type) ?? "paragraph") == "paragraph").ToList() ?? new List<XElement>();
+        var styles = paragraphStyles.GroupBy(style => (string?)style.Attribute(W.styleId) ?? "")
+            .ToDictionary(g => g.Key, g => g.First());
+        var defaultStyle = paragraphStyles.FirstOrDefault(style => (string?)style.Attribute(W._default) is "1" or "true" or "on")
+            ?.Attribute(W.styleId)?.Value;
+        int? InheritedList(XElement paragraph)
+        {
+            var styleId = (string?)paragraph.Element(W.pPr)?.Element(W.pStyle)?.Attribute(W.val) ?? defaultStyle ?? "";
+            for (var seen = new HashSet<string>(); styles.TryGetValue(styleId, out var style) && seen.Add(styleId);
+                 styleId = (string?)style.Element(W.basedOn)?.Attribute(W.val) ?? "")
+                if (style.Element(W.pPr) is { } pPr && ParagraphListId(pPr) is { } numId)
+                    return numId;
+            return null;
+        }
+        var savedAuthor = state.AuthorOverride;
+        foreach (var (reviewer, copies) in changes)
+        {
+            state.AuthorOverride = authors[reviewer];
+            IrMarkupRenderer.RebindRightNumberingReferences(main, copies, state, InheritedList);
+        }
+        state.AuthorOverride = savedAuthor;
+    }
+
+    /// <summary>Reserve every list id, including those on unused instances, skipping malformed ids as the copy does.
+    /// The destination already reserves the base's ids.</summary>
+    private static int[] DefinedNumIds(WmlDocument document)
+    {
+        using var stream = new System.IO.MemoryStream(document.DocumentByteArray, writable: false);
+        using var package = WordprocessingDocument.Open(stream, false);
+        return package.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument().Root?.Elements(W.num)
+            .Select(num => int.TryParse((string?)num.Attribute(W.numId), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : 0)
+            .ToArray() ?? [];
     }
 
     /// <summary>
@@ -733,6 +891,13 @@ internal static class IrCompositeMarkupRenderer
             IrMarkupRenderer.RenderBlockOp(op, state, sink, replacement);
             if (replacement is not null) state.ReplacementMarkerOwners = null;
         }
+        // The paragraphs this op emitted come from its source, the reviewer or the base, whose numIds they name (issue
+        // #1955). A paragraph several reviewers edit, and a table or content control several reviewers edit, take the
+        // base's paragraph properties; the blocks a reviewer contributes inside them have been claimed already.
+        bool composed = compositeOp.AuthoredRows is not null || compositeOp.AuthoredWrapperOps is not null ||
+            compositeOp.AuthoredTokens is not null;
+        for (int i = emittedFrom; i < sink.Count; i++)
+            state.ClaimParagraphs(sink[i], composed ? -1 : sourceReviewer);
         // The reviewers who left this block's text equal but added comments or bookmarks: carried into the base's copy,
         // or into another reviewer's edit of a paragraph (or its formatting) at their original-view offsets (issue #1812).
         // A block another reviewer edits otherwise, or replaces whole, keeps such a comment on a copy that still holds

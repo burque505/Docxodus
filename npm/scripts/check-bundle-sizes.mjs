@@ -265,7 +265,31 @@ const budgetsKiB = {
   // A list item drawn again after it lost a note citation (#1924) adds 53/35/44 gzip bytes over that:
   // 177.991/178.008/156.829 KiB. IIFE and the editor still hold with 0.05 KiB to spare; this gate is raised the same
   // way.
-  'embed.bundle.js': 178.1,
+  // A review of the late changes to #1927 and #1928 (a leading picture's side after a format, the caret's line in a
+  // field over two lines, only split paragraphs with text kept from ArrowUp/Down) adds 154/123/152 gzip bytes over that:
+  // 178.142/178.128/156.978 KiB. Raised the same way.
+  // A block drawn again when a command commits typing that took a note citation, and lists numbered without a styles
+  // part (#1940), add 94/69/87 gzip bytes over that: 178.233/178.195/157.063 KiB. All three gates are raised the same
+  // way.
+  // A tracked list item's number found inside its revision chrome (#1940) adds 30/34/37 gzip bytes over that:
+  // 178.263/178.229/157.099 KiB. This gate is raised the same way; the IIFE's and the editor's still hold.
+  // A review of that fix (a stale match refused, a replacement in a header opened in place made before the page is drawn
+  // again and replaceAll's made there first, the caret put back by the body's own block index) adds 155/154/145 gzip bytes
+  // over that: 178.414/178.379/157.240 KiB. All three gates are raised the same way.
+  // Keeping a replacement selected when the page is drawn again after it (#1940) adds 22/26/29 gzip bytes over that:
+  // 178.436/178.404/157.269 KiB. Only the editor's gate is raised, the same way; the embed's and the IIFE's still hold.
+  // Leaving the focus where the host moved it when that replacement is selected again (#1940) adds 35/33/36 gzip bytes
+  // over that: 178.470/178.437/157.304 KiB. Only this gate is raised, the same way; the IIFE's and the editor's still hold.
+  // The caret kept on its side of content that holds no caret (a tracked deletion, a note citation) and End past a tab
+  // (#1940) add 249/280/273 gzip bytes over that: 178.713/178.710/157.570 KiB. Raised the same way.
+  // Arrow navigation, caret restoration on undo and a drag handle clear of tracked and plain list
+  // markers (#1940) bring embed/IIFE/editor to 179.306/179.304/158.195 KiB. Round up to the next
+  // 0.1 KiB with at least 0.05 KiB to spare.
+  // Placeholder spaces and pasted picture removal (#1940) bring embed/IIFE/editor to 179.833/179.812/158.705 KiB
+  // on top of the caret changes. Keep at least 0.05 KiB free in each.
+  // Tracked list numbers, split position, text boxes and empty paragraphs (#1961).
+  // Measured 180.479/180.478/159.387 KiB for embed/IIFE/editor.
+  'embed.bundle.js': 180.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -305,7 +329,14 @@ const budgetsKiB = {
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926, above).
   // The caret after a format (#1927, above).
   // The typing and caret follow-ups (#1928, above).
-  'embed.iife.js': 178.1,
+  // The review of the late changes to #1927 and #1928 (above).
+  // A block drawn again when a command commits typing that took a note citation (#1940, above).
+  // A tracked list item's number found inside its revision chrome (#1940, above).
+  // The review of the block drawn again for a lost citation (#1940, above).
+  // The caret beside content that holds no caret, and End past a tab (#1940, above).
+  // Caret and drag handle fixes (#1940, above).
+  // Placeholder and authored spaces (#1940, above).
+  'embed.iife.js': 180.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -332,7 +363,15 @@ const budgetsKiB = {
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926): see the embed budget.
   // The caret after a format (#1927): see the embed budget.
   // The typing and caret follow-ups (#1928): see the embed budget.
-  'editor.bundle.js': 156.9,
+  // The review of the late changes to #1927 and #1928: see the embed budget.
+  // A block drawn again when a command commits typing that took a note citation (#1940): see the embed budget.
+  // A tracked list item's number found inside its revision chrome (#1940): see the embed budget.
+  // The review of the block drawn again for a lost citation (#1940): see the embed budget.
+  // A replacement kept selected when the page is drawn again after it (#1940): see the embed budget.
+  // The caret beside content that holds no caret, and End past a tab (#1940): see the embed budget.
+  // Caret and drag handle fixes (#1940, above).
+  // Placeholder and authored spaces (#1940, above).
+  'editor.bundle.js': 159.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

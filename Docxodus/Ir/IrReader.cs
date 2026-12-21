@@ -707,14 +707,16 @@ internal static class IrReader
     internal static string BookmarkEndName(XElement marker)
     {
         var id = (string?)marker.Attribute(W + "id") ?? string.Empty;
-        var names = marker.Document is { } document
-            ? BookmarkNamesById.GetValue(document, d => d.Descendants(W + "bookmarkStart")
-                .Where(s => s.Attribute(W + "id") is not null && s.Attribute(W + "name") is not null)
-                .GroupBy(s => (string)s.Attribute(W + "id")!)
-                .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W + "name")!, StringComparer.Ordinal))
-            : null;
+        var names = marker.Document is { } document ? BookmarkNames(document) : null;
         return names?.GetValueOrDefault(id) ?? "#" + id;
     }
+
+    /// <summary>The names of the bookmarks of one source part, by id, read once per part.</summary>
+    internal static Dictionary<string, string> BookmarkNames(XDocument document) =>
+        BookmarkNamesById.GetValue(document, d => d.Descendants(W + "bookmarkStart")
+            .Where(s => s.Attribute(W + "id") is not null && s.Attribute(W + "name") is not null)
+            .GroupBy(s => (string)s.Attribute(W + "id")!)
+            .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W + "name")!, StringComparer.Ordinal));
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<XDocument, Dictionary<string, string>>
         BookmarkNamesById = new();
@@ -833,6 +835,8 @@ internal static class IrReader
                 ctx.RelResolver),
             HasBlockLevelMarkers = blockLevelMarkers,
             HasParagraphSpanningField = paragraphSpanningField,
+            IsTableOfContents = (string?)sdt.Element(W + "sdtPr")?.Element(W + "docPartObj")?
+                .Element(W + "docPartGallery")?.Attribute(W + "val") == "Table of Contents",
             ContentHash = contentBuilder.Build(),
             // Phase 1 deliberately treats every envelope change as structural content, never a
             // format-only update: there is no safe pPr-like native marker for arbitrary sdt metadata.
@@ -935,7 +939,7 @@ internal static class IrReader
         // A non-hyperlink field's code and begin-state are deliberately transparent to content/token alignment:
         // the cached result is what is visible. Keep their independent structural carrier digest so a same-result
         // PAGE→NUMPAGES/REF retarget (or dirty/locked state change) is still reversible on Accept and Reject.
-        var fieldEnvelopeDigest = FieldEnvelopeDigestFor(p, processed, ctx);
+        var fieldEnvelopeDigest = FieldEnvelopeDigestFor(p, processed, ctx, out var fieldEnvelopeResidueDigest);
 
         // Resolve the auto-number marker against the LIVE package while we have it (see
         // IrParagraph.ResolvedListMarker for the rationale). RetrieveListItem returns null for
@@ -963,6 +967,7 @@ internal static class IrReader
             MarkFormat = pPr?.Element(W + "rPr") is { } markRPr ? MapRunFormat(markRPr) : null,
             InlineEnvelopeDigest = inlineEnvelopeDigest,
             FieldEnvelopeDigest = fieldEnvelopeDigest,
+            FieldEnvelopeResidueDigest = fieldEnvelopeResidueDigest,
             ResolvedListMarker = resolvedMarker,
             // The oracle's structural IsListItem verdict (numPr present inline or via the style chain,
             // numId-agnostic) — drives the emitter's trailing-blank rule for heading/Subtitle styles
@@ -1200,7 +1205,8 @@ internal static class IrReader
     /// code or state takes the whole-carrier path while a cached-result edit stays on the token path, as a
     /// run-based field's does.
     /// </summary>
-    private static IrHash FieldEnvelopeDigestFor(XElement paragraph, IReadOnlyList<IrInline> inlines, ReadContext ctx)
+    private static IrHash FieldEnvelopeDigestFor(XElement paragraph, IReadOnlyList<IrInline> inlines, ReadContext ctx,
+        out IrHash residue)
     {
         var fields = new List<XElement>();
         AppendFieldEnvelopeEntries(inlines, "", fields);
@@ -1211,9 +1217,16 @@ internal static class IrReader
         if (UnmatchedFieldCharacterTypes(paragraph).Any())
             fields.Add(new XElement("spanningField",
                 new XAttribute("unmatched", string.Join(" ", UnmatchedFieldCharacters(paragraph)))));
-        return fields.Count == 0
-            ? default
-            : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        residue = default;
+        if (fields.Count == 0)
+            return default;
+
+        var digest = IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        // Compare modeled fields separately from spanning fields and other field state.
+        int removed = fields.RemoveAll(entry => entry.Name == "field");
+        if (fields.Count > 0)
+            residue = removed == 0 ? digest : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        return digest;
     }
 
     /// <summary>
@@ -1236,13 +1249,17 @@ internal static class IrReader
 
     /// <summary>The walk behind <see cref="UnmatchedFieldCharacters"/>, lazily, so a caller that only asks whether
     /// there is one stops at the first.</summary>
-    private static IEnumerable<string> UnmatchedFieldCharacterTypes(XElement paragraph)
+    private static IEnumerable<string> UnmatchedFieldCharacterTypes(XElement paragraph) => UnmatchedFieldCharacterTypes(
+        paragraph.Descendants(W + "fldChar").Where(fldChar => fldChar.Ancestors(W + "p").FirstOrDefault() == paragraph));
+
+    /// <summary>The types of the field characters among <paramref name="fieldCharacters"/>, taken in order, that close
+    /// or separate no field begun before them, then one <c>begin</c> per field left open. Empty when the fields they
+    /// hold are whole. The redline renderer walks a stored story's characters with it (issue #1956).</summary>
+    internal static IEnumerable<string> UnmatchedFieldCharacterTypes(IEnumerable<XElement> fieldCharacters)
     {
         var depth = 0;
-        foreach (var fldChar in paragraph.Descendants(W + "fldChar"))
+        foreach (var fldChar in fieldCharacters)
         {
-            if (fldChar.Ancestors(W + "p").FirstOrDefault() != paragraph)
-                continue;
             switch ((string?)fldChar.Attribute(W + "fldCharType"))
             {
                 case "begin":
@@ -3754,7 +3771,10 @@ internal static class IrReader
                         }
                     }
 
-                    abstractNums[absId.Value] = new IrAbstractNum(absId.Value, levels);
+                    abstractNums[absId.Value] = new IrAbstractNum(absId.Value, levels)
+                    {
+                        NumStyleLink = AttrVal(absEl.Element(W + "numStyleLink")),
+                    };
                 }
                 catch (Exception e) when (IsTolerableRegistryException(e))
                 {
@@ -3798,6 +3818,7 @@ internal static class IrReader
             return new IrNumberingRegistry(nums, abstractNums)
             {
                 PartUri = numberingPart.Uri,
+                Source = root.Document,
             };
         }
         catch (Exception e) when (IsTolerableRegistryException(e))

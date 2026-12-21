@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
 using Docxodus.Ir;
+using Docxodus.Internal;
 
 namespace Docxodus.Ir.Diff;
 
@@ -69,14 +70,15 @@ internal static class IrCompositeMerger
         var scripts = rawScripts
             .Select((s, reviewer) => LowerContestedMerges(ApplyMovePlan(s, reviewer, plan), reviewer, touchers))
             .ToList();
+        var conflicts = new List<IrConflict>();
+        var nextConflictId = 1;
+        var lists = PlanListChanges(baseIr, reviewers, scripts, settings, policy, conflicts, ref nextConflictId);
         var baseOrder = BaseBlockAnchors(baseIr);
         var byBase = GroupByBaseAnchor(scripts);
         var insertsAfter = GroupInsertsByPrecedingAnchor(scripts);
         var nativeMerges = IndexNativeMerges(scripts);
 
         var ops = new List<IrCompositeOp>();
-        var conflicts = new List<IrConflict>();
-        var nextConflictId = 1;
         MergeBlockStream(baseOrder, byBase, insertsAfter, nativeMerges, reviewers, baseIr, policy, settings,
             ops, conflicts, ref nextConflictId);
 
@@ -106,7 +108,7 @@ internal static class IrCompositeMerger
             IrNodeList.From(scripts.Select((script, i) => new IrReviewerComparison(PhysicalSplitOps(script.Operations),
                 script.NoteOps is { } notes && notes.Any(n => n.Ops.Any(IsWholeSplit))
                     ? IrNodeList.From(notes.Select(n => n with { Ops = PhysicalSplitOps(n.Ops) })) : script.NoteOps,
-                IrCommentAttachments.BaseAttachments(baseIr, rawScripts[i], reviewers.Count == 1, i, attachments)))), bookmarks, attachments);
+                IrCommentAttachments.BaseAttachments(baseIr, rawScripts[i], reviewers.Count == 1, i, attachments)))), bookmarks, attachments, lists);
     }
 
     // ---- N-way note-scope merge ----
@@ -357,7 +359,11 @@ internal static class IrCompositeMerger
                 }
             }
             // A merge-consumed anchor emits no block op, but its pending inserts still slot here.
-            EmitInsertsAt(insertsAfter, anchor, reviewers, ops, suppressedRelocations);
+            bool keptOpener = policy == ConflictResolution.BaseWins && insertsAfter.ContainsKey(anchor) &&
+                ops.LastOrDefault()?.Op is { Kind: IrEditOpKind.EqualBlock, LeftAnchor: var last } && last == anchor &&
+                byBase.TryGetValue(anchor, out var edits) && edits.Any(e => e.Op.Kind == IrEditOpKind.DeleteBlock) &&
+                OpensContents(baseIr, anchor);
+            EmitInsertsAt(insertsAfter, anchor, reviewers, ops, suppressedRelocations, keptOpener);
         }
     }
 
@@ -1199,7 +1205,7 @@ internal static class IrCompositeMerger
             && baseIr.AnchorIndex.TryGetValue(anchor, out var pBlk) && pBlk is IrParagraph basePara
             && touched.All(e => IsParagraphFormatEdit(e.Op, reviewers[e.Reviewer].Ir, basePara, settings)))
         {
-            var (winner, pcid) = ComposeParagraphFormat(basePara, anchor, touched, reviewers, policy, settings, ref nextConflictId, conflicts);
+            var (winner, pcid) = ComposeParagraphFormat(basePara, anchor, touched, reviewers, baseIr.Numbering, policy, settings, ref nextConflictId, conflicts);
             if (winner < 0)
                 ops.Add(EqualOp(anchor));                                          // base format wins
             else
@@ -1449,6 +1455,11 @@ internal static class IrCompositeMerger
         return map;
     }
 
+    private static bool OpensContents(IrDocument document, string? anchor) =>
+        anchor is not null && document.AnchorIndex.GetValueOrDefault(anchor) is IrParagraph { Source.Element: { } paragraph } &&
+        paragraph.Descendants(W.instrText).FirstOrDefault()?.Value.TrimStart().StartsWith("TOC ", System.StringComparison.OrdinalIgnoreCase) == true &&
+        IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)).Contains("begin");
+
     /// <summary>
     /// Emit every reviewer's inserts slotted after <paramref name="anchor"/> (in reviewer order, then the
     /// reviewer's own insert order). Disjoint inserts from different reviewers both appear — there is no
@@ -1459,9 +1470,26 @@ internal static class IrCompositeMerger
         string anchor,
         IReadOnlyList<(string Author, IrDocument Ir)> reviewers,
         List<IrCompositeOp> ops,
-        IReadOnlySet<(int Reviewer, int MoveGroupId)>? suppressedRelocations = null)
+        IReadOnlySet<(int Reviewer, int MoveGroupId)>? suppressedRelocations = null, bool keptOpener = false)
     {
         if (!insertsAfter.TryGetValue(anchor, out var list)) return;
+        if (keptOpener || list.Count > 1)
+        {
+            bool Opening((int Reviewer, IrEditOp Op) item) => item.Op.Kind == IrEditOpKind.InsertBlock &&
+                OpensContents(reviewers[item.Reviewer].Ir, item.Op.RightAnchor);
+            if (keptOpener)
+                // A losing delete may have a separate insert for its replacement.
+                list = list.Where(item => !Opening(item)).ToList();
+            else if (list.Count(Opening) > 1)
+            {
+                // Put every reviewer's title before the entries. The opening
+                // paragraphs can then share a single begin and separator.
+                var titles = list.GroupBy(item => item.Reviewer).Where(group => group.Any(Opening))
+                    .SelectMany(group => group.TakeWhile(item => !Opening(item))).ToHashSet();
+                list = list.OrderByDescending(titles.Contains).ToList();
+            }
+        }
+        Dictionary<IrHash, int>? contents = null;
         foreach (var (rev, op) in list)
         {
             // Issue #233: a CONTESTED relocation's LOSING destination(s) must NOT land on accept — under
@@ -1473,6 +1501,17 @@ internal static class IrCompositeMerger
                 && op.Kind == IrEditOpKind.InsertBlock && op.IsMoveSource == false
                 && op.MoveGroupId is { } gid && suppressedRelocations.Contains((rev, gid)))
                 continue;
+            // A reworded contents entry often aligns as delete plus insert. A shared
+            // deletion needs just one copy of the same replacement at this position.
+            if (list.Count > 1 && op.MoveGroupId is null && op.RightAnchor is { } right &&
+                reviewers[rev].Ir.AnchorIndex.GetValueOrDefault(right) is IrParagraph { Source.Element: { } paragraph } &&
+                paragraph.Descendants(W.instrText).Any(t => t.Value.TrimStart().StartsWith("PAGEREF _Toc", System.StringComparison.OrdinalIgnoreCase)))
+            {
+                contents ??= new();
+                var key = IrHasher.CanonicalHash(paragraph);
+                if (!contents.TryAdd(key, rev) && contents[key] != rev)
+                    continue;
+            }
             ops.Add(EmitOp(op, reviewers[rev].Author, rev));
         }
     }
@@ -2891,12 +2930,12 @@ internal static class IrCompositeMerger
     private static (int Winner, int? ConflictId) ComposeParagraphFormat(
         IrParagraph basePara, string baseAnchor,
         List<(int Reviewer, IrEditOp Op)> touched,
-        IReadOnlyList<(string Author, IrDocument Ir)> reviewers,
+        IReadOnlyList<(string Author, IrDocument Ir)> reviewers, IrNumberingRegistry baseNumbering,
         Docxodus.ConflictResolution policy, IrDiffSettings settings,
         ref int nextConflictId, List<IrConflict> conflicts)
     {
         var baseSig = IrModeledFormat.BlockSignature(basePara, settings);
-        var changers = new List<(int Reviewer, string Author, IrEditOp Op, string Sig)>();
+        var changers = new List<(int Reviewer, string Author, IrEditOp Op, string Sig, string List)>();
         foreach (var (reviewer, op) in touched)
         {
             if (op.RightAnchor is not { } rightAnchor
@@ -2904,13 +2943,17 @@ internal static class IrCompositeMerger
                 continue;
             var sig = IrModeledFormat.BlockSignature(rp, settings);
             if (sig != baseSig)
-                changers.Add((reviewer, reviewers[reviewer].Author, op, sig));
+                changers.Add((reviewer, reviewers[reviewer].Author, op, sig, ListKey(rp, reviewers[reviewer].Ir, baseNumbering)));
         }
         if (changers.Count == 0)
             return (-1, null);
         changers.Sort((a, b) => a.Reviewer.CompareTo(b.Reviewer));
 
-        bool allAgree = changers.All(c => c.Sig == changers[0].Sig);
+        // The signature names a paragraph's list by its numId. The original's ids name the original's lists in every
+        // copy, but an id past them names a list only in its own copy: two reviewers who each move a paragraph to a
+        // list of their own both call it 2 when Word numbers the next list a copy adds. They agree only when the lists
+        // those ids resolve to agree too (issue #1955).
+        bool allAgree = changers.All(c => c.Sig == changers[0].Sig && c.List == changers[0].List);
         if (!allAgree)
         {
             // Competitors name the contested paragraph by its (unchanged) text; the disagreement — differing
@@ -2924,6 +2967,118 @@ internal static class IrCompositeMerger
             return (changers[0].Reviewer, cid);
         }
         return (changers[0].Reviewer, null);
+    }
+
+    // Decide once per base list, including when all its paragraphs were rewritten. GetConflicts
+    // and the renderer must use the same decision. No winner leaves the original list in place.
+    private static Dictionary<int, int> PlanListChanges(IrDocument original,
+        IReadOnlyList<(string Author, IrDocument Ir)> reviewers, List<IrEditScript> scripts,
+        IrDiffSettings settings, ConflictResolution policy, List<IrConflict> conflicts, ref int nextConflictId)
+    {
+        static Dictionary<int, string> Used(IrDocument document)
+        {
+            var used = new Dictionary<int, string>();
+            foreach (var (anchor, block) in document.AnchorIndex)
+                if (block is IrParagraph p && (p.List?.NumId ?? p.Format.NumId) is int id && id > 0)
+                    used.TryAdd(id, anchor);
+            return used;
+        }
+
+        var winners = new Dictionary<int, int>();
+        var lists = Used(original);
+        if (lists.Count == 0)
+            return winners;
+        var used = reviewers.Select(r => Used(r.Ir)).ToList();
+        // Moving the items to a new list can compete with a restart on the old
+        // one. Only suppress a losing format edit if numbering was its only change.
+        var moves = new Dictionary<int, List<(int Reviewer, int Target, IrEditOp Op)>>();
+        for (int i = 0; i < scripts.Count; i++)
+        {
+            foreach (var op in scripts[i].Operations)
+            {
+                if (op.Kind != IrEditOpKind.FormatOnlyBlock || op.LeftAnchor is not { } left || op.RightAnchor is not { } right ||
+                    original.AnchorIndex.GetValueOrDefault(left) is not IrParagraph { List.NumId: var from, Source.Element: { } a } ||
+                    reviewers[i].Ir.AnchorIndex.GetValueOrDefault(right) is not IrParagraph { List.NumId: var to, Source.Element: { } b } ||
+                    from == to || used[i].ContainsKey(from))
+                    continue;
+                static XElement OtherProperties(XElement p) => new(W.pPr, p.Element(W.pPr)?.Elements().Where(e => e.Name != W.numPr));
+                if (!IrHasher.SameMarkup(OtherProperties(a), OtherProperties(b)))
+                    continue;
+                if (!moves.TryGetValue(from, out var items))
+                    moves[from] = items = new();
+                items.Add((i, to, op));
+            }
+        }
+        var suppressed = new HashSet<(int Reviewer, IrEditOp Op)>();
+        foreach (var (id, anchor) in lists)
+        {
+            if (DefinitionKey(original, id) is not { } key)
+                continue;
+            var changes = new List<(int Reviewer, string Key)>();
+            for (int i = 0; i < reviewers.Count; i++)
+                if (used[i].ContainsKey(id) && DefinitionKey(reviewers[i].Ir, id) is { } other && other != key &&
+                    DefinitionKey(original, id, false) != DefinitionKey(reviewers[i].Ir, id, false))
+                    changes.Add((i, other));
+            if (changes.Count == 0)
+                continue;
+            var moved = moves.GetValueOrDefault(id) ?? [];
+            foreach (var (reviewer, target) in moved.Select(m => (m.Reviewer, m.Target)).Distinct())
+                if (DefinitionKey(reviewers[reviewer].Ir, target) is { } targetKey && targetKey != key)
+                    changes.Add((reviewer, targetKey));
+            changes.Sort((a, b) => a.Reviewer.CompareTo(b.Reviewer));
+            int winner = changes[0].Reviewer;
+            if (changes.Any(c => c.Key != changes[0].Key))
+            {
+                var text = new System.Text.StringBuilder();
+                AppendBlockText(original.AnchorIndex[anchor], text, settings);
+                conflicts.Add(new IrConflict(nextConflictId++, anchor, 0, 0, policy, IrNodeList.From(changes.Select(c => c.Reviewer)
+                    .Distinct().Select(i => new IrConflictCompetitor(reviewers[i].Author, text.ToString())))));
+                if (policy == ConflictResolution.BaseWins)
+                    winner = -1;
+                foreach (var move in moved.Where(m => m.Reviewer != winner))
+                    suppressed.Add((move.Reviewer, move.Op));
+            }
+            winners[id] = winner;
+        }
+        foreach (int reviewer in suppressed.Select(s => s.Reviewer).Distinct())
+        {
+            var script = scripts[reviewer];
+            scripts[reviewer] = script with
+            {
+                Operations = IrNodeList.From(script.Operations.Select(op => suppressed.Contains((reviewer, op))
+                    ? op with { Kind = IrEditOpKind.EqualBlock } : op)),
+            };
+        }
+        return winners;
+    }
+
+    private static string ListKey(IrParagraph paragraph, IrDocument document, IrNumberingRegistry baseNumbering)
+    {
+        if (paragraph.List is not { } list)
+            return "";
+        return baseNumbering.Nums.ContainsKey(list.NumId) ? list.NumId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : DefinitionKey(document, list.NumId) ?? "";
+    }
+
+    internal static int DefinitionList(IrDocument document, int id)
+    {
+        var numbering = document.Numbering;
+        return numbering.Nums.TryGetValue(id, out var num) &&
+            numbering.AbstractNums.GetValueOrDefault(num.AbstractNumId)?.NumStyleLink is { } link &&
+            document.Styles.Styles.TryGetValue(link, out var style) &&
+            int.TryParse((string?)style.PPr?.Element(W.numPr)?.Element(W.numId)?.Attribute(W.val),
+                System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var styleNumId) &&
+            numbering.Nums.ContainsKey(styleNumId) ? styleNumId : id;
+    }
+
+    private static string? DefinitionKey(IrDocument document, int id, bool resolveFonts = true)
+    {
+        var numbering = document.Numbering;
+        int source = DefinitionList(document, id);
+        if (numbering.Source is null || !numbering.Nums.TryGetValue(source, out var num))
+            return null;
+        var key = PackageMerge.ListKey(document, id, num.AbstractNumId, resolveFonts);
+        return source == id ? key : key + PackageMerge.ListKey(document, source, num.AbstractNumId, resolveFonts);
     }
 
     private static (int ShellReviewer, string? ShellAnchor) ComposeCellShell(

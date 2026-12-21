@@ -487,9 +487,8 @@ for (const row of headerRows) {
   });
 }
 
-// Controls: the session moves the deletion into the new paragraph whichever side of it the caret was on, so after Enter
-// just after the deletion (at the start of the text after it, or at the paragraph's end after End) text typed next stays
-// after the deleted text.
+// Controls: Enter just after the deletion (at the start of the text after it, or at the paragraph's end after End) keeps
+// the deletion at the end of the paragraph it ends (#1958), and text typed next starts the new one, after the deleted text.
 test('Enter just after a tracked deletion with text after it, then typing, saves the text after the deleted text', async ({ page }) => {
   await open(page, `<w:p>${run('Keep this')}${deleted(1, ' old')}${run('Rest')}</w:p>`, '', true);
   await page.evaluate(() => {
@@ -499,7 +498,7 @@ test('Enter just after a tracked deletion with text after it, then typing, saves
   });
   await page.keyboard.press('Enter');
   await page.keyboard.type('z');
-  expect(await savedTexts(page)).toEqual(['Keep this', '-[ old]zRest', 'Other paragraph']);
+  expect(await savedTexts(page)).toEqual(['Keep this-[ old]', 'zRest', 'Other paragraph']);
 });
 
 test('End and Enter on a paragraph ending in a tracked deletion, then typing, save the text after the deleted text', async ({ page }) => {
@@ -507,7 +506,7 @@ test('End and Enter on a paragraph ending in a tracked deletion, then typing, sa
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('z');
-  expect(await savedTexts(page)).toEqual(['Keep this', '-[ tail]z', 'Other paragraph']);
+  expect(await savedTexts(page)).toEqual(['Keep this-[ tail]', 'z', 'Other paragraph']);
 });
 // Issue #1928: Tab just before such content types a tab, and the caret goes after it. Chromium typed the next character
 // before the tab, unless a direction mark holds the caret after it, as after Shift+Enter. ArrowRight across a tab there
@@ -624,6 +623,76 @@ test('control: in page view, ArrowDown at the end of an ordinary paragraph moves
   expect(first).toBe('Alpha Omega');
   expect(second.replace('z', '')).toBe('Other paragraph');
   expect(second).toContain('z');
+});
+
+// Going up from the end of a paragraph that ends with a field atom wrapping onto a second line, the caret is after the
+// field, on its last line, not its first: ArrowUp stays in the paragraph (a review of the fix). Before it, the step
+// moved on into the paragraph above, skipping the paragraph's first line.
+const longField = ifField('flag of the realm that waves above the hills and valleys of the whole wide country, carried high by every rider in the parade');
+test('ArrowUp at the end of a paragraph ending in a field atom over two lines stays in the paragraph', async ({ page }) => {
+  await open(page, `<w:p>${run('Above it all')}</w:p><w:p>${run('See ')}${longField}</w:p>`, 'Above it all');
+  const lines = await page.evaluate(() => {
+    const block = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((candidate) => (candidate.textContent ?? '').startsWith('See'))!;
+    block.focus();
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    return new Set(Array.from(block.querySelector('[data-field]')!.getClientRects(), (box) => Math.round(box.top))).size;
+  });
+  expect(lines).toBeGreaterThan(1);
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  const texts = await savedTexts(page);
+  expect(texts[0]).toBe('Above it all');
+  expect(texts[1]).toContain('z');
+});
+
+// In page view, a paragraph that holds only a page break is drawn split too, with nothing on the next page to skip:
+// ArrowUp from the paragraph after it moves on into it (a review of the fix).
+test('in page view, ArrowUp at the start of the paragraph after a page-break paragraph moves up', async ({ page }) => {
+  await open(page, `<w:p>${run('Alpha')}</w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p>${run('Omega')}</w:p>`, 'Alpha', false, true);
+  await page.evaluate(() => {
+    const block = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((candidate) => (candidate.textContent ?? '').includes('Omega'))!;
+    block.focus();
+    window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode(), 0);
+  });
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  const texts = await savedTexts(page);
+  expect(texts[2]).toBe('Omega');
+  expect(texts.slice(0, 2).join('')).toContain('z');
+});
+
+// A field shown as one atom whose result runs over the page break counts all of its text in the first part, though the
+// rest shows on the next page: the second part is not skipped either (a review of the follow-up).
+test('in page view, ArrowDown at the end of the first part of a split paragraph whose field runs over the break does not skip its second part', async ({ page }) => {
+  await open(page, `<w:p>${run('Lead ')}${fldChar('begin')}${code(' IF ')}${fldChar('begin')}${code(' MERGEFIELD Pennant ')}`
+    + `${fldChar('separate')}${run('blue')}${fldChar('end')}${code(' = "none" "" "flag" ')}${fldChar('separate')}${run('Alpha')}`
+    + `<w:r><w:br w:type="page"/></w:r>${run('Omega')}${fldChar('end')}</w:p>`, 'Lead ', false, true);
+  await page.evaluate(() => {
+    const block = document.activeElement as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
+});
+
+// Text typed at the end of a split paragraph's first part, not yet committed, does not hide its second part.
+test('in page view, ArrowDown after typing at the end of the first part of a split paragraph does not skip its second part', async ({ page }) => {
+  await open(page, `<w:p>${run('Alpha')}<w:r><w:br w:type="page"/></w:r>${run('Om')}</w:p>`, 'Alpha', false, true);
+  await page.keyboard.type('xyz');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
 });
 
 // Bold that an empty paragraph's mark gives the text typed into it stays on it, and the break at its end is kept too.

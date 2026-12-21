@@ -611,8 +611,9 @@ export type SemanticChangeOperation = "insert" | "delete" | "move" | "modify";
 /**
  * Which side of content that takes no room in a paragraph's offsets a zero-length span insertion
  * goes on: tracked deleted text (a `w:del` or `w:moveFrom`, issue #1290), a picture, or a field that
- * counts no text (issue #1898). An offset next to such content names both of its sides; omit the
- * side for the engine's default placement. With none of it at the offset the side has no effect.
+ * counts no text (issue #1898), or a note citation when it is the only such content at the offset
+ * (issue #1940). An offset next to such content names both of its sides; omit the side for the
+ * engine's default placement. With none of it at the offset the side has no effect.
  */
 export type DeletedTextSide = "before" | "after";
 
@@ -1917,7 +1918,8 @@ export interface DocxodusWasmExports {
     DeleteRange: (handle: number, fromAnchorId: string, toAnchorIdExclusive: string) => string;
     DeleteSection: (handle: number, headingAnchorId: string) => string;
     InsertParagraph: (handle: number, anchor: string, pos: string, md: string) => string;
-    SplitParagraph: (handle: number, anchor: string, offset: number) => string;
+    /** `deletedTextSide`: "before" | "after" | "" (see {@link DeletedTextSide}); an engine older than issue #1958 ignores it. */
+    SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
     MergeParagraphs: (handle: number, first: string, second: string) => string;
     InsertHorizontalRule: (handle: number, anchor: string, pos: string, ruleJson: string) => string;
     InsertTable: (handle: number, anchor: string, pos: string, rows: number, cols: number, optionsJson: string) => string;
