@@ -1,7 +1,8 @@
 /**
  * UI-free browser materializer for deterministic, standalone paginated HTML.
  *
- * Conversion happens in the existing WASM worker. Layout happens in a private,
+ * Conversion happens in the existing WASM worker, or in a runtime the caller supplies
+ * (`runtime`, e.g. a desktop host's native engine). Layout happens in a private,
  * attached browsing context so no caller styles, globals, or editor state can
  * influence the artifact.
  */
@@ -21,6 +22,12 @@ import {
   workerErrorCode,
   type WorkerDocxodus,
 } from "./worker-proxy.js";
+import type { ExportConversionRuntime } from "./export-runtime.js";
+export {
+  exportRuntimeFromBridges,
+  type ExportConversionRuntime,
+  type ExportRuntimeBridges,
+} from "./export-runtime.js";
 import {
   CommentRenderMode,
   PaginationMode,
@@ -246,6 +253,13 @@ export interface PaginatedHtmlOptions {
   fontResolver?: FontResolver;
   /** Trusted runtime assets only; never a document-resource base URL. */
   wasmBasePath?: string;
+  /**
+   * Converts in this runtime instead of the WASM worker (`exportRuntimeFromBridges` builds one
+   * from Docxodus's bridges, e.g. a desktop host's native engine). The export then neither loads
+   * nor verifies the WASM asset graph, and ignores wasmBasePath; the report's renderer fingerprint
+   * names the runtime's identity instead. Trusted: it sees the document and returns the HTML laid out.
+   */
+  runtime?: ExportConversionRuntime;
 }
 
 export interface RenderWarning {
@@ -597,6 +611,8 @@ interface NormalizedOptions {
   timeoutMs: number;
   limits: ExportResourceLimits;
   wasmBasePath: string;
+  /** Ephemeral, like fontResolver: only its identity is digested. */
+  runtime?: ExportConversionRuntime;
   signal?: AbortSignal;
 }
 
@@ -843,6 +859,25 @@ function normalizeOptions(options: PaginatedHtmlOptions): NormalizedOptions {
     fail("invalid_argument", "input_validation", "wasmBasePath must be a valid non-empty URL string.",
       "Point it only at the closed, hash-verified Docxodus runtime asset directory.");
   }
+  const runtime = options.runtime;
+  if (runtime !== undefined
+    && (!runtime || typeof runtime !== "object"
+      || typeof runtime.identity !== "string" || runtime.identity.length === 0
+      || typeof runtime.getVersion !== "function"
+      || typeof runtime.generatePackageManifestJson !== "function"
+      || typeof runtime.projectReviewProfile !== "function"
+      || typeof runtime.convertDocxToHtml !== "function")) {
+    fail("invalid_argument", "input_validation", "runtime must be an ExportConversionRuntime.",
+      "Build it with exportRuntimeFromBridges, or omit it to convert in the WASM worker.");
+  }
+  if (runtime !== undefined) {
+    try {
+      assertWellFormedUnicode(runtime.identity);
+    } catch {
+      fail("invalid_argument", "input_validation", "The runtime's identity is not well-formed Unicode.",
+        "Name the runtime with well-formed text.");
+    }
+  }
 
   const limits = { ...DEFAULT_EXPORT_RESOURCE_LIMITS };
   if (options.limits !== undefined
@@ -894,6 +929,7 @@ function normalizeOptions(options: PaginatedHtmlOptions): NormalizedOptions {
     timeoutMs,
     limits: Object.freeze(limits),
     wasmBasePath,
+    ...(runtime ? { runtime } : {}),
     signal: options.signal,
   });
 }
@@ -1353,6 +1389,20 @@ async function loadRuntimeAssetIdentity(
     materializerDigest,
     assetCount: assets.length,
     verifiedRuntimeAssetCount: verifiedRuntimeAssets.length,
+  };
+}
+
+/**
+ * The runtime identity a supplied conversion runtime gives the report: its name, in place of the
+ * WASM asset graph, which is neither loaded nor verified (no assets; no materializer digest).
+ */
+async function suppliedRuntimeIdentity(runtime: ExportConversionRuntime): Promise<RuntimeAssetIdentity> {
+  return {
+    packageVersion: runtime.identity,
+    graphDigest: await sha256(utf8Bytes(canonicalJson({ suppliedRuntime: runtime.identity }))),
+    materializerDigest: "",
+    assetCount: 0,
+    verifiedRuntimeAssetCount: 0,
   };
 }
 
@@ -3743,6 +3793,8 @@ export async function convertDocxToPaginatedHtml(
   let renderBytes: Uint8Array | undefined;
   let derivedBytes: Uint8Array | undefined;
   let worker: WorkerDocxodus | undefined;
+  // The supplied runtime, or the worker started for this export (the one terminated at the end).
+  let converter: Omit<ExportConversionRuntime, "identity"> | undefined;
   let frame: HTMLIFrameElement | undefined;
   let manifest: PackageManifest | undefined;
   let derivedManifest: PackageManifest | undefined;
@@ -3765,27 +3817,34 @@ export async function convertDocxToPaginatedHtml(
     }
     layoutDigest = await layoutDigestForOptions(options);
 
-    runtimeAssets = await runPhase(state, "wasm_initialization", ["runtime asset graph"], () =>
-      loadRuntimeAssetIdentity(options.wasmBasePath, ownedOperationAbort.signal));
+    if (options.runtime) {
+      runtimeAssets = await suppliedRuntimeIdentity(options.runtime);
+      converter = options.runtime;
+    } else {
+      runtimeAssets = await runPhase(state, "wasm_initialization", ["runtime asset graph"], () =>
+        loadRuntimeAssetIdentity(options.wasmBasePath, ownedOperationAbort.signal));
+    }
     runtimePolicyDigest = await runtimePolicyDigestForOptions(options, runtimeAssets);
-    worker = await runPhase(state, "wasm_initialization", ["WASM worker"], async () => {
-      const created = await createWorkerDocxodus({
-        wasmBasePath: options.wasmBasePath,
-        signal: ownedOperationAbort.signal,
+    if (!converter) {
+      converter = worker = await runPhase(state, "wasm_initialization", ["WASM worker"], async () => {
+        const created = await createWorkerDocxodus({
+          wasmBasePath: options.wasmBasePath,
+          signal: ownedOperationAbort.signal,
+        });
+        // runPhase may already have returned a timeout/cancellation while asynchronous
+        // worker initialization was still in flight. Never orphan that late worker.
+        if (ownedOperationAbort.signal.aborted
+          || options.signal?.aborted
+          || monotonicNow() >= state.deadline) {
+          created.terminate();
+        }
+        return created;
       });
-      // runPhase may already have returned a timeout/cancellation while asynchronous
-      // worker initialization was still in flight. Never orphan that late worker.
-      if (ownedOperationAbort.signal.aborted
-        || options.signal?.aborted
-        || monotonicNow() >= state.deadline) {
-        created.terminate();
-      }
-      return created;
-    });
-    runtimeVersion = await runPhase(state, "wasm_initialization", ["WASM runtime identity"], () =>
-      worker!.getVersion());
+    }
+    runtimeVersion = await runPhase(state, "wasm_initialization", ["runtime identity"], () =>
+      converter!.getVersion());
     const manifestJson = await runPhase(state, "package_preflight", ["source package manifest"], () =>
-      worker!.generatePackageManifestJson(sourceBytes!, inspectionLimits(options)));
+      converter!.generatePackageManifestJson(sourceBytes!, inspectionLimits(options)));
     manifest = validatePackageManifestJson(manifestJson);
     await preflightManifest(manifest, sourceBytes, options, state, true);
 
@@ -3797,7 +3856,7 @@ export async function convertDocxToPaginatedHtml(
         [`${options.reviewProfile} review-profile projection`],
         async () => {
           try {
-            return await worker!.projectReviewProfile(
+            return await converter!.projectReviewProfile(
               sourceBytes!,
               options.reviewProfile as "final" | "original",
               options.limits.compressedDocxBytes,
@@ -3818,7 +3877,7 @@ export async function convertDocxToPaginatedHtml(
         state,
         "package_preflight",
         ["derived package manifest"],
-        () => worker!.generatePackageManifestJson(derivedBytes!, inspectionLimits(options)),
+        () => converter!.generatePackageManifestJson(derivedBytes!, inspectionLimits(options)),
       );
       derivedManifest = validatePackageManifestJson(derivedManifestJson);
       await preflightManifest(derivedManifest, derivedBytes, options, state, false);
@@ -3839,9 +3898,9 @@ export async function convertDocxToPaginatedHtml(
       renderBytes = derivedBytes;
     }
 
-    const convertedHtml = await runPhase(state, "docx_conversion", ["WASM conversion"], async () => {
+    const convertedHtml = await runPhase(state, "docx_conversion", [options.runtime ? "conversion" : "WASM conversion"], async () => {
       try {
-        return await worker!.convertDocxToHtml(
+        return await converter!.convertDocxToHtml(
           renderBytes!,
           conversionOptions(options),
           options.limits.htmlOutputBytes,

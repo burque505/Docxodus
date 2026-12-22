@@ -9,7 +9,7 @@ namespace DocxodusNative;
 
 /// <summary>
 /// String-in, string-out entry point to the browser bridges (<c>DocxSessionBridge</c>,
-/// <c>DocumentConverter</c>) for a desktop host whose page talks to it over a text channel —
+/// <c>DocumentConverter</c>, <c>DocxDiffBridge</c>) for a desktop host whose page talks to it over a text channel —
 /// a WebView2 host object, a synchronous request, a pipe.
 ///
 /// <para>The page asks once for <see cref="Manifest"/> and builds, from it, an object with the
@@ -30,6 +30,7 @@ public static class NativeSessionBridge
     {
         typeof(DocxodusWasm.DocxSessionBridge),
         typeof(DocxodusWasm.DocumentConverter),
+        typeof(DocxodusWasm.DocxDiffBridge),
     };
 
     private static readonly Dictionary<string, MethodInfo> Methods = BuildMethods();

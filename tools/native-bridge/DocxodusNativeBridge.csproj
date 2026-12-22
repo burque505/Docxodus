@@ -29,6 +29,8 @@
   <ItemGroup>
     <Compile Include="../../wasm/DocxodusWasm/DocxSessionBridge.cs" Link="Shared/DocxSessionBridge.cs" />
     <Compile Include="../../wasm/DocxodusWasm/DocumentConverter.cs" Link="Shared/DocumentConverter.cs" />
+    <!-- Accept/RejectRevisions: the browser export's final and original review profiles (exportRuntimeFromBridges). -->
+    <Compile Include="../../wasm/DocxodusWasm/DocxDiffBridge.cs" Link="Shared/DocxDiffBridge.cs" />
     <Compile Include="../../wasm/DocxodusWasm/JsonContext.cs" Link="Shared/JsonContext.cs" />
   </ItemGroup>
 

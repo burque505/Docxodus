@@ -65,7 +65,7 @@ import type {
 } from "./types.js";
 import { AnnotationLabelMode } from "./types.js";
 import { requireRevisionIdentitySupport } from "./session.js";
-import { hiddenRevisionKinds, needsCompleteConversion } from "./conversion-options.js";
+import { completeConversionArgs, needsCompleteConversion, utf8LengthOver } from "./conversion-options.js";
 import {
   readExternalAnnotationSet,
   readExternalAnnotationValidation,
@@ -379,34 +379,7 @@ function handleConvert(
 
     if (needsCompleteConversion(options)) {
       result = exports.DocumentConverter.ConvertDocxToHtmlComplete(
-        request.documentBytes,
-        options?.pageTitle ?? "Document",
-        options?.cssPrefix ?? "docx-",
-        options?.fabricateClasses ?? true,
-        options?.additionalCss ?? "",
-        options?.commentRenderMode ?? -1,
-        options?.commentCssClassPrefix ?? "comment-",
-        options?.paginationMode ?? 0,
-        options?.paginationScale ?? 1.0,
-        options?.paginationCssClassPrefix ?? "page-",
-        options?.renderAnnotations ?? false,
-        options?.annotationLabelMode ?? 0,
-        options?.annotationCssClassPrefix ?? "annot-",
-        options?.renderFootnotesAndEndnotes ?? false,
-        options?.renderHeadersAndFooters ?? false,
-        options?.renderTrackedChanges ?? false,
-        options?.showDeletedContent ?? true,
-        options?.renderMoveOperations ?? true,
-        options?.renderUnsupportedContentPlaceholders ?? false,
-        options?.documentLanguage ?? null,
-        options?.stampAnchors ?? false,
-        options?.revisionPresentation ?? 0,
-        options?.semanticLists ?? false,
-        hiddenRevisionKinds(options),
-        options?.stampPageNumberFields ?? false,
-        options?.renderHeaderFooterRegistry ?? false,
-        options?.normalizeBulletMarkers ?? false,
-        options?.markupTexts ? JSON.stringify(options.markupTexts) : null
+        ...completeConversionArgs(request.documentBytes, options),
       );
     } else if (
       options?.paginationMode !== undefined &&
@@ -444,26 +417,15 @@ function handleConvert(
       return parseError(result);
     }
 
-    if (request.maximumOutputBytes !== undefined) {
-      let byteLength = 0;
-      for (let index = 0; index < result.length; index++) {
-        const unit = result.charCodeAt(index);
-        if (unit < 0x80) byteLength++;
-        else if (unit < 0x800) byteLength += 2;
-        else if (unit >= 0xd800 && unit <= 0xdbff
-          && result.charCodeAt(index + 1) >= 0xdc00
-          && result.charCodeAt(index + 1) <= 0xdfff) {
-          byteLength += 4;
-          index++;
-        } else byteLength += 3;
-        if (byteLength > request.maximumOutputBytes) {
-          return {
-            error: `Converted HTML exceeds htmlOutputBytes ` +
-              `(${byteLength} > ${request.maximumOutputBytes})`,
-            errorCode: "resource_limit",
-          };
-        }
-      }
+    const over = request.maximumOutputBytes === undefined
+      ? undefined
+      : utf8LengthOver(result, request.maximumOutputBytes);
+    if (over !== undefined) {
+      return {
+        error: `Converted HTML exceeds htmlOutputBytes ` +
+          `(${over} > ${request.maximumOutputBytes})`,
+        errorCode: "resource_limit",
+      };
     }
 
     return { html: result };
