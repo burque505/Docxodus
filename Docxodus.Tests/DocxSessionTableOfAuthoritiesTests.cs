@@ -474,6 +474,104 @@ public class DocxSessionTableOfAuthoritiesTests
         Assert.Equal(128, DocxSession.AuthorityOrder.ExtendedA.Length);
     }
 
+    // ─── Taking marks out ───────────────────────────────────────────────
+
+    /// <summary>Smith marked in full in the second paragraph (the case name italic), then Mark All: the third and
+    /// fourth paragraphs' "Smith".</summary>
+    private static (DocxSession Session, string[] Ps) ThreeSmiths()
+    {
+        var session = Doc(P("Table."), new[] { ("See ", false), ("Smith v. Jones", true), (", 1 F. 2 here.", false) },
+            P("Smith again."), P("And Smith, the witness."));
+        var ps = Paragraphs(session);
+        Assert.True(session.MarkCitation(new DocumentRange(ps[1], 4, ps[1], 26), new CitationOptions { ShortCitation = "Smith" }).Success);
+        Assert.True(session.MarkAllCitations(new CitationOptions { ShortCitation = "Smith" }).Success);
+        return (session, ps);
+    }
+
+    [Fact]
+    public void TA020_ListCitationMarks_SaysWhereEachMarkIs_AndWhatItNames()
+    {
+        var (session, ps) = ThreeSmiths();
+        using var _ = session;
+
+        var marks = session.ListCitationMarks();
+
+        Assert.Equal(new[] { (ps[1], 26, true), (ps[2], 5, false), (ps[3], 9, false) },
+            marks.Select(m => (m.AnchorId!, m.Offset, m.IsLong)));
+        Assert.All(marks, m => Assert.Equal(("Smith", "Smith v. Jones, 1 F. 2", AuthorityCategory.Cases), (m.ShortCitation!, m.LongCitation!, m.Category)));
+    }
+
+    [Fact]
+    public void TA021_RemoveCitationMarks_TakesOutTheMarkAfterTheSelectedText_OneUndoStep()
+    {
+        var (session, ps) = ThreeSmiths();
+        using var _ = session;
+        int undo = session.UndoCount;
+
+        // (the witness: a wrong hit of Mark All, selected)
+        var result = session.RemoveCitationMarks(new DocumentRange(ps[3], 4, ps[3], 9));
+
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Equal(undo + 1, session.UndoCount);
+        Assert.Equal(new[] { ps[1], ps[2] }, session.ListCitationMarks().Select(m => m.AnchorId));
+        Assert.Equal("And Smith, the witness.", DocxSessionUpdateFieldsTests.Text(DocxSessionUpdateFieldsTests.Body(session).Elements(W + "p").ElementAt(3)));
+        // A caret right after a mark takes it out too; a range with none changes nothing.
+        Assert.True(session.RemoveCitationMarks(new DocumentRange(ps[2], 5, ps[2], 5)).Success);
+        Assert.Single(session.ListCitationMarks());
+        var version = session.Version;
+        Assert.True(session.RemoveCitationMarks(new DocumentRange(ps[0], 0, ps[0], 6)).Success);
+        Assert.Equal(version, session.Version);
+        Assert.True(session.Undo());
+        Assert.Equal(2, session.ListCitationMarks().Count);
+    }
+
+    [Fact]
+    public void TA022_TheMarkThatGaveTheLongCitation_TakenOut_PassesItToTheNextMark()
+    {
+        var (session, ps) = ThreeSmiths();
+        using var _ = session;
+
+        Assert.True(session.RemoveCitationMarks(new DocumentRange(ps[1], 4, ps[1], 26)).Success);
+
+        var marks = session.ListCitationMarks();
+        Assert.Equal(new[] { (ps[2], true), (ps[3], false) }, marks.Select(m => (m.AnchorId!, m.IsLong)));
+        var citation = Assert.Single(session.ListCitations());
+        Assert.Equal(("Smith v. Jones, 1 F. 2", 2), (citation.LongCitation, citation.Marks));
+        // (with its formatting: the case name still italic in the code)
+        var paragraph = DocxSessionUpdateFieldsTests.Body(session).Elements(W + "p").ElementAt(2);
+        Assert.Equal("TA \\l \"Smith v. Jones, 1 F. 2\" \\s \"Smith\" \\c 1", Assert.Single(Instructions(paragraph)));
+        Assert.Contains(paragraph.Descendants(W + "instrText"), t => t.Value == "Smith v. Jones" && t.Parent!.Element(W + "rPr")?.Element(W + "i") is not null);
+    }
+
+    [Fact]
+    public void TA023_RemoveCitation_TakesOutEveryMarkOfTheAuthority_AndTheTableSaysSo()
+    {
+        var (session, ps) = ThreeSmiths();
+        using var _ = session;
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { CategoryHeading = false }).Success);
+        int undo = session.UndoCount;
+
+        Assert.True(session.RemoveCitation("Smith").Success);
+
+        Assert.Equal(undo + 1, session.UndoCount);
+        Assert.Empty(session.ListCitationMarks());
+        Assert.Empty(session.ListCitations());
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = new Dictionary<string, string> { [ps[1]] = "1", [ps[2]] = "1", [ps[3]] = "1" } }).Success);
+        Assert.Contains(DocxSessionUpdateFieldsTests.Body(session).Descendants(W + "t"), t => t.Value == "No table of authorities entries found.");
+    }
+
+    [Fact]
+    public void TA024_TakingMarksOut_IsRefused_WhileChangesAreTracked()
+    {
+        var (session, ps) = ThreeSmiths();
+        using var _ = session;
+        session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+
+        Assert.False(session.RemoveCitation("Smith").Success);
+        Assert.False(session.RemoveCitationMarks(new DocumentRange(ps[3], 4, ps[3], 9)).Success);
+        Assert.Equal(3, session.ListCitationMarks().Count);
+    }
+
     // ─── Word's own documents ───────────────────────────────────────────
 
     /// <summary>The fixture's pages as Word laid it out: a new page after each paragraph holding a page break (Word

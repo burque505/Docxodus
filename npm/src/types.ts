@@ -1959,6 +1959,10 @@ export interface DocxodusWasmExports {
     MarkAllCitations?: (handle: number, optionsJson: string) => string;
     /** JSON `CitationInfo[]`. */
     ListCitations?: (handle: number) => string;
+    /** JSON `CitationMarkInfo[]`. */
+    ListCitationMarks?: (handle: number) => string;
+    RemoveCitationMarks?: (handle: number, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number) => string;
+    RemoveCitation?: (handle: number, shortCitation: string) => string;
     ClearPageNumbering: (handle: number, anchor: string) => string;
     EnsureHeaderFooterVisible: (handle: number, anchor: string, kind: string) => string;
     /** Word's "Different first page" / "Different odd & even pages" checkboxes. `kind` is
@@ -3207,6 +3211,20 @@ export interface CitationInfo {
   marks: number;
   /** The paragraph of the first mark. */
   firstAnchorId: string | null;
+}
+
+/** A citation mark (a `TA` field), as {@link DocxSession.listCitationMarks} lists it. */
+export interface CitationMarkInfo {
+  /** The paragraph it is in. */
+  anchorId: string | null;
+  /** The offset of the paragraph's text it follows. */
+  offset: number;
+  shortCitation: string | null;
+  /** Its authority's long citation (null: none marked). */
+  longCitation: string | null;
+  category: AuthorityCategory;
+  /** The mark that gives the long citation (`TA \l`). */
+  isLong: boolean;
 }
 
 /** Which page-number field `DocxSession.insertPageNumberField` emits: `"currentPage"` → PAGE,

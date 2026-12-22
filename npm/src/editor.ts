@@ -94,6 +94,7 @@ import type {
   TableOfAuthoritiesOptions,
   CitationOptions,
   CitationInfo,
+  CitationMarkInfo,
   CaptionOptions,
   CaptionInfo,
   ReferenceTargetPart,
@@ -336,6 +337,9 @@ export interface DocxEditorExports {
     MarkCitation?: (handle: number, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number, optionsJson: string) => string;
     MarkAllCitations?: (handle: number, optionsJson: string) => string;
     ListCitations?: (handle: number) => string;
+    ListCitationMarks?: (handle: number) => string;
+    RemoveCitationMarks?: (handle: number, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number) => string;
+    RemoveCitation?: (handle: number, shortCitation: string) => string;
     /** Paste (optional): the clipboard's HTML as XHTML, or plain text, at a caret. */
     InsertHtml?: (
       handle: number,
@@ -14943,6 +14947,82 @@ export class DocxEditor {
     this.reconcile();
     if (keep) this.placeCaretAt(keep);
     return { ok: true, marked };
+  }
+
+  /** Every citation mark, where it is and what it names (see {@link DocxSession.listCitationMarks}). */
+  citationMarks(): CitationMarkInfo[] {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.ListCitationMarks !== "function") return [];
+    try {
+      return JSON.parse(bridge.ListCitationMarks(this.handle)) as CitationMarkInfo[];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Go to the next citation mark after the selection (of the authority `shortCitation`; any, when absent), from the
+   * top again after the last: the citation it follows selected (its long or short citation, as the text before it
+   * reads), else the caret put right after it. False when there is no such mark in a shown paragraph.
+   */
+  goToCitationMark(shortCitation?: string | null): boolean {
+    if (this.closed) return false;
+    const marks = this.citationMarks().filter((m) => m.anchorId && (!shortCitation || m.shortCitation === shortCitation))
+      .map((m) => ({ mark: m, block: this.blockOfAnchor(m.anchorId!) }))
+      .filter((m): m is { mark: CitationMarkInfo; block: HTMLElement } => !!m.block);
+    if (marks.length === 0) return false;
+    // (the paragraphs' order on screen: the notes after the body)
+    marks.sort((a, b) => a.block === b.block ? a.mark.offset - b.mark.offset
+      : a.block.compareDocumentPosition(b.block) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    const at = this.selectionDocumentRange();
+    const here = at ? this.blockOfAnchor(at.endAnchorId) : null;
+    const next = (here && marks.find((m) => m.block === here ? m.mark.offset > at!.endOffset
+      : !!(here.compareDocumentPosition(m.block) & Node.DOCUMENT_POSITION_FOLLOWING))) || marks[0];
+    const { mark } = next;
+    const text = this.sessionTextOf(mark.anchorId!) ?? "";
+    const before = text.slice(0, mark.offset);
+    const cited = [mark.longCitation, mark.shortCitation].find((c) => c && before.endsWith(c));
+    const start = cited ? mark.offset - cited.length : mark.offset;
+    return this.placeCaretAt({ startAnchorId: mark.anchorId!, startOffset: start, endAnchorId: mark.anchorId!, endOffset: mark.offset });
+  }
+
+  /**
+   * Take out the citation marks in the selected text (`at`: the selection a dialog was opened on), a mark right
+   * after it included; with a caret, the mark right there. `removed`: how many. One undo step; `code` says why the
+   * engine refused (changes are tracked).
+   */
+  unmarkCitations(at?: DocumentRange | null): { ok: boolean; code?: string; removed: number } {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.RemoveCitationMarks !== "function") return { ok: false, removed: 0 };
+    const where = at ?? this.selectionDocumentRange();
+    if (!where) return { ok: false, code: "no_selection", removed: 0 };
+    const before = this.citationMarks().length;
+    const res = this.parseEdit(bridge.RemoveCitationMarks(this.handle, where.startAnchorId, where.startOffset,
+      where.endAnchorId, where.endOffset), { expectRejection: true });
+    if (!res.success) return { ok: false, code: res.error?.code, removed: 0 };
+    const removed = before - this.citationMarks().length;
+    if (removed > 0) {
+      this.reconcile();
+      this.placeCaretAt(where);
+    }
+    return { ok: true, removed };
+  }
+
+  /** Take out every mark of the authority `shortCitation` names: its entry leaves the table at the next update.
+   *  `removed`: how many. One undo step. */
+  removeCitation(shortCitation: string): { ok: boolean; code?: string; removed: number } {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.RemoveCitation !== "function") return { ok: false, removed: 0 };
+    const keep = this.selectionDocumentRange();
+    const before = this.citationMarks().length;
+    const res = this.parseEdit(bridge.RemoveCitation(this.handle, shortCitation), { expectRejection: true });
+    if (!res.success) return { ok: false, code: res.error?.code, removed: 0 };
+    const removed = before - this.citationMarks().length;
+    if (removed > 0) {
+      this.reconcile();
+      if (keep) this.placeCaretAt(keep);
+    }
+    return { ok: true, removed };
   }
 
   /**

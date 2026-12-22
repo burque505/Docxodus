@@ -648,6 +648,13 @@ public sealed record CitationRun(string Text)
 public sealed record CitationInfo(
     string ShortCitation, string? LongCitation, AuthorityCategory Category, int Marks, string? FirstAnchorId);
 
+/// <summary>A citation mark (a <c>TA</c> field) as <see cref="DocxSession.ListCitationMarks"/> lists it: the
+/// paragraph it is in and the offset of the text it follows, the short citation it names, the long citation
+/// and category of its authority (null long: none marked), and whether it is the mark that gives the long
+/// citation (<c>TA \l</c>).</summary>
+public sealed record CitationMarkInfo(
+    string? AnchorId, int Offset, string? ShortCitation, string? LongCitation, AuthorityCategory Category, bool IsLong);
+
 /// <summary>Which table edges a <see cref="DocxSession.SetTableBorders"/> call targets:
 /// <see cref="Outside"/> = top/left/bottom/right, <see cref="Inside"/> = the inner grid lines
 /// (<c>w:insideH</c>/<c>w:insideV</c>), <see cref="All"/> = both.</summary>

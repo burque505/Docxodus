@@ -1146,6 +1146,19 @@ internal static class DocxSessionOps
     public static string MarkAllCitations(int handle, string optionsJson) =>
         Mutate(handle, null, null, s => s.MarkAllCitations(DocxSessionJson.ParseCitationOptions(optionsJson)));
 
+    /// <summary><see cref="DocxSession.ListCitationMarks"/> as a JSON array of <c>{ anchorId, offset, shortCitation,
+    /// longCitation, category, isLong }</c>.</summary>
+    public static string ListCitationMarks(int handle) =>
+        DocxSessionJson.SerializeCitationMarks(SessionRegistry.Get(handle).ListCitationMarks());
+
+    /// <summary><see cref="DocxSession.RemoveCitationMarks"/>: the citation marks in the range.</summary>
+    public static string RemoveCitationMarks(int handle, string startAnchorId, int startOffset, string endAnchorId, int endOffset) =>
+        Mutate(handle, null, startAnchorId, s => s.RemoveCitationMarks(new DocumentRange(startAnchorId, startOffset, endAnchorId, endOffset)));
+
+    /// <summary><see cref="DocxSession.RemoveCitation"/>: every mark of an authority.</summary>
+    public static string RemoveCitation(int handle, string shortCitation) =>
+        Mutate(handle, null, null, s => s.RemoveCitation(shortCitation));
+
     /// <summary><see cref="DocxSession.ListCitations"/> as a JSON array of <c>{ shortCitation, longCitation,
     /// category, marks, firstAnchorId }</c>.</summary>
     public static string ListCitations(int handle) =>

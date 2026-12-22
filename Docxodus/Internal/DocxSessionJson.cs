@@ -748,6 +748,23 @@ internal static class DocxSessionJson
         };
     }
 
+    public static string SerializeCitationMarks(IReadOnlyList<CitationMarkInfo> marks)
+    {
+        var sb = new StringBuilder(marks.Count * 120 + 2).Append('[');
+        for (int i = 0; i < marks.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var m = marks[i];
+            sb.Append("{\"anchorId\":").Append(m.AnchorId is null ? "null" : JsonString(m.AnchorId))
+              .Append(",\"offset\":").Append(m.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture))
+              .Append(",\"shortCitation\":").Append(m.ShortCitation is null ? "null" : JsonString(m.ShortCitation))
+              .Append(",\"longCitation\":").Append(m.LongCitation is null ? "null" : JsonString(m.LongCitation))
+              .Append(",\"category\":").Append(JsonString(AuthorityCategoryWire(m.Category)))
+              .Append(",\"isLong\":").Append(m.IsLong ? "true" : "false").Append('}');
+        }
+        return sb.Append(']').ToString();
+    }
+
     public static string SerializeCitations(IReadOnlyList<CitationInfo> citations)
     {
         var sb = new StringBuilder(citations.Count * 120 + 2).Append('[');

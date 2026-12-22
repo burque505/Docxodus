@@ -58,6 +58,7 @@ import type {
   TableOfAuthoritiesOptions,
   CitationOptions,
   CitationInfo,
+  CitationMarkInfo,
   TableOfContentsOptions,
   TableOfFiguresOptions,
   PageCitation,
@@ -1773,6 +1774,26 @@ export class DocxSession {
   /** The authorities the document has marked, by short citation, sorted as a table sorts them. */
   listCitations(): CitationInfo[] {
     return JSON.parse(this.wasm.ListCitations!(this.handle)) as CitationInfo[];
+  }
+
+  /** Every citation mark of the body and the notes, in the order the pages run: where it is and what it names. */
+  listCitationMarks(): CitationMarkInfo[] {
+    return JSON.parse(this.wasm.ListCitationMarks!(this.handle)) as CitationMarkInfo[];
+  }
+
+  /**
+   * Take out the citation marks in `range` (a mark right at its end is in it; at its start only when the range is a
+   * caret). A mark that gave its authority's long citation passes it to the authority's next mark. One undo step;
+   * none when there is no mark there. Refused while changes are tracked.
+   */
+  removeCitationMarks(range: DocumentRange): EditResult {
+    return JSON.parse(this.wasm.RemoveCitationMarks!(this.handle, range.startAnchorId, range.startOffset,
+      range.endAnchorId, range.endOffset)) as EditResult;
+  }
+
+  /** Take out every mark of the authority `shortCitation` names. One undo step. Refused while changes are tracked. */
+  removeCitation(shortCitation: string): EditResult {
+    return JSON.parse(this.wasm.RemoveCitation!(this.handle, shortCitation)) as EditResult;
   }
 
   addBookmark(name: string, range: DocumentRange): EditResult {

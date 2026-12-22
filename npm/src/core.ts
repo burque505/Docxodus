@@ -226,6 +226,7 @@ export type {
   CitationOptions,
   CitationRun,
   CitationInfo,
+  CitationMarkInfo,
   TableOfContentsOptions,
   TableOfFiguresOptions,
   TableBorderScope,

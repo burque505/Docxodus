@@ -1070,6 +1070,16 @@ public static partial class DocxSessionBridge
     public static string ListCitations(int h) => DocxSessionOps.ListCitations(h);
 
     [JSExport]
+    public static string ListCitationMarks(int h) => DocxSessionOps.ListCitationMarks(h);
+
+    [JSExport]
+    public static string RemoveCitationMarks(int h, string startAnchor, int startOffset, string endAnchor, int endOffset) =>
+        DocxSessionOps.RemoveCitationMarks(h, startAnchor, startOffset, endAnchor, endOffset);
+
+    [JSExport]
+    public static string RemoveCitation(int h, string shortCitation) => DocxSessionOps.RemoveCitation(h, shortCitation);
+
+    [JSExport]
     public static string ListCustomProperties(int h) => DocxSessionOps.ListCustomProperties(h);
 
     [JSExport]

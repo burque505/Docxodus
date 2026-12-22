@@ -4,7 +4,9 @@ import { test, expect, type Page } from '@playwright/test';
  * Table of authorities in the editor (the fork's, for dAHKxodus Pro): Mark Citation leaves the text
  * as it is and the selection where it was, Mark All marks the later citations, Insert Table of
  * Authorities fills the table at once with the citations' pages, and a citation in a paragraph
- * that runs on to the next page takes that page when the pages are laid out as a print's are.
+ * that runs on to the next page takes that page when the pages are laid out as a print's are. A mark
+ * made by mistake comes out again: Go To Mark shows each, Unmark takes out the ones in the selection,
+ * Remove Authority all of one authority's.
  */
 
 const HOST = '#toa-host';
@@ -125,4 +127,48 @@ test('Next Citation selects the next text citations use, from the caret on, and 
   expect(await next()).toEqual({ ok: true, selected: 'U.S.C.' });
   expect(await next()).toEqual({ ok: true, selected: '§' });
   expect(await next()).toEqual({ ok: true, selected: 'v.' });
+});
+
+test('Go To Mark selects each marked citation in turn; Unmark and Remove Authority take marks out, each one undo step', async ({ page }) => {
+  await mount(page, 'Brief.\nThe court in Smith v. Jones, 1 F. 2 (2001) held so.\nLater, Smith said it again.\nSmith once more.');
+  const before = await blocks(page);
+  const editor = (code: string) => page.evaluate((c) => new Function('e', `return ${c}`)((window as any).__ribbon.editor), code);
+  expect(await mark(page, 1, 'Smith v. Jones, 1 F. 2 (2001)', { shortCitation: 'Smith' })).toEqual({ ok: true });
+  expect(await editor("e.markAllCitations({ shortCitation: 'Smith' })")).toEqual({ ok: true, marked: 2 });
+  const marks = await editor('e.citationMarks()') as Array<{ anchorId: string; isLong: boolean; shortCitation: string }>;
+  expect(marks.map((m) => [m.anchorId, m.isLong, m.shortCitation]))
+    .toEqual([[before[1].id, true, 'Smith'], [before[2].id, false, 'Smith'], [before[3].id, false, 'Smith']]);
+
+  // Go To Mark: from the top, the citation each mark follows, then the first again.
+  await page.evaluate((id) => (window as any).__ribbon.editor.placeCaretAt({ startAnchorId: id, startOffset: 0, endAnchorId: id, endOffset: 0 }), before[0].id);
+  const go = () => page.evaluate(() => ({ ok: (window as any).__ribbon.editor.goToCitationMark('Smith'), selected: window.getSelection()?.toString() ?? '' }));
+  expect(await go()).toEqual({ ok: true, selected: 'Smith v. Jones, 1 F. 2 (2001)' });
+  expect(await go()).toEqual({ ok: true, selected: 'Smith' });
+  expect(await go()).toEqual({ ok: true, selected: 'Smith' });
+  expect(await go()).toEqual({ ok: true, selected: 'Smith v. Jones, 1 F. 2 (2001)' });
+  expect(await editor("e.goToCitationMark('Nobody')")).toBe(false);
+
+  // Unmark the wrong Mark All hit (the selection: the third paragraph's "Smith"); the text stays as it was.
+  const third = { startAnchorId: before[2].id, startOffset: 7, endAnchorId: before[2].id, endOffset: 12 };
+  expect(await page.evaluate((r) => (window as any).__ribbon.editor.unmarkCitations(r), third)).toEqual({ ok: true, removed: 1 });
+  expect((await blocks(page)).map((b) => b.text)).toEqual(before.map((b) => b.text));
+  expect((await editor('e.citationMarks()') as unknown[]).length).toBe(2);
+  // (nothing marked there now: no change)
+  expect(await page.evaluate((r) => (window as any).__ribbon.editor.unmarkCitations(r), third)).toEqual({ ok: true, removed: 0 });
+  await editor('e.undo()');
+  await expect.poll(async () => (await editor('e.citationMarks()') as unknown[]).length).toBe(3);
+
+  // The long citation's mark out: the next mark gives the long citation now.
+  const second = { startAnchorId: before[1].id, startOffset: 13, endAnchorId: before[1].id, endOffset: 42 };
+  expect(await page.evaluate((r) => (window as any).__ribbon.editor.unmarkCitations(r), second)).toEqual({ ok: true, removed: 1 });
+  expect(await editor('e.citations()')).toEqual([{
+    shortCitation: 'Smith', longCitation: 'Smith v. Jones, 1 F. 2 (2001)', category: 'cases', marks: 2, firstAnchorId: before[2].id,
+  }]);
+
+  // Remove Authority: every mark, in one step.
+  expect(await editor("e.removeCitation('Smith')")).toEqual({ ok: true, removed: 2 });
+  expect(await editor('e.citations()')).toEqual([]);
+  expect((await blocks(page)).map((b) => b.text)).toEqual(before.map((b) => b.text));
+  await editor('e.undo()');
+  await expect.poll(async () => (await editor('e.citationMarks()') as unknown[]).length).toBe(2);
 });

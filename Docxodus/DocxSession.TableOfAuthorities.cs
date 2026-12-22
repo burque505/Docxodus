@@ -178,6 +178,111 @@ public sealed partial class DocxSession
         return infos.OrderBy(i => i.ShortCitation, AuthorityOrder.Instance).ToList();
     }
 
+    /// <summary>Every citation mark (<c>TA</c> field) of the body and the notes, in the order their pages run (a
+    /// footnote's where its reference is, the endnotes' last): where it is, what it names, and its authority's long
+    /// citation and category.</summary>
+    public IReadOnlyList<CitationMarkInfo> ListCitationMarks()
+    {
+        var marks = CollectCitationMarks();
+        var owners = OwnersByShort(marks);
+        return marks.Select(m =>
+        {
+            var owner = m.Long is not null ? m : m.Short is { } s ? owners.GetValueOrDefault(s) : null;
+            return new CitationMarkInfo(AnchorForElement(m.Field.Paragraph)?.Id, m.Offset, m.Short ?? m.Long,
+                owner?.Long, (AuthorityCategory)(owner?.Category ?? m.Category), m.Long is not null);
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Take out the citation marks in <paramref name="range"/>: each <c>TA</c> field after its text (a mark right at
+    /// the range's end is in it, one at its start only when the range is a caret). A mark that gave its authority's
+    /// long citation passes it to the authority's next mark, so the table keeps the authority while a mark names it.
+    /// One undo step; none when the range has no mark. Refused while changes are tracked.
+    /// </summary>
+    public EditResult RemoveCitationMarks(DocumentRange range)
+    {
+        if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
+        if (_trackedChanges == TrackedChangeMode.RenderInline) return TrackedStructureUnsupported("RemoveCitationMarks", range.StartAnchorId);
+        var start = FindAnchor(range.StartAnchorId)?.Resolve(_doc!);
+        var end = FindAnchor(range.EndAnchorId)?.Resolve(_doc!);
+        if (start is null || end is null)
+            return EditResult.Fail(EditErrorCode.AnchorNotFound, "range endpoint not found", start is null ? range.StartAnchorId : range.EndAnchorId);
+        var first = start.Name == W.p ? start : start.Descendants(W.p).FirstOrDefault();
+        var last = end.Name == W.p ? end : end.Descendants(W.p).LastOrDefault();
+        if (first is null || last is null || first.Document != last.Document)
+            return EditResult.Fail(EditErrorCode.AnchorWrongKind, "the range is not in one story", range.StartAnchorId);
+        bool caret = ReferenceEquals(first, last) && range.StartOffset == range.EndOffset;
+        bool Inside(CitationMark m)
+        {
+            var p = m.Field.Paragraph;
+            if (p.Document != first.Document) return false;
+            bool afterStart = ReferenceEquals(p, first) ? (caret ? m.Offset >= range.StartOffset : m.Offset > range.StartOffset)
+                : XNode.DocumentOrderComparer.Compare(p, first) > 0;
+            bool beforeEnd = ReferenceEquals(p, last) ? m.Offset <= range.EndOffset : XNode.DocumentOrderComparer.Compare(p, last) < 0;
+            return afterStart && beforeEnd;
+        }
+        return RemoveMarks(Inside, range.StartAnchorId);
+    }
+
+    /// <summary>Take out every mark of the authority <paramref name="shortCitation"/> names: its table entry goes.
+    /// One undo step; none when nothing names it. Refused while changes are tracked.</summary>
+    public EditResult RemoveCitation(string shortCitation)
+    {
+        if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
+        if (_trackedChanges == TrackedChangeMode.RenderInline) return TrackedStructureUnsupported("RemoveCitation", "");
+        var name = Clean(shortCitation);
+        if (name.Length == 0) return EditResult.Fail(EditErrorCode.InvalidReferenceField, "a short citation is needed");
+        return RemoveMarks(m => (m.Short ?? m.Long) == name, "");
+    }
+
+    private EditResult RemoveMarks(Func<CitationMark, bool> which, string anchorId)
+    {
+        var marks = CollectCitationMarks();
+        var going = marks.Where(which).ToList();
+        if (going.Count == 0) return new EditResult { Success = true };
+        _history.RecordPreOp(TakeSnapshot());
+        try
+        {
+            var modified = new List<XElement>();
+            foreach (var mark in going)
+            {
+                var paragraph = mark.Field.Paragraph;
+                var container = mark.Field.Begin.Parent;
+                if (!mark.Field.Complex) mark.Field.Begin.Remove();
+                else RemoveFieldMarkers(mark.Field);
+                // (an insertion the mark was all of goes with it)
+                if (container is not null && container.Name == W.ins && !container.HasElements) container.Remove();
+                if (!modified.Contains(paragraph)) modified.Add(paragraph);
+            }
+            // An authority whose long citation went with a mark, still named by others: the next of them gives it.
+            foreach (var gone in going.Where(m => m.Long is not null && m.Short is not null).GroupBy(m => m.Short!).Select(g => g.First()))
+            {
+                var left = CollectCitationMarks().Where(m => m.Short == gone.Short).ToList();
+                if (left.Count == 0 || left.Any(m => m.Long is not null)) continue;
+                var heir = left[0].Field;
+                var heirParagraph = heir.Paragraph;
+                var runs = CitationFieldRuns(gone.LongPieces ?? new[] { (gone.Long!, (XElement?)null) }, gone.Short!, gone.Category);
+                foreach (var run in runs) UnidHelper.AssignToSelfAndDescendants(run);
+                heir.Begin.AddBeforeSelf(runs);
+                if (!heir.Complex) heir.Begin.Remove();
+                else RemoveFieldMarkers(heir);
+                if (!modified.Contains(heirParagraph)) modified.Add(heirParagraph);
+            }
+            InvalidateProjectionCache();
+            var anchors = modified.Select(p => AnchorForElement(p)).OfType<Anchor>().ToArray();
+            return new EditResult
+            {
+                Success = true,
+                Modified = anchors,
+                Patch = anchors.Select(a => FindAnchor(a.Id)).FirstOrDefault(t => t is not null) is { } touched ? PatchFor(touched) : null,
+            };
+        }
+        catch (Exception ex)
+        {
+            return FailInternal(ex, anchorId);
+        }
+    }
+
     // ─── Marks as found ─────────────────────────────────────────────────────
 
     /// <summary>A <c>TA</c> field: its long citation (in pieces with the formatting its code gives them), short
