@@ -7,13 +7,14 @@ const entries = Array.from({ length: 17 }, (_, index) => `Saffron${String(index 
 
 for (const form of ['plain', 'bordered', 'image']) for (const widow of [false, true]) {
   test(`three wrapped lines, ${form}, widow ${widow}`, async ({ page }) => {
+    // 80pt wraps two words a line in Consolas (Windows monospace) and DejaVu Sans Mono (Linux) alike: 100pt held three in Consolas.
     const picture = form === 'image' ? `<img width="1" height="1" src="data:image/png;base64,${fittingTilePng().toString('base64')}">` : '';
     const paragraph = `<p data-case="target" data-widow-control="${widow}">aaaa${picture} bbbb cccc dddd eeee</p>`;
     await page.setContent(`<style>
       #pagination-staging, #pagination-container { font: 12pt/16pt monospace; }
       p { margin: 0; }
     </style><div id="pagination-staging"><div data-section-index="0"
-      data-page-width="140" data-page-height="120" data-content-width="100" data-content-height="80"
+      data-page-width="120" data-page-height="120" data-content-width="80" data-content-height="80"
       data-margin-top="20" data-margin-right="20" data-margin-bottom="20" data-margin-left="20">
       <p style="height:47pt">Opening.</p>
       ${form === 'bordered' ? `<div style="border-left:1px solid">${paragraph}</div>` : paragraph}
