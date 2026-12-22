@@ -1136,6 +1136,21 @@ internal static class DocxSessionOps
     public static string ListCaptions(int handle) =>
         DocxSessionJson.SerializeCaptions(SessionRegistry.Get(handle).ListCaptions());
 
+    /// <summary><see cref="DocxSession.MarkCitation"/>: a <c>TA</c> field after the range's text (one paragraph);
+    /// <paramref name="optionsJson"/> is <see cref="DocxSessionJson.ParseCitationOptions"/>'s.</summary>
+    public static string MarkCitation(int handle, string startAnchorId, int startOffset, string endAnchorId, int endOffset, string optionsJson) =>
+        Mutate(handle, null, startAnchorId, s => s.MarkCitation(
+            new DocumentRange(startAnchorId, startOffset, endAnchorId, endOffset), DocxSessionJson.ParseCitationOptions(optionsJson)));
+
+    /// <summary><see cref="DocxSession.MarkAllCitations"/>.</summary>
+    public static string MarkAllCitations(int handle, string optionsJson) =>
+        Mutate(handle, null, null, s => s.MarkAllCitations(DocxSessionJson.ParseCitationOptions(optionsJson)));
+
+    /// <summary><see cref="DocxSession.ListCitations"/> as a JSON array of <c>{ shortCitation, longCitation,
+    /// category, marks, firstAnchorId }</c>.</summary>
+    public static string ListCitations(int handle) =>
+        DocxSessionJson.SerializeCitations(SessionRegistry.Get(handle).ListCitations());
+
     /// <summary><see cref="DocxSession.ListCustomProperties"/> as a JSON array of <c>{ name, value }</c>.</summary>
     public static string ListCustomProperties(int handle) =>
         DocxSessionJson.SerializeCustomProperties(SessionRegistry.Get(handle).ListCustomProperties());

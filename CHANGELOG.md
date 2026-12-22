@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Table of authorities, as Word builds one (fork, dAHKxodus). `DocxSession.MarkCitation` marks a citation with Word's `TA` field (`TA \l "long" \s "short" \c n`) right after the selected text; the long citation is the selected text with its bold, italic, underline and small capitals unless given (`CitationOptions.LongCitation` or `LongCitationRuns`). `MarkAllCitations` marks every later citation of the authority (`TA \s "short"`) in the body and the notes. `ListCitations` lists the marked authorities. `UpdateFields` now builds a `TOA` field's table, with Update Table (`TablesOfContentsOnly`) too: Word's "toa heading" paragraph with the category's name (`\h`), an entry per long citation in Word's order, in the formatting its `TA` code gives it (not with `\f`), the pages of every citation that names it from `UpdateFieldsOptions.Pages` (a paragraph that runs on to another page: `"<paragraph>@<n>"` is the page its text from offset n is on; else the paragraph's page), "passim" from five pages (`\p`), `\e` and `\l` separators, "No table of authorities entries found." for none; Word's tables of every category, chained, and Word's empty simple field are rebuilt in place. A citation the pages do not place leaves the table dirty, for Word. WASM: `MarkCitation`, `MarkAllCitations`, `ListCitations`.
+- `TableOfAuthoritiesOptions.CategoryHeading`, `Passim`, `KeepFormatting` and `PageNumberSeparator`, and `AuthorityCategory.All` (a table for each category marked) and categories 8 to 16 (`categoryHeading`, `passim`, `keepFormatting`, `pageNumberSeparator`, `"all"`, `8`-`16` on the wire).
+
+### Fixed
+
+- `TableOfAuthoritiesOptions.Hyperlinks` was documented as making each entry a hyperlink; in a `TOA` field its `\h` is Word's category heading. It is now the same option as `CategoryHeading`; the field written is unchanged. A quote in a `TOA` separator is written `\"`, as Word writes one, not turned into an apostrophe.
+
 ## [17.3.0] - 2026-12-20
 
 ### Changed

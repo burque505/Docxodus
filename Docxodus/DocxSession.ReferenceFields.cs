@@ -112,19 +112,22 @@ public sealed partial class DocxSession
         string anchorId, Position pos, TableOfAuthoritiesOptions? options = null)
     {
         var o = options ?? new TableOfAuthoritiesOptions();
-        if (!Enum.IsDefined(typeof(AuthorityCategory), o.Category))
+        if ((int)o.Category is < 0 or > Internal.ReferenceFieldOps.MaxAuthorityCategory)
             return EditResult.Fail(EditErrorCode.InvalidReferenceField,
                 $"unknown authority category {(int)o.Category}", anchorId);
         if (o.RightTabPos <= 0)
             return EditResult.Fail(EditErrorCode.InvalidReferenceField,
                 $"RightTabPos must be positive twips; got {o.RightTabPos}", anchorId);
 
+        // (All: a table for each category marked, in Word's order, as Word's dialog inserts them; none marked: Cases)
+        var categories = o.Category != AuthorityCategory.All ? new[] { (int)o.Category }
+            : CollectCitationMarks().Where(m => m.Long is not null).Select(m => m.Category).Distinct().OrderBy(c => c).DefaultIfEmpty(1).ToArray();
         return InsertReferenceField(anchorId, pos, "InsertTableOfAuthorities",
             entryStyleId: Internal.ReferenceFieldOps.ToaEntryStyleId,
             entryStyleName: "table of authorities",
             withHeadingStyle: false,
-            instruction: Internal.ReferenceFieldOps.ToaInstruction(
-                (int)o.Category, o.Hyperlinks, o.EntryPageSeparator),
+            instructions: categories.Select(category => Internal.ReferenceFieldOps.ToaInstruction(category,
+                o.CategoryHeading, o.Passim, o.KeepFormatting, o.EntryPageSeparator, o.PageNumberSeparator)).ToArray(),
             rightTabPos: o.RightTabPos,
             title: null,
             wrapInContentControl: false);
@@ -134,10 +137,20 @@ public sealed partial class DocxSession
     private EditResult InsertReferenceField(
         string anchorId, Position pos, string opName,
         string entryStyleId, string entryStyleName, bool withHeadingStyle,
-        string instruction, int rightTabPos, string? title, bool wrapInContentControl)
+        string instruction, int rightTabPos, string? title, bool wrapInContentControl) =>
+        InsertReferenceField(anchorId, pos, opName, entryStyleId, entryStyleName, withHeadingStyle,
+            new[] { instruction }, rightTabPos, title, wrapInContentControl);
+
+    /// <summary>The insertion path, for one field paragraph per instruction (a table of authorities of
+    /// all categories is a field for each).</summary>
+    private EditResult InsertReferenceField(
+        string anchorId, Position pos, string opName,
+        string entryStyleId, string entryStyleName, bool withHeadingStyle,
+        IReadOnlyList<string> instructions, int rightTabPos, string? title, bool wrapInContentControl)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
-        if ((XmlText.ValidatePayload(instruction, anchorId) ?? XmlText.ValidatePayload(title ?? "", anchorId)) is { } textError)
+        if ((instructions.Select(i => XmlText.ValidatePayload(i, anchorId)).FirstOrDefault(e => e is not null)
+                ?? XmlText.ValidatePayload(title ?? "", anchorId)) is { } textError)
             return EditResult.Fail(textError);
 
         var target = FindAnchor(anchorId);
@@ -168,7 +181,8 @@ public sealed partial class DocxSession
 
             var blocks = new List<XElement>();
             if (title is not null) blocks.Add(Internal.ReferenceFieldOps.TitleParagraph(title));
-            blocks.Add(Internal.ReferenceFieldOps.FieldParagraph(entryStyleId, instruction, rightTabPos));
+            foreach (var instruction in instructions)
+                blocks.Add(Internal.ReferenceFieldOps.FieldParagraph(entryStyleId, instruction, rightTabPos));
 
             var inserted = wrapInContentControl
                 ? new[] { Internal.ReferenceFieldOps.TableOfContentsControl(blocks) }

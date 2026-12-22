@@ -145,13 +145,56 @@ internal static class StyleFactory
 
         var part = EnsureStylesPart(main);
         var root = part.GetXDocument().Root!;
-        bool added = AddStyleIfMissing(root, entryStyleId, ReferenceEntryStyle(entryStyleId, entryStyleName));
+        bool added = AddStyleIfMissing(root, entryStyleId, entryStyleId == ReferenceFieldOps.ToaEntryStyleId
+            ? TableOfAuthoritiesStyle() : ReferenceEntryStyle(entryStyleId, entryStyleName));
         if (withHeading)
             added |= AddStyleIfMissing(root, "TOCHeading", TocHeadingStyle());
 
         // Flush to the part stream — Save only persists the projected parts, not styles.
         if (added) part.PutXDocument();
     }
+
+    /// <summary>Ensure Word's "toa heading" style, the category heading over a table of authorities'
+    /// entries (<c>TOA \h</c>); a document that defines it keeps its own.</summary>
+    public static void EnsureToaHeadingStyle(WordprocessingDocument doc)
+    {
+        var main = doc.MainDocumentPart;
+        if (main is null) return;
+        var part = EnsureStylesPart(main);
+        if (AddStyleIfMissing(part.GetXDocument().Root!, ReferenceFieldOps.ToaHeadingStyleId, ToaHeadingStyle()))
+            part.PutXDocument();
+    }
+
+    /// <summary>Word's "table of authorities" entry style: Normal with no space after, each entry's
+    /// second line indented under its first (a long citation wraps so).</summary>
+    private static XElement TableOfAuthoritiesStyle() =>
+        new XElement(W + "style",
+            new XAttribute(W + "type", "paragraph"),
+            new XAttribute(W + "styleId", ReferenceFieldOps.ToaEntryStyleId),
+            new XElement(W + "name", new XAttribute(W + "val", "table of authorities")),
+            new XElement(W + "basedOn", new XAttribute(W + "val", "Normal")),
+            new XElement(W + "next", new XAttribute(W + "val", "Normal")),
+            new XElement(W + "uiPriority", new XAttribute(W + "val", "99")),
+            new XElement(W + "semiHidden"),
+            new XElement(W + "unhideWhenUsed"),
+            new XElement(W + "pPr",
+                new XElement(W + "spacing", new XAttribute(W + "after", "0")),
+                new XElement(W + "ind", new XAttribute(W + "left", "240"), new XAttribute(W + "hanging", "240"))));
+
+    /// <summary>Word's "toa heading": Normal, bold, 6 pt above (Word's also takes the theme's heading
+    /// font, left out here as the other reference styles leave theme fonts out).</summary>
+    private static XElement ToaHeadingStyle() =>
+        new XElement(W + "style",
+            new XAttribute(W + "type", "paragraph"),
+            new XAttribute(W + "styleId", ReferenceFieldOps.ToaHeadingStyleId),
+            new XElement(W + "name", new XAttribute(W + "val", "toa heading")),
+            new XElement(W + "basedOn", new XAttribute(W + "val", "Normal")),
+            new XElement(W + "next", new XAttribute(W + "val", "Normal")),
+            new XElement(W + "uiPriority", new XAttribute(W + "val", "99")),
+            new XElement(W + "semiHidden"),
+            new XElement(W + "unhideWhenUsed"),
+            new XElement(W + "pPr", new XElement(W + "spacing", new XAttribute(W + "before", "120"))),
+            new XElement(W + "rPr", new XElement(W + "b"), new XElement(W + "bCs")));
 
     /// <summary>A reference table's entry style: Normal with the automatic-style marks Word sets on
     /// generated content, so a user editing the table is told it will be regenerated.</summary>

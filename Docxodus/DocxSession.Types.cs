@@ -552,9 +552,15 @@ public sealed record TableOfFiguresOptions
 }
 
 /// <summary>Word's fixed table-of-authorities categories. The numbers are Word's, not ours: a TOA
-/// field's <c>\c</c> switch selects one by its position.</summary>
+/// field's <c>\c</c> switch selects one by its position. Word also numbers categories 8 to 16,
+/// which a user names in Word itself (the names are not kept in the document): any of
+/// <c>(AuthorityCategory)8</c> to <c>(AuthorityCategory)16</c> is accepted where a category is.</summary>
 public enum AuthorityCategory
 {
+    /// <summary>Every category that has a marked citation, each its own table with its heading, as
+    /// Word's Insert Table of Authorities with "All" writes it. Only for
+    /// <see cref="DocxSession.InsertTableOfAuthorities"/>; a citation belongs to one category.</summary>
+    All = 0,
     /// <summary>Cases — the default, and the one a brief's table of authorities usually leads with.</summary>
     Cases = 1,
     Statutes = 2,
@@ -565,22 +571,82 @@ public enum AuthorityCategory
     ConstitutionalProvisions = 7,
 }
 
-/// <summary>Options for <see cref="DocxSession.InsertTableOfAuthorities"/>.</summary>
+/// <summary>Options for <see cref="DocxSession.InsertTableOfAuthorities"/>: the switches Word's
+/// Insert Table of Authorities dialog writes. Word's dialog has <see cref="Passim"/> on as well
+/// (<c>TOA \h \c "1" \p</c>).</summary>
 public sealed record TableOfAuthoritiesOptions
 {
-    /// <summary>Which category of authority the table lists (<c>\c</c>).</summary>
+    /// <summary>Which category of authority the table lists (<c>\c</c>); <see cref="AuthorityCategory.All"/>
+    /// writes one table for each category the document has marked citations of.</summary>
     public AuthorityCategory Category { get; init; } = AuthorityCategory.Cases;
 
-    /// <summary>Make each entry a hyperlink to its citation (<c>\h</c>).</summary>
-    public bool Hyperlinks { get; init; } = true;
+    /// <summary>The category's name as a heading above its entries (<c>\h</c>): "Cases",
+    /// "Statutes"…</summary>
+    public bool CategoryHeading { get; init; } = true;
 
-    /// <summary>The separator between an entry and its page numbers (<c>\e</c>), e.g. <c>"\t"</c>
-    /// for a tab. <c>null</c> leaves Word's default.</summary>
+    /// <summary>The same switch as <see cref="CategoryHeading"/>, under the name this option first
+    /// had. In a <c>TOA</c> field <c>\h</c> is Word's category heading, not hyperlinks: a table of
+    /// authorities has no links to its citations.</summary>
+    public bool Hyperlinks { get => CategoryHeading; init => CategoryHeading = value; }
+
+    /// <summary>"passim" in place of the page numbers of an authority cited on five pages or more
+    /// (<c>\p</c>), Word's Use passim (on in Word's dialog; off here, so a table is written as this
+    /// option's absence always wrote it).</summary>
+    public bool Passim { get; init; }
+
+    /// <summary>Each entry keeps the formatting its long citation has in its <c>TA</c> field (an
+    /// italic case name), Word's Keep original formatting; false writes <c>\f</c>.</summary>
+    public bool KeepFormatting { get; init; } = true;
+
+    /// <summary>The separator between an entry and its page numbers (<c>\e</c>), e.g. <c>", "</c>.
+    /// <c>null</c> leaves Word's default, a tab to the dotted right tab stop.</summary>
     public string? EntryPageSeparator { get; init; }
+
+    /// <summary>The separator between an entry's page numbers (<c>\l</c>). <c>null</c> leaves Word's
+    /// default, <c>", "</c>.</summary>
+    public string? PageNumberSeparator { get; init; }
 
     /// <inheritdoc cref="TableOfContentsOptions.RightTabPos"/>
     public int RightTabPos { get; init; } = 9350;
 }
+
+/// <summary>Options for <see cref="DocxSession.MarkCitation"/> and
+/// <see cref="DocxSession.MarkAllCitations"/>: Word's Mark Citation dialog.</summary>
+public sealed record CitationOptions
+{
+    /// <summary>The short form the later citations of the authority use (<c>TA \s</c>), e.g.
+    /// <c>Smith</c> for <c>Smith v. Jones, 123 F.3d 456 (10th Cir. 1999)</c>. Required.</summary>
+    public string ShortCitation { get; init; } = "";
+
+    /// <summary>The authority as the table lists it (<c>TA \l</c>). <c>null</c>: for
+    /// <see cref="DocxSession.MarkCitation"/> the marked text, with its bold, italic, underline and
+    /// small capitals; for <see cref="DocxSession.MarkAllCitations"/> the long citation already
+    /// marked for <see cref="ShortCitation"/>.</summary>
+    public string? LongCitation { get; init; }
+
+    /// <summary>The long citation in pieces with their formatting (an italic case name, a roman
+    /// reporter), when the caller formats it itself; it takes the place of
+    /// <see cref="LongCitation"/>.</summary>
+    public IReadOnlyList<CitationRun>? LongCitationRuns { get; init; }
+
+    /// <summary>The authority's category (<c>TA \c</c>), 1 to 16; not <see cref="AuthorityCategory.All"/>.</summary>
+    public AuthorityCategory Category { get; init; } = AuthorityCategory.Cases;
+}
+
+/// <summary>A piece of a formatted long citation (<see cref="CitationOptions.LongCitationRuns"/>).</summary>
+public sealed record CitationRun(string Text)
+{
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    public bool Underline { get; init; }
+    public bool SmallCaps { get; init; }
+}
+
+/// <summary>An authority the document has marked (<see cref="DocxSession.ListCitations"/>): its
+/// short citation, the long citation the table lists, its category, how many <c>TA</c> fields
+/// mark it, and the paragraph of the first.</summary>
+public sealed record CitationInfo(
+    string ShortCitation, string? LongCitation, AuthorityCategory Category, int Marks, string? FirstAnchorId);
 
 /// <summary>Which table edges a <see cref="DocxSession.SetTableBorders"/> call targets:
 /// <see cref="Outside"/> = top/left/bottom/right, <see cref="Inside"/> = the inner grid lines

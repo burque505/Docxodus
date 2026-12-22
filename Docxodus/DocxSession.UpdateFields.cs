@@ -24,11 +24,13 @@ public sealed record UpdateFieldsOptions
     /// paragraph's anchor id or its unid: the page numbers of a table of contents and of
     /// <c>PAGEREF</c> fields. The session has no page layout of its own. A paragraph missing from
     /// the map keeps the page its fields show; a contents entry that had none shows <c>1</c> and is
-    /// marked dirty, so Word updates it.</summary>
+    /// marked dirty, so Word updates it. A paragraph that runs on to another page may also give, keyed
+    /// <c>"&lt;unid&gt;@&lt;n&gt;"</c>, the page its text from offset n is on: a citation there (a <c>TA</c>
+    /// field after that text) takes that page in a table of authorities.</summary>
     public IReadOnlyDictionary<string, string>? Pages { get; init; }
 
-    /// <summary>Only tables of contents and figures (Word's Update Table), with the captions' <c>SEQ</c>
-    /// numbers they copy; other fields (<c>REF</c>, <c>PAGEREF</c>) are left as they are.</summary>
+    /// <summary>Only tables of contents, figures and authorities (Word's Update Table), with the captions'
+    /// <c>SEQ</c> numbers they copy; other fields (<c>REF</c>, <c>PAGEREF</c>) are left as they are.</summary>
     public bool TablesOfContentsOnly { get; init; }
 }
 
@@ -51,13 +53,18 @@ public sealed partial class DocxSession
     /// Word's Update Field (F9) over the body. A table of contents is built again from the headings
     /// (its <c>\o</c> levels and <c>\u</c> outline levels, <c>\h</c> hyperlinks; each entry a
     /// <c>TOC n</c> paragraph with the heading's number and text and a <c>PAGEREF</c> to a hidden
-    /// <c>_Toc</c> bookmark on it); <c>REF</c> fields take their bookmark's current text or number
+    /// <c>_Toc</c> bookmark on it); a table of authorities from the citations its category's <c>TA</c>
+    /// fields mark, in the body and the notes, as Word builds one (<c>\h</c>, <c>\p</c>, <c>\f</c>,
+    /// <c>\e</c>, <c>\l</c>; see <see cref="MarkCitation"/>), each citation's page from
+    /// <see cref="UpdateFieldsOptions.Pages"/> (a paragraph that runs on to another page: <c>"&lt;paragraph&gt;@&lt;n&gt;"</c>
+    /// is the page its text from offset n is on; else the paragraph's page); <c>REF</c> fields take their bookmark's current text or number
     /// (<c>\r</c>, <c>\n</c>, <c>\w</c>, <c>\t</c>, <c>\p</c>); <c>PAGEREF</c> fields their bookmark's
     /// page from <see cref="UpdateFieldsOptions.Pages"/>; <c>SEQ</c> fields are numbered again in
     /// document order. One undo step, or none when nothing changes.
     /// <para>A field whose result the engine cannot work out exactly keeps the result it has: a locked
-    /// field, another kind of field (a table of authorities among them), a switch not listed
-    /// here, a result that holds tracked changes, comments or one end of a range. The document's
+    /// field, another kind of field, a switch not listed here, a result that holds tracked changes,
+    /// comments or one end of a range; a table of authorities with a citation the pages do not place
+    /// is built and left dirty, for Word to number. The document's
     /// request that Word update its fields on open is cleared only when no such field is left in any
     /// story. Refused while changes are tracked: Word regenerates these results wholesale, which no
     /// revision mark can take back.</para>
@@ -100,7 +107,7 @@ public sealed partial class DocxSession
         }
 
         // (no field this updates: no edit, and no undo step, as when printing a document without any)
-        var updatable = o.TablesOfContentsOnly ? new[] { "TOC", "SEQ" } : new[] { "TOC", "REF", "PAGEREF", "SEQ" };
+        var updatable = o.TablesOfContentsOnly ? new[] { "TOC", "TOA", "SEQ" } : new[] { "TOC", "TOA", "REF", "PAGEREF", "SEQ" };
         if (!ScanFields(body).Any(f => updatable.Contains(f.Kind) && f.StartsIn(inRange)))
             return new EditResult { Success = true };
 
@@ -120,6 +127,7 @@ public sealed partial class DocxSession
             if (update.Changed) InvalidateProjectionCache();
             foreach (var toc in ScanFields(body).Where(f => f.Kind == "TOC" && f.StartsIn(inRange)).ToList())
                 RebuildTableOfContents(body, toc, update);
+            RebuildTablesOfAuthorities(body, inRange, update);
             if (!o.TablesOfContentsOnly)
             {
                 UpdatePageReferences(body, inRange, update); // (a rebuilt table's entries)
@@ -158,10 +166,22 @@ public sealed partial class DocxSession
         private readonly Action _recordUndoStep;
         private readonly HashSet<XElement> _current = new();
 
+        /// <summary>Each paragraph's later pages: the text offset a page's part of it starts at, ascending.</summary>
+        private readonly Dictionary<string, List<(int Start, string Page)>> _runOns = new(StringComparer.Ordinal);
+
         public FieldUpdate(IReadOnlyDictionary<string, string> pages, Action recordUndoStep)
         {
             _pages = pages;
             _recordUndoStep = recordUndoStep;
+            foreach (var (key, page) in pages)
+            {
+                int at = key.LastIndexOf('@');
+                if (at <= 0 || !int.TryParse(key.AsSpan(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var start) || start <= 0) continue;
+                var unid = key[..at];
+                if (!_runOns.TryGetValue(unid, out var parts)) _runOns[unid] = parts = new List<(int, string)>();
+                parts.Add((start, page));
+            }
+            foreach (var parts in _runOns.Values) parts.Sort((a, b) => a.Start.CompareTo(b.Start));
         }
 
         public bool Changed { get; private set; }
@@ -180,6 +200,18 @@ public sealed partial class DocxSession
 
         public string? PageOf(XElement paragraph) =>
             (string?)paragraph.Attribute(PtOpenXml.Unid) is { } unid && _pages.TryGetValue(unid, out var page) ? page : null;
+
+        /// <summary>The page of the paragraph's text before <paramref name="offset"/> (a citation's mark, which
+        /// follows it): a paragraph that runs on to another page gives the offset each later page's part starts at
+        /// (<c>"&lt;unid&gt;@&lt;n&gt;"</c>); a mark right at a page's start follows text on the page before.
+        /// Else the paragraph's page.</summary>
+        public string? PageAtOffset(XElement paragraph, int offset)
+        {
+            if ((string?)paragraph.Attribute(PtOpenXml.Unid) is { } unid && _runOns.TryGetValue(unid, out var parts))
+                for (int i = parts.Count - 1; i >= 0; i--)
+                    if (parts[i].Start < offset) return parts[i].Page;
+            return PageOf(paragraph);
+        }
 
         /// <summary>The field's result is known to be what Word would show now.</summary>
         public bool IsCurrent(FoundField field) => _current.Contains(field.Begin);
@@ -436,7 +468,7 @@ public sealed partial class DocxSession
         /// <summary>Whether the field starts in <paramref name="paragraphs"/> (null: anywhere); a table of
         /// contents also when one of its entries is there.</summary>
         public bool StartsIn(HashSet<XElement>? paragraphs) => paragraphs is null || paragraphs.Contains(Paragraph)
-            || (Kind == "TOC" && Paragraphs().Any(paragraphs.Contains));
+            || (Kind is "TOC" or "TOA" && Paragraphs().Any(paragraphs.Contains));
 
         /// <summary>The nodes of the cached result, or null when it is not whole nodes of one parent: it runs
         /// over paragraphs, or shares a run with a field character.</summary>
@@ -574,22 +606,90 @@ public sealed partial class DocxSession
         }
     }
 
-    private void RebuildTableOfContents(XElement body, FoundField toc, FieldUpdate update)
+    /// <summary>The paragraphs a generated table's field spans (<see cref="Paragraphs"/>), and what of its first
+    /// and last paragraph is not the table's: the content before its begin (<see cref="Before"/>) and after its
+    /// end (<see cref="After"/>), which stay. <see cref="HoldsNoEntry"/>: the last paragraph holds nothing of the
+    /// table before its end, so it stays (Word keeps it: the document's text, often a section break, goes on there).</summary>
+    private sealed record TableRegion(List<XElement> Paragraphs, List<XElement> Before, List<XElement> After, bool HoldsNoEntry)
     {
-        if (toc.Locked || !toc.Complex || toc.End is null || toc.Separate is null || TocSwitches.Parse(toc.Tokens) is not { } switches) return;
-        var paragraphs = toc.Paragraphs().ToList();
+        public XElement First => Paragraphs[0];
+        public XElement Last => Paragraphs[^1];
+    }
+
+    /// <summary>The region of a table built from a field, or null when it is not one to build again: only a table
+    /// that is whole paragraphs, one after another, and whole runs in them, with nothing else going with them
+    /// (no revision, comment, note or one end of a range).</summary>
+    private static TableRegion? RegionOf(FoundField field)
+    {
+        if (field.Locked || !field.Complex || field.End is null || field.Separate is null) return null;
+        var paragraphs = field.Paragraphs().ToList();
         XElement first = paragraphs[0], last = paragraphs[^1];
-        // Only a table that is whole paragraphs, one after another, and whole runs in them: nothing else goes
-        // with them.
-        if (!FoundField.Opens(toc.Begin, "begin") || !FoundField.Opens(toc.End, "end") || !FoundField.Closes(toc.End, "end")
-            || !ReferenceEquals(toc.Begin.Parent, first) || !ReferenceEquals(toc.End.Parent, last) || !ReferenceEquals(first.Parent, last.Parent)
+        if (!FoundField.Opens(field.Begin, "begin") || !FoundField.Opens(field.End, "end") || !FoundField.Closes(field.End, "end")
+            || !ReferenceEquals(field.Begin.Parent, first) || !ReferenceEquals(field.End.Parent, last) || !ReferenceEquals(first.Parent, last.Parent)
             || first.ElementsAfterSelf().TakeWhile(e => !ReferenceEquals(e, last) && !ReferenceEquals(first, last)).Any(e => e.Name != W.p)
             || paragraphs.SkipLast(1).Any(p => p.Element(W.pPr)?.Element(W.sectPr) is not null))
-            return;
-        var before = first.Elements().Where(e => e.Name != W.pPr).TakeWhile(e => !ReferenceEquals(e, toc.Begin)).ToList();
-        var after = toc.End.ElementsAfterSelf().ToList();
+            return null;
+        var before = first.Elements().Where(e => e.Name != W.pPr).TakeWhile(e => !ReferenceEquals(e, field.Begin)).ToList();
+        var after = field.End.ElementsAfterSelf().ToList();
         var content = paragraphs.SelectMany(p => p.Elements()).Where(e => !before.Contains(e) && !after.Contains(e)).ToList();
-        if (content.Any(HoldsMoreThanText)) return;
+        if (content.Any(HoldsMoreThanText)) return null;
+        bool holdsNoEntry = !ReferenceEquals(first, last) && !field.End.ElementsBeforeSelf().Any(e => e.Name != W.pPr && VisibleText(e).Length > 0);
+        return new TableRegion(paragraphs, before, after, holdsNoEntry);
+    }
+
+    /// <summary>Put the table's new paragraphs, <paramref name="built"/>, in place of its old ones: the field begins
+    /// again in the first (after what came before it there) and ends in the last, or in the paragraph that stays
+    /// (<see cref="TableRegion.HoldsNoEntry"/>). Returns the new begin run.</summary>
+    private XElement ReplaceTable(TableRegion region, FoundField field, List<XElement> built, FieldUpdate update, Dictionary<string, Anchor> anchors)
+    {
+        XElement first = region.First, last = region.Last;
+        var begin = new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "begin")));
+        var opening = new[]
+        {
+            begin,
+            new XElement(W.r, new XElement(W.instrText, new XAttribute(XNamespace.Xml + "space", "preserve"), field.Instr)),
+            new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "separate"))),
+        };
+        foreach (var p in built) UnidHelper.AssignToSelfAndDescendants(p);
+
+        bool keepsClosing = region.HoldsNoEntry;
+        update.Removed.AddRange(region.Paragraphs.Where(p => !keepsClosing || !ReferenceEquals(p, last)).Select(p => AnchorIn(anchors, p)).OfType<Anchor>());
+        foreach (var e in region.Before) e.Remove();
+        if (keepsClosing)
+            foreach (var e in field.End!.ElementsBeforeSelf().Where(e => e.Name != W.pPr).ToList()) e.Remove();
+        else
+        {
+            field.End!.Remove();
+            foreach (var e in region.After) e.Remove();
+            built[^1].Add(field.End, region.After);
+            if (last.Element(W.pPr)?.Element(W.sectPr) is { } section)
+            {
+                section.Remove();
+                var pPr = built[^1].Element(W.pPr);
+                if (pPr is null) built[^1].AddFirst(pPr = new XElement(W.pPr));
+                SetPPrChildInOrder(pPr, section);
+            }
+        }
+        if (built[0].Element(W.pPr) is { } openingPPr) openingPPr.AddAfterSelf(region.Before, opening);
+        else built[0].AddFirst(region.Before, opening);
+        foreach (var run in opening) UnidHelper.AssignToSelfAndDescendants(run);
+        first.AddBeforeSelf(built);
+        foreach (var p in region.Paragraphs)
+            if (!keepsClosing || !ReferenceEquals(p, last)) p.Remove();
+
+        InvalidateProjectionCache();
+        foreach (var p in built) update.Created.Add(p);
+        if (keepsClosing) update.Modified.Add(last);
+        return begin;
+    }
+
+    private void RebuildTableOfContents(XElement body, FoundField toc, FieldUpdate update)
+    {
+        if (TocSwitches.Parse(toc.Tokens) is not { } switches || RegionOf(toc) is not { } region) return;
+        var paragraphs = region.Paragraphs;
+        XElement first = region.First, last = region.Last;
+        var before = region.Before;
+        var after = region.After;
 
         var anchors = BodyAnchors();
         var inTable = new HashSet<XElement>(paragraphs);
@@ -621,7 +721,7 @@ public sealed partial class DocxSession
 
         // A table that already shows this keeps its paragraphs, and their formatting.
         bool ShowsPage(int level) => level < switches.NoPagesFrom || level > switches.NoPagesTo;
-        bool holdsNoEntry = !ReferenceEquals(first, last) && !toc.End.ElementsBeforeSelf().Any(e => e.Name != W.pPr && VisibleText(e).Length > 0);
+        bool holdsNoEntry = region.HoldsNoEntry;
         var shown = paragraphs.Where(p => !holdsNoEntry || !ReferenceEquals(p, last)).Select(p => (Paragraph: p,
             Text: string.Concat(p.Elements().Where(e => e.Name != W.pPr && !before.Contains(e) && !after.Contains(e)).Select(VisibleText)))).ToList();
         var noEntries = captions is null ? NoTocEntries : NoFigureEntries;
@@ -662,13 +762,6 @@ public sealed partial class DocxSession
         // just inside the right margin.
         var pageTab = first.Element(W.pPr)?.Element(W.tabs)?.Elements(W.tab)
             .LastOrDefault(t => (string?)t.Attribute(W.val) is "right" or "end");
-        var begin = new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "begin")));
-        var opening = new[]
-        {
-            begin,
-            new XElement(W.r, new XElement(W.instrText, new XAttribute(XNamespace.Xml + "space", "preserve"), toc.Instr)),
-            new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "separate"))),
-        };
         var built = new List<XElement>();
         if (entries.Count == 0)
             built.Add(new XElement(W.p, WithoutSection(first.Element(W.pPr)),
@@ -704,39 +797,9 @@ public sealed partial class DocxSession
                     ? new XElement(W.hyperlink, new XAttribute(W.anchor, bookmark), new XAttribute(W.history, "1"), runs)
                     : runs));
         }
-        foreach (var p in built) UnidHelper.AssignToSelfAndDescendants(p);
-
-        // The paragraph that closes the field stays when it holds no entry: Word keeps it, and it is
-        // where the document's text (and often a section break) goes on.
-        bool keepsClosing = holdsNoEntry;
-        update.Removed.AddRange(paragraphs.Where(p => !keepsClosing || !ReferenceEquals(p, last)).Select(p => AnchorIn(anchors, p)).OfType<Anchor>());
-        foreach (var e in before) e.Remove();
-        if (keepsClosing)
-            foreach (var e in toc.End.ElementsBeforeSelf().Where(e => e.Name != W.pPr).ToList()) e.Remove();
-        else
-        {
-            toc.End.Remove();
-            foreach (var e in after) e.Remove();
-            built[^1].Add(toc.End, after);
-            if (last.Element(W.pPr)?.Element(W.sectPr) is { } section)
-            {
-                section.Remove();
-                var pPr = built[^1].Element(W.pPr);
-                if (pPr is null) built[^1].AddFirst(pPr = new XElement(W.pPr));
-                SetPPrChildInOrder(pPr, section);
-            }
-        }
-        if (built[0].Element(W.pPr) is { } openingPPr) openingPPr.AddAfterSelf(before, opening);
-        else built[0].AddFirst(before, opening);
-        foreach (var run in opening) UnidHelper.AssignToSelfAndDescendants(run);
-        first.AddBeforeSelf(built);
-        foreach (var p in paragraphs)
-            if (!keepsClosing || !ReferenceEquals(p, last)) p.Remove();
-
-        InvalidateProjectionCache();
-        update.MarkCurrent(begin);
-        foreach (var p in built) update.Created.Add(p);
-        if (keepsClosing) update.Modified.Add(last);
+        // (the paragraph that closes the field stays when it holds no entry: Word keeps it, and it is
+        // where the document's text, and often a section break, goes on)
+        update.MarkCurrent(ReplaceTable(region, toc, built, update, anchors));
 
         static XElement TextRun(string text) => new(W.r, TextContent(text, W.t));
         static XElement? WithoutSection(XElement? pPr)

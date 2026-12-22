@@ -56,6 +56,8 @@ import type {
   ColumnsApplyTo,
   SectionStart,
   TableOfAuthoritiesOptions,
+  CitationOptions,
+  CitationInfo,
   TableOfContentsOptions,
   TableOfFiguresOptions,
   PageCitation,
@@ -1745,6 +1747,32 @@ export class DocxSession {
   /** The body's captions in document order: paragraphs holding a SEQ field. */
   listCaptions(): CaptionInfo[] {
     return JSON.parse(this.wasm.ListCaptions!(this.handle)) as CaptionInfo[];
+  }
+
+  /**
+   * Word's Mark Citation: a `TA` field (`TA \l "long" \s "short" \c n`) right after the text `range`
+   * selects (one paragraph; trailing spaces stay before it), for a table of authorities to list. The
+   * long citation is `options.longCitation`, else the marked text with its bold, italic, underline and
+   * small capitals. One undo step.
+   */
+  markCitation(range: DocumentRange, options: CitationOptions): EditResult {
+    return JSON.parse(this.wasm.MarkCitation!(this.handle, range.startAnchorId, range.startOffset,
+      range.endAnchorId, range.endOffset, JSON.stringify(options))) as EditResult;
+  }
+
+  /**
+   * Word's Mark All: every citation of the authority not yet marked, in the body and the notes (its
+   * long or short citation as whole words, outside generated tables and field results), is marked
+   * `TA \s "short"`; the first in full when no `TA \l` names it yet. One undo step; none when
+   * nothing is left to mark.
+   */
+  markAllCitations(options: CitationOptions): EditResult {
+    return JSON.parse(this.wasm.MarkAllCitations!(this.handle, JSON.stringify(options))) as EditResult;
+  }
+
+  /** The authorities the document has marked, by short citation, sorted as a table sorts them. */
+  listCitations(): CitationInfo[] {
+    return JSON.parse(this.wasm.ListCitations!(this.handle)) as CitationInfo[];
   }
 
   addBookmark(name: string, range: DocumentRange): EditResult {

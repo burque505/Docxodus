@@ -1060,6 +1060,16 @@ public static partial class DocxSessionBridge
         DocxSessionOps.AddBookmark(h, name, startAnchor, startOffset, endAnchor, endOffset);
 
     [JSExport]
+    public static string MarkCitation(int h, string startAnchor, int startOffset, string endAnchor, int endOffset, string optionsJson) =>
+        DocxSessionOps.MarkCitation(h, startAnchor, startOffset, endAnchor, endOffset, optionsJson);
+
+    [JSExport]
+    public static string MarkAllCitations(int h, string optionsJson) => DocxSessionOps.MarkAllCitations(h, optionsJson);
+
+    [JSExport]
+    public static string ListCitations(int h) => DocxSessionOps.ListCitations(h);
+
+    [JSExport]
     public static string ListCustomProperties(int h) => DocxSessionOps.ListCustomProperties(h);
 
     [JSExport]

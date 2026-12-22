@@ -1953,6 +1953,12 @@ export interface DocxodusWasmExports {
     InsertTableOfContents: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
     InsertTableOfFigures: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
     InsertTableOfAuthorities: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
+    /** Word's Mark Citation (fork): `optionsJson` a serialized {@link CitationOptions}. Optional:
+     *  absent on older WASM bundles. */
+    MarkCitation?: (handle: number, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number, optionsJson: string) => string;
+    MarkAllCitations?: (handle: number, optionsJson: string) => string;
+    /** JSON `CitationInfo[]`. */
+    ListCitations?: (handle: number) => string;
     ClearPageNumbering: (handle: number, anchor: string) => string;
     EnsureHeaderFooterVisible: (handle: number, anchor: string, kind: string) => string;
     /** Word's "Different first page" / "Different odd & even pages" checkboxes. `kind` is
@@ -3127,7 +3133,8 @@ export interface TableOfFiguresOptions {
   rightTabPos?: number;
 }
 
-/** Word's fixed table-of-authorities categories. */
+/** Word's table-of-authorities categories: its seven named ones (`\c "1"` to `"7"`), and `"8"` to
+ *  `"16"`, which a user names in Word itself (the names are not kept in the document). */
 export type AuthorityCategory =
   | "cases"
   | "statutes"
@@ -3135,18 +3142,71 @@ export type AuthorityCategory =
   | "rules"
   | "treatises"
   | "regulations"
-  | "constitutional_provisions";
+  | "constitutional_provisions"
+  | "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16";
 
-/** Options for {@link DocxSession.insertTableOfAuthorities}. */
+/** Options for {@link DocxSession.insertTableOfAuthorities}: the switches Word's Insert Table of
+ *  Authorities dialog writes (Word's dialog: `TOA \h \c "1" \p`). */
 export interface TableOfAuthoritiesOptions {
-  /** Which category of authority to list (`\c`). Default `"cases"`. */
-  category?: AuthorityCategory;
-  /** Make each entry a hyperlink to its citation (`\h`). Default true. */
+  /** Which category of authority to list (`\c`). Default `"cases"`. `"all"`: one table for each
+   *  category the document has marked citations of, as Word's "All" writes them. */
+  category?: AuthorityCategory | "all";
+  /** The category's name as a heading above its entries (`\h`): "Cases", "Statutes"… Default true. */
+  categoryHeading?: boolean;
+  /** @deprecated The name `\h` first had here: in a `TOA` field it is the category heading
+   *  ({@link categoryHeading}), not hyperlinks. Read when `categoryHeading` is absent. */
   hyperlinks?: boolean;
-  /** Separator between an entry and its page numbers (`\e`), e.g. a tab. Default: Word's own. */
+  /** "passim" for an authority cited on five pages or more (`\p`), Word's Use passim (on in Word's
+   *  dialog). Default false. */
+  passim?: boolean;
+  /** Each entry keeps the formatting its long citation has (an italic case name), Word's Keep
+   *  original formatting; false writes `\f`. Default true. */
+  keepFormatting?: boolean;
+  /** Separator between an entry and its page numbers (`\e`), e.g. `", "`. Default: a tab to the
+   *  dotted right tab stop. */
   entryPageSeparator?: string;
+  /** Separator between an entry's page numbers (`\l`). Default `", "`. */
+  pageNumberSeparator?: string;
   /** Right-aligned dot-leader tab stop in twips. Default 9350. */
   rightTabPos?: number;
+}
+
+/** A piece of a long citation with its formatting ({@link CitationOptions.longCitationRuns}). */
+export interface CitationRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  smallCaps?: boolean;
+}
+
+/** Options for {@link DocxSession.markCitation} and {@link DocxSession.markAllCitations}: Word's
+ *  Mark Citation dialog. */
+export interface CitationOptions {
+  /** The short form later citations use (`TA \s`), e.g. `"Smith"`. Required. */
+  shortCitation: string;
+  /** The authority as the table lists it (`TA \l`). Absent: for markCitation the marked text, with
+   *  its bold, italic, underline and small capitals; for markAllCitations the long citation already
+   *  marked for {@link shortCitation}. */
+  longCitation?: string;
+  /** The long citation in formatted pieces; takes the place of {@link longCitation}. */
+  longCitationRuns?: CitationRun[];
+  /** The authority's category. Default `"cases"`; markAllCitations keeps the category an already
+   *  marked authority has. */
+  category?: AuthorityCategory;
+}
+
+/** An authority the document has marked ({@link DocxSession.listCitations}). */
+export interface CitationInfo {
+  shortCitation: string;
+  /** The long citation the table lists; null for a short citation no `TA \l` names (Word leaves
+   *  it out of the table). */
+  longCitation: string | null;
+  category: AuthorityCategory;
+  /** How many `TA` fields mark it. */
+  marks: number;
+  /** The paragraph of the first mark. */
+  firstAnchorId: string | null;
 }
 
 /** Which page-number field `DocxSession.insertPageNumberField` emits: `"currentPage"` → PAGE,
@@ -3741,7 +3801,9 @@ export interface UpdateFieldsOptions {
    *  document stops asking Word to update its fields on open once none is left that needs it). */
   range?: DocumentRange;
   /** The page each paragraph is on (keyed by anchor id or unid), for contents entries and PAGEREF.
-   *  A paragraph missing here keeps the page its fields show. */
+   *  A paragraph missing here keeps the page its fields show. A paragraph that runs on to another
+   *  page may also give, keyed `"<unid>@<n>"`, the page its text from offset n is on (a table of
+   *  authorities' citations there take that page). */
   pages?: Record<string, string>;
   /** Only tables of contents (Word's Update Table). */
   tablesOfContentsOnly?: boolean;

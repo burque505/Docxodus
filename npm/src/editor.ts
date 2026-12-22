@@ -91,6 +91,9 @@ import type {
   TableCellScope,
   TableOfContentsOptions,
   TableOfFiguresOptions,
+  TableOfAuthoritiesOptions,
+  CitationOptions,
+  CitationInfo,
   CaptionOptions,
   CaptionInfo,
   ReferenceTargetPart,
@@ -329,6 +332,10 @@ export interface DocxEditorExports {
     RemoveImage?: (handle: number, imageId: string) => string;
     InsertTableOfContents?: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
     InsertTableOfFigures?: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
+    InsertTableOfAuthorities?: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
+    MarkCitation?: (handle: number, startAnchor: string, startOffset: number, endAnchor: string, endOffset: number, optionsJson: string) => string;
+    MarkAllCitations?: (handle: number, optionsJson: string) => string;
+    ListCitations?: (handle: number) => string;
     /** Paste (optional): the clipboard's HTML as XHTML, or plain text, at a caret. */
     InsertHtml?: (
       handle: number,
@@ -14874,6 +14881,67 @@ export class DocxEditor {
     return this.insertReferenceTable((id) => bridge.InsertTableOfFigures!(this.handle, id, "before", JSON.stringify(options)));
   }
 
+  /** Word's Insert Table of Authorities before the active block, filled at once (Word's dialog writes
+   *  `{ categoryHeading: true, passim: true }`); `category: "all"` writes one table for each category
+   *  the document has marked citations of. */
+  insertTableOfAuthorities(options: TableOfAuthoritiesOptions = {}): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.InsertTableOfAuthorities !== "function") return false;
+    return this.insertReferenceTable((id) => bridge.InsertTableOfAuthorities!(this.handle, id, "before", JSON.stringify(options)));
+  }
+
+  /** The authorities the document has marked, sorted as a table sorts them (see
+   *  {@link DocxSession.listCitations}): Mark Citation's list of short citations. */
+  citations(): CitationInfo[] {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.ListCitations !== "function") return [];
+    try {
+      return JSON.parse(bridge.ListCitations(this.handle)) as CitationInfo[];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Word's Mark Citation: a `TA` field right after the text `at` selects (the selection the dialog
+   * was opened on; else the selection now; one paragraph), the long citation that text with its
+   * formatting unless `options` gives it. The mark shows nothing; the selection stays. One undo
+   * step; `code` says why the engine refused (changes are tracked, a selection across paragraphs).
+   */
+  markCitation(options: CitationOptions, at?: DocumentRange | null): { ok: boolean; code?: string } {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.MarkCitation !== "function") return { ok: false };
+    const where = at ?? this.selectionDocumentRange();
+    if (!where) return { ok: false, code: "no_selection" };
+    const res = this.parseEdit(bridge.MarkCitation(this.handle, where.startAnchorId, where.startOffset,
+      where.endAnchorId, where.endOffset, JSON.stringify(options)), { expectRejection: true });
+    if (!res.success) return { ok: false, code: res.error?.code };
+    this.reconcile();
+    const id = res.modified?.find((m) => unidOfAnchor(m.id) === unidOfAnchor(where.startAnchorId))?.id ?? where.startAnchorId;
+    this.placeCaretAt({ ...where, startAnchorId: id, endAnchorId: id });
+    return { ok: true };
+  }
+
+  /**
+   * Word's Mark All: every citation of the authority not yet marked, in the body and the notes, is
+   * marked (see {@link DocxSession.markAllCitations}). `marked`: how many marks it added. One undo
+   * step; none when nothing was left to mark.
+   */
+  markAllCitations(options: CitationOptions): { ok: boolean; code?: string; marked: number } {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || typeof bridge.MarkAllCitations !== "function") return { ok: false, marked: 0 };
+    const keep = this.selectionDocumentRange();
+    const count = () => this.citations().find((c) => c.shortCitation === options.shortCitation.trim().replace(/\s+/g, " "))?.marks ?? 0;
+    const before = count();
+    const res = this.parseEdit(bridge.MarkAllCitations(this.handle, JSON.stringify(options)), { expectRejection: true });
+    if (!res.success) return { ok: false, code: res.error?.code, marked: 0 };
+    const marked = count() - before;
+    if (marked === 0) return { ok: true, marked };
+    this.reconcile();
+    if (keep) this.placeCaretAt(keep);
+    return { ok: true, marked };
+  }
+
   /** The body's captions, in document order (see {@link DocxSession.listCaptions}). */
   captions(): CaptionInfo[] {
     const bridge = this.exports.DocxSessionBridge;
@@ -14976,16 +15044,42 @@ export class DocxEditor {
    * The page each body paragraph is on (its unid to the page number shown): read off the page
    * view's boxes, or - in continuous view, or with `fromSession` when the view does not show the
    * session's latest state yet, or with a `layout` - from a pagination of the document laid out off screen.
+   * A paragraph split across pages also gives each later page's part as `"<unid>@<offset>"`, the text
+   * before it (see {@link UpdateFieldsOptions.pages}).
    */
   pageMap(fromSession = false, layout?: PageMapLayout): Record<string, string> {
     const pages: Record<string, string> = {};
     const read = (root: ParentNode) => {
+      // (a paragraph that runs on to another page: each later page's part, keyed "<unid>@<offset>" by the text
+      // before it, gives the page of a table of authorities' citation there)
+      // (the paginator leaves the editor's data-anchor on one piece of a paragraph; every piece keeps the source's
+      // anchor id and its index among them)
+      const parts = new Map<string, { el: HTMLElement; page: string }[]>();
+      const unids = new Map<string, string>();
       for (const box of Array.from(root.querySelectorAll<HTMLElement>(".page-box:not([data-section-filler])"))) {
         const page = box.dataset.displayedPageNumber ?? box.dataset.pageNumber;
         if (!page) continue;
-        for (const el of Array.from(box.querySelectorAll<HTMLElement>("[data-anchor]"))) {
+        for (const el of Array.from(box.querySelectorAll<HTMLElement>("[data-anchor], [data-source-anchor-id][data-fragment-index]"))) {
           const unid = el.getAttribute("data-anchor");
           if (unid && !(unid in pages)) pages[unid] = page;
+          const source = el.dataset.sourceAnchorId;
+          // (only the body's and the notes' paragraphs run on: a header's repeats on every page, a comment is no page's)
+          if (!source || el.dataset.fragmentIndex === undefined || source.startsWith("cmt:")
+            || /^(hdr|ftr|cmt)/.test(source.split(":")[1] ?? "")) continue;
+          if (unid) unids.set(source, unid);
+          const list = parts.get(source);
+          if (list) list.push({ el, page });
+          else parts.set(source, [{ el, page }]);
+        }
+      }
+      for (const [source, list] of parts) {
+        if (list.length < 2) continue;
+        const unid = unids.get(source) ?? source.slice(source.lastIndexOf(":") + 1);
+        list.sort((a, b) => Number(a.el.dataset.fragmentIndex) - Number(b.el.dataset.fragmentIndex));
+        let start = 0;
+        for (let i = 0; i < list.length; i++) {
+          if (i > 0 && start > 0) pages[`${unid}@${start}`] = list[i].page;
+          start += blockContentText(list[i].el).length;
         }
       }
     };

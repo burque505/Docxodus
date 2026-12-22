@@ -682,23 +682,87 @@ internal static class DocxSessionJson
     {
         var defaults = new TableOfAuthoritiesOptions();
         if (root.ValueKind != JsonValueKind.Object) return defaults;
+        // (categoryHeading is \h; hyperlinks is the name that switch first had, still read)
+        var heading = root.TryGetProperty("categoryHeading", out _)
+            ? TryGetBool(root, "categoryHeading", defaults.CategoryHeading)
+            : TryGetBool(root, "hyperlinks", defaults.CategoryHeading);
         return new TableOfAuthoritiesOptions
         {
-            Category = ParseAuthorityCategory(TryGetString(root, "category", null)) ?? defaults.Category,
-            Hyperlinks = TryGetBool(root, "hyperlinks", defaults.Hyperlinks),
+            Category = ParseAuthorityCategoryValue(root, "category") ?? defaults.Category,
+            CategoryHeading = heading,
+            Passim = TryGetBool(root, "passim", defaults.Passim),
+            KeepFormatting = TryGetBool(root, "keepFormatting", defaults.KeepFormatting),
             EntryPageSeparator = TryGetString(root, "entryPageSeparator", null),
+            PageNumberSeparator = TryGetString(root, "pageNumberSeparator", null),
             RightTabPos = TryGetInt(root, "rightTabPos", defaults.RightTabPos),
         };
     }
 
     /// <summary>Wire name → <see cref="AuthorityCategory"/>; null when absent, and an
-    /// <see cref="System.ArgumentException"/> for an unknown name.</summary>
+    /// <see cref="System.ArgumentException"/> for an unknown name. <c>all</c> is every category (a table
+    /// of authorities only), and <c>8</c> to <c>16</c> Word's categories a user names.</summary>
     public static AuthorityCategory? ParseAuthorityCategory(string? name) =>
-        ParseToken<AuthorityCategory?>(name, "authority category", null,
-            ("cases", AuthorityCategory.Cases), ("statutes", AuthorityCategory.Statutes),
-            ("other_authorities", AuthorityCategory.OtherAuthorities), ("rules", AuthorityCategory.Rules),
-            ("treatises", AuthorityCategory.Treatises), ("regulations", AuthorityCategory.Regulations),
-            ("constitutional_provisions", AuthorityCategory.ConstitutionalProvisions));
+        int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number)
+            && number is >= 8 and <= ReferenceFieldOps.MaxAuthorityCategory
+            ? (AuthorityCategory)number
+            : ParseToken<AuthorityCategory?>(name, "authority category", null,
+                ("cases", AuthorityCategory.Cases), ("statutes", AuthorityCategory.Statutes),
+                ("other_authorities", AuthorityCategory.OtherAuthorities), ("rules", AuthorityCategory.Rules),
+                ("treatises", AuthorityCategory.Treatises), ("regulations", AuthorityCategory.Regulations),
+                ("constitutional_provisions", AuthorityCategory.ConstitutionalProvisions), ("all", AuthorityCategory.All));
+
+    /// <summary>A category given as its wire name or as Word's number (8 to 16).</summary>
+    private static AuthorityCategory? ParseAuthorityCategoryValue(JsonElement root, string name) =>
+        !root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null ? null
+        : value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) ? ParseAuthorityCategory(n.ToString(System.Globalization.CultureInfo.InvariantCulture))
+        : ParseAuthorityCategory(value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText());
+
+    /// <summary>A category's wire name: Word's seven by name, a user's (8 to 16) by number.</summary>
+    public static string AuthorityCategoryWire(AuthorityCategory category) =>
+        (int)category is >= 1 and <= 7 ? AuthorityCategoryNames[(int)category - 1]
+            : ((int)category).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Parse <c>{ shortCitation, longCitation?, longCitationRuns?: [{ text, bold?, italic?, underline?,
+    /// smallCaps? }], category? }</c> (<see cref="CitationOptions"/>).</summary>
+    public static CitationOptions ParseCitationOptions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) throw new ArgumentException("citation options are required: { shortCitation, ... }");
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new ArgumentException("citation options must be a JSON object");
+        List<CitationRun>? runs = null;
+        if (root.TryGetProperty("longCitationRuns", out var r) && r.ValueKind == JsonValueKind.Array)
+            runs = r.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object).Select(e => new CitationRun(TryGetString(e, "text", "") ?? "")
+            {
+                Bold = TryGetBool(e, "bold", false),
+                Italic = TryGetBool(e, "italic", false),
+                Underline = TryGetBool(e, "underline", false),
+                SmallCaps = TryGetBool(e, "smallCaps", false),
+            }).ToList();
+        return new CitationOptions
+        {
+            ShortCitation = TryGetString(root, "shortCitation", "") ?? "",
+            LongCitation = TryGetString(root, "longCitation", null),
+            LongCitationRuns = runs,
+            Category = ParseAuthorityCategoryValue(root, "category") ?? AuthorityCategory.Cases,
+        };
+    }
+
+    public static string SerializeCitations(IReadOnlyList<CitationInfo> citations)
+    {
+        var sb = new StringBuilder(citations.Count * 120 + 2).Append('[');
+        for (int i = 0; i < citations.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var c = citations[i];
+            sb.Append("{\"shortCitation\":").Append(JsonString(c.ShortCitation))
+              .Append(",\"longCitation\":").Append(c.LongCitation is null ? "null" : JsonString(c.LongCitation))
+              .Append(",\"category\":").Append(JsonString(AuthorityCategoryWire(c.Category)))
+              .Append(",\"marks\":").Append(c.Marks.ToString(System.Globalization.CultureInfo.InvariantCulture))
+              .Append(",\"firstAnchorId\":").Append(c.FirstAnchorId is null ? "null" : JsonString(c.FirstAnchorId)).Append('}');
+        }
+        return sb.Append(']').ToString();
+    }
 
     /// <summary>The wire names <see cref="ParseAuthorityCategory"/> accepts, in Word's order — the
     /// single owner of the enum's transport spelling, so a schema and a client cannot drift.</summary>

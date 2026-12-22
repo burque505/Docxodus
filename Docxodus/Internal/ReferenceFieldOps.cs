@@ -34,6 +34,7 @@ internal static class ReferenceFieldOps
     internal const string TocHeadingStyleId = "TOCHeading";
     internal const string TofEntryStyleId = "TableofFigures";
     internal const string ToaEntryStyleId = "TableofAuthorities";
+    internal const string ToaHeadingStyleId = "TOAHeading";
 
     /// <summary>Word's table-of-authorities categories, in their fixed numeric order. A TOA's
     /// <c>\c</c> switch selects one; the numbers are Word's, not ours.</summary>
@@ -88,16 +89,42 @@ internal static class ReferenceFieldOps
     }
 
     /// <summary>The <c>TOA</c> instruction. <paramref name="category"/> is a 1-based index into
-    /// <see cref="AuthorityCategories"/>.</summary>
-    internal static string ToaInstruction(int category, bool hyperlinks, string? entryPageSeparator)
+    /// <see cref="AuthorityCategories"/> (8 to 16: the user's own). (Word's dialog writes <c>\h</c> first,
+    /// <c>TOA \h \c "1" \p</c>; Word reads the switches in any order, and the order here is the one this
+    /// instruction has always had, so a caller's tables are written as before.)</summary>
+    internal static string ToaInstruction(int category, bool categoryHeading, bool passim, bool keepFormatting,
+        string? entryPageSeparator, string? pageNumberSeparator)
     {
         var sb = new StringBuilder("TOA");
         sb.Append(" \\c \"").Append(category.ToString(CultureInfo.InvariantCulture)).Append('"');
-        if (hyperlinks) sb.Append(" \\h");
+        if (categoryHeading) sb.Append(" \\h");
+        if (passim) sb.Append(" \\p");
+        if (!keepFormatting) sb.Append(" \\f");
         if (entryPageSeparator is { Length: > 0 } separator)
-            sb.Append(" \\e \"").Append(EscapeQuotes(separator)).Append('"');
+            sb.Append(" \\e ").Append(QuoteArgument(separator));
+        if (pageNumberSeparator is { Length: > 0 } pages)
+            sb.Append(" \\l ").Append(QuoteArgument(pages));
         return sb.ToString();
     }
+
+    /// <summary>The highest category number Word gives a citation (1 to 7 named, 8 to 16 the user's).</summary>
+    internal const int MaxAuthorityCategory = 16;
+
+    /// <summary>The name a category's heading shows: Word's for 1 to 7, the number for the user's own.</summary>
+    internal static string AuthorityCategoryName(int category) =>
+        category >= 1 && category <= AuthorityCategories.Length ? AuthorityCategories[category - 1]
+            : category.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The <c>TA</c> instruction that marks a citation as Word's Mark Citation writes it: the first
+    /// citation of an authority <c>TA \l "long" \s "short" \c 1</c>, a later one <c>TA \s "short"</c>
+    /// (<paramref name="longCitation"/> null).</summary>
+    internal static string TaInstruction(string? longCitation, string shortCitation, int category) =>
+        longCitation is null ? $"TA \\s {QuoteArgument(shortCitation)}"
+            : $"TA \\l {QuoteArgument(longCitation)} \\s {QuoteArgument(shortCitation)} \\c {category.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>A field argument in quotes, a quote in it written <c>\"</c> as Word writes one (a
+    /// backslash before anything else stays as it is).</summary>
+    internal static string QuoteArgument(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
     /// <summary>
     /// A paragraph carrying the whole field: begin (dirty) → instruction → separate → end. There is
