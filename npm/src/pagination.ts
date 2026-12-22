@@ -2272,6 +2272,19 @@ export class PaginationEngine {
     return clippedByTextBox(this.view, element, rects, frame.paper, true)?.dataset.docxSourceClipId === proof.boxId;
   }
 
+  /**
+   * The first piece of a paragraph split at a page break when nothing stands before the break:
+   * a line that holds the break alone, with no text, picture or note to place.
+   */
+  private isBreakOnlyLine(block: MeasuredBlock, next: MeasuredBlock | undefined): boolean {
+    const element = block.element;
+    return next?.isPageBreak === true
+      && element.dataset.docxPageBreakAfter !== undefined
+      && (element.textContent ?? "").replace(/[\u00a0\u200b]/g, "").trim() === ""
+      && !element.querySelector("img,svg,canvas,object,table,hr,input,textarea,select,[data-footnote-id]")
+      && (block.frameExtentPt ?? 0) === 0;
+  }
+
   private isZeroHeightExplicitBreakCarrier(element: HTMLElement): boolean {
     const next = element.nextElementSibling as HTMLElement | null;
     const bounds = element.getBoundingClientRect();
@@ -7512,7 +7525,16 @@ export class PaginationEngine {
       // included, as a citing head is measured (tryFragmentParagraph), so a paragraph whose notes do
       // not fit beside it breaks before the citing line (#1738).
       const aboveNotes = currentFootnoteHeight > 0 || newFootnoteIds.length > 0;
-      const ownHeight = newFootnoteIds.length > 0 && block.element.dataset.widowControl !== "false"
+      // Before compatibility mode 15 Word sets a page break standing alone on its line at the foot
+      // of a page that has no room left for that line: the break ends this page, and the paragraph
+      // goes on after it. From mode 15 the line moves to the next page, whose break leaves that page
+      // blank. Measured in Word 2024 (modes 11 and 15; a file stating no mode counts as 14).
+      const breakLineHangs = !(this.compatibilityMode >= 15)
+        && currentContent.length > 0
+        && remainingHeight - currentFootnoteHeight - effectiveMarginTop > 0
+        && this.isBreakOnlyLine(block, blocks[i + 1]);
+      const ownHeight = breakLineHangs ? 0
+        : newFootnoteIds.length > 0 && block.element.dataset.widowControl !== "false"
         ? block.heightPt : this.fitHeightPt(block, aboveNotes);
       const requiredHeight = Math.max(ownHeight, block.frameExtentPt ?? 0);
       const blockSpace = effectiveMarginTop + requiredHeight + additionalFootnoteHeight;
