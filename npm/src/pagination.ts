@@ -41,6 +41,11 @@ export type { PageBands, PageDimensions } from "./page-geometry.js";
  * A continuous section can share paper dimensions while changing its text margins.
  * The existing page retains its vertical geometry; new pages adopt the new section.
  */
+/** How far placing a block moves the page's flow on: its own lines, not a picture floated below them. */
+function flowHeightOf(block: MeasuredBlock): number {
+  return block.flowHeightPt ?? block.heightPt;
+}
+
 function samePageBox(a: PageDimensions, b: PageDimensions): boolean {
   return (
     a.pageWidth === b.pageWidth &&
@@ -119,6 +124,12 @@ export interface MeasuredBlock {
   trailingLeadingPt?: number;
   /** Inline frame paint's furthest bottom from this block's top, independent of its flow height. */
   frameExtentPt?: number;
+  /**
+   * The block's own flow height when a picture floated in it reaches further down: `heightPt` is
+   * then that picture's bottom, which must fit the page, while the lines after the block run
+   * beside the picture as in Word. Placing the block moves the page's flow on by this much only.
+   */
+  flowHeightPt?: number;
   /** Extra source-flow gap imposed by preceding floats, after ordinary margin collapse. */
   clearancePt?: number;
   /** Top margin in points */
@@ -3243,10 +3254,12 @@ export class PaginationEngine {
     // Reject that candidate so the ordinary splitter/fresh-page retry can move its owner.
     const heightPt = this.edgeExclusionsMatch(measuredElement) ? pxToPt(Math.max(rect.height, ...this.floatingPictureCarriers(measuredElement)
       .map(picture => picture.getBoundingClientRect().bottom - rect.top))) : Infinity;
+    const flowPt = pxToPt(rect.height);
     const measured: MeasuredBlock = {
       element,
       sectionIndex,
       heightPt,
+      flowHeightPt: Number.isFinite(heightPt) && heightPt > flowPt + 0.01 ? flowPt : undefined,
       trailingLeadingPt: this.lastLineTrailingLeadingPt(measuredElement),
       clearancePt,
       frameExtentPt: frameBottoms.length ? Math.max(0, pxToPt(Math.max(...frameBottoms))) : undefined,
@@ -3312,15 +3325,18 @@ export class PaginationEngine {
       isFirstOnPage,
       pageInSection
     );
-    let bodyHeight = firstMarginTop + firstBlock.heightPt;
-    let frameBottom = firstMarginTop + (firstBlock.frameExtentPt ?? 0);
+    // Flow runs on below each block's own lines; a picture floated lower still has to fit.
+    const overhang = (block: MeasuredBlock) =>
+      Math.max(block.frameExtentPt ?? 0, block.flowHeightPt !== undefined ? block.heightPt : 0);
+    let bodyHeight = firstMarginTop + flowHeightOf(firstBlock);
+    let frameBottom = firstMarginTop + overhang(firstBlock);
 
     for (let index = 1; index < chain.length; index++) {
       const previousBlock = chain[index - 1];
       const block = chain[index];
       bodyHeight += Math.max(previousBlock.marginBottomPt, block.marginTopPt) + (block.clearancePt ?? 0);
-      frameBottom = Math.max(frameBottom, bodyHeight + (block.frameExtentPt ?? 0));
-      bodyHeight += block.heightPt;
+      frameBottom = Math.max(frameBottom, bodyHeight + overhang(block));
+      bodyHeight += flowHeightOf(block);
     }
 
     return { flowHeight: bodyHeight, frameBottom };
@@ -3717,6 +3733,7 @@ export class PaginationEngine {
           ...block,
           element: this.document.createElement("div"),
           heightPt: 0,
+          flowHeightPt: undefined,
           marginTopPt: 0,
           marginBottomPt: 0,
           keepWithNext: false,
@@ -6858,10 +6875,10 @@ export class PaginationEngine {
         const element = source.element.cloneNode(true) as HTMLElement;
         this.prepareShapeClearance(element, page);
         element.dataset.paginationPhysicalPage = String(physical);
-        const { heightPt, frameExtentPt, clearancePt, marginTopPt, marginBottomPt } =
+        const { heightPt, flowHeightPt, frameExtentPt, clearancePt, marginTopPt, marginBottomPt } =
           this.measureElement(element, page, source.sectionIndex, prefix, physical);
         prefix.push(element);
-        return { ...source, element, heightPt, frameExtentPt, clearancePt, marginTopPt, marginBottomPt };
+        return { ...source, element, heightPt, flowHeightPt, frameExtentPt, clearancePt, marginTopPt, marginBottomPt };
       });
     };
     const markSectionPlaced = (owner: number) => {
@@ -6900,6 +6917,17 @@ export class PaginationEngine {
       dimensionsFor(), pageSectionIndex, pageInSection(), displayedPageNumber(), pageNumber
     ).bodyHeight, pageNumber);
     let remainingHeight = effectiveContentHeight;
+    // The lowest bottom of a picture floated on this page, from the body's top. The lines after
+    // its paragraph run beside it, but Word starts no note band above it: a citing line whose note
+    // cannot start below the picture goes to the next page.
+    let pageFloatFloorPt = 0;
+    const floatOverhangPt = () => Math.max(0, pageFloatFloorPt - (effectiveContentHeight - remainingHeight));
+    // Place a block's lines: the flow moves on by them, a picture floated lower is remembered.
+    const consumeBlock = (block: MeasuredBlock, marginTopPt: number) => {
+      if (block.flowHeightPt !== undefined) pageFloatFloorPt = Math.max(pageFloatFloorPt,
+        effectiveContentHeight - remainingHeight + marginTopPt + block.heightPt);
+      remainingHeight -= (marginTopPt + flowHeightOf(block) + block.marginBottomPt);
+    };
 
     // Track the previous block's bottom margin for margin collapsing
     let prevMarginBottomPt = 0;
@@ -6933,10 +6961,12 @@ export class PaginationEngine {
     let deferredFootnoteIds: string[] = [];
     // Track partial footnotes for current page (footnotes that were split)
     let currentPartialFootnotes: PartialFootnote[] = [];
-    // The note band a page offers: up to the cap, never over the body already placed on it.
-    // An indivisible note part taller than that is clipped in the band, leaving the body visible.
+    // The note band a page offers: up to the cap, never over the body already placed on it, nor
+    // over a picture floated in it. An indivisible note part taller than that is clipped in the
+    // band, leaving the body visible.
     const noteBandLimit = (bodyHeight: number) => Math.max(0, Math.min(bodyHeight * MAX_FOOTNOTE_AREA_RATIO,
-      bodyHeight - (effectiveContentHeight - remainingHeight - prevMarginBottomPt - prevDroppedLeadingPt)));
+      bodyHeight - Math.max(pageFloatFloorPt,
+        effectiveContentHeight - remainingHeight - prevMarginBottomPt - prevDroppedLeadingPt)));
 
     const adoptEmptyPageOwner = (owner: number) => {
       pageSectionIndex = owner;
@@ -6949,6 +6979,7 @@ export class PaginationEngine {
       );
       effectiveContentHeight = this.bodyBudgetPt(bands.bodyHeight, pageNumber);
       remainingHeight = effectiveContentHeight;
+      pageFloatFloorPt = 0;
     };
 
     const admitCurrentPage = () => {
@@ -7139,6 +7170,7 @@ export class PaginationEngine {
       );
       effectiveContentHeight = this.bodyBudgetPt(newBands.bodyHeight, pageNumber);
       remainingHeight = effectiveContentHeight;
+      pageFloatFloorPt = 0;
 
       prevMarginBottomPt = 0; // Reset margin tracking for new page
       prevDroppedLeadingPt = 0;
@@ -7357,7 +7389,7 @@ export class PaginationEngine {
             && newChainFootnoteIds.length > 0 && currentPageHasFootnoteReference
             && currentFootnoteIds.length > 0 && !laterNotesClosed();
           const chainFitsHere = currentChainHeight <= currentAvailableHeight
-            && (canDeferChainNote || chainNotesStart(currentChainHeight, remainingHeight, {
+            && (canDeferChainNote || chainNotesStart(Math.max(currentChainHeight, floatOverhangPt()), remainingHeight, {
               footnoteIds: currentFootnoteIds,
               continuation: currentContinuation,
               partialFootnotes: currentPartialFootnotes,
@@ -7381,12 +7413,13 @@ export class PaginationEngine {
               && this.isWordParagraphElement(last.element) && newChainFootnoteIds.length > 0;
             const precedingNoteIds = this.collectNewFootnoteIds(keepChain.slice(0, -1), currentFootnoteIds);
             const fragmentLast = (chain: MeasuredBlock[], measured: { flowHeight: number; frameBottom: number }, available: number, band: number,
-              payload: FootnotePackingContext, closed: boolean, preceding: readonly HTMLElement[], width = noteWidth) => {
+              payload: FootnotePackingContext, closed: boolean, preceding: readonly HTMLElement[], width = noteWidth,
+              floatFloorPt = 0) => {
               const last = chain[chain.length - 1];
               if (measured.frameBottom > available) return null;
-              const beforeLastHeight = measured.flowHeight - last.heightPt;
+              const beforeLastHeight = measured.flowHeight - flowHeightOf(last);
               return this.tryFragmentParagraph(last, dimensionsFor(last.sectionIndex), available - beforeLastHeight, 0,
-                (ids, headHeight) => chainNotesStart(Math.max(beforeLastHeight + headHeight, measured.frameBottom), band, payload, closed,
+                (ids, headHeight) => chainNotesStart(Math.max(beforeLastHeight + headHeight, measured.frameBottom, floatFloorPt), band, payload, closed,
                   [...new Set([...precedingNoteIds, ...ids])].filter(id => !currentFootnoteIds.includes(id)), width),
                 [...preceding, ...chain.slice(0, -1).map(item => item.element)]);
             };
@@ -7394,7 +7427,7 @@ export class PaginationEngine {
               footnoteIds: currentFootnoteIds,
               continuation: currentContinuation,
               partialFootnotes: currentPartialFootnotes,
-            }, laterNotesClosed(), pagePrefix(currentContent));
+            }, laterNotesClosed(), pagePrefix(currentContent), noteWidth, floatOverhangPt());
             if (fragments) {
               blocks.splice(i + keepChain.length - 1, 1, ...fragments);
               i--;
@@ -7537,7 +7570,9 @@ export class PaginationEngine {
         : newFootnoteIds.length > 0 && block.element.dataset.widowControl !== "false"
         ? block.heightPt : this.fitHeightPt(block, aboveNotes);
       const requiredHeight = Math.max(ownHeight, block.frameExtentPt ?? 0);
-      const blockSpace = effectiveMarginTop + requiredHeight + additionalFootnoteHeight;
+      // Notes this block adds start below any picture floated above it on this page.
+      const blockSpace = Math.max(effectiveMarginTop + requiredHeight,
+        additionalFootnoteHeight > 0 ? floatOverhangPt() : 0) + additionalFootnoteHeight;
 
       // Effective remaining height (content area minus footnotes already on page)
       const effectiveRemainingHeight = remainingHeight - currentFootnoteHeight;
@@ -7556,7 +7591,7 @@ export class PaginationEngine {
       };
       const noteBandWith = (bodyPt: number) => Math.min(
         maxFootnoteArea, effectiveContentHeight - bodyContentUsed - Math.max(bodyPt,
-          effectiveMarginTop + (block.frameExtentPt ?? 0)));
+          effectiveMarginTop + (block.frameExtentPt ?? 0), floatOverhangPt()));
       const noteStartMemo: NoteStartMemo = { packedHeights: new Map(), startsFrom: new Map(), failsUpTo: new Map() };
       const headNotesStart = (footnoteIds: string[], headHeightPt: number) => {
         const headIds = footnoteIds.filter((id) => !currentFootnoteIds.includes(id));
@@ -7621,7 +7656,7 @@ export class PaginationEngine {
           pageInSection(block.sectionIndex),
           availablePt,
         ));
-        remainingHeight -= (effectiveMarginTop + block.heightPt + block.marginBottomPt);
+        consumeBlock(block, effectiveMarginTop);
         prevMarginBottomPt = block.marginBottomPt;
         prevDroppedLeadingPt = this.droppedLeadingPt(block, availablePt);
         // Add new footnotes to current page
@@ -7680,7 +7715,7 @@ export class PaginationEngine {
           // Footnotes can take up to maxFootnoteArea or all remaining space, whichever is less
           const availableForFootnotes = Math.min(
             maxFootnoteArea,
-            effectiveContentHeight - bodyContentUsed - blockSpaceWithoutFootnotes
+            effectiveContentHeight - bodyContentUsed - Math.max(blockSpaceWithoutFootnotes, floatOverhangPt())
           );
           // Deferring a note costs a page turn, and it only buys anything if the
           // next page's band is larger than what this page can already offer.
@@ -7794,7 +7829,7 @@ export class PaginationEngine {
             pageInSection(block.sectionIndex),
             availablePt,
           ));
-          remainingHeight -= (effectiveMarginTop + block.heightPt + block.marginBottomPt);
+          consumeBlock(block, effectiveMarginTop);
           prevMarginBottomPt = block.marginBottomPt;
           prevDroppedLeadingPt = this.droppedLeadingPt(block, availablePt);
           currentPageHasFootnoteReference ||= allBlockFootnoteIds.length > 0;
