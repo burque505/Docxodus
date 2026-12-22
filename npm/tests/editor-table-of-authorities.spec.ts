@@ -109,3 +109,20 @@ test('a citation in a paragraph that runs on to the next page takes that page in
   await expect.poll(async () => (await blocks(page)).map((b) => b.text.replace(/\s+/g, ' ').trim())[0])
     .toBe(`Smith v. Jones, 1 F. 2${last}`);
 });
+
+test('Next Citation selects the next text citations use, from the caret on, and starts over after the last', async ({ page }) => {
+  await mount(page, 'Brief.\nSee Smith v. Jones here.\nThen 42 U.S.C. § 1983 applies.');
+  const next = () => page.evaluate(() => {
+    const ok = (window as any).__ribbon.editor.nextCitation();
+    return { ok, selected: window.getSelection()?.toString() ?? '' };
+  });
+  await page.evaluate((sel) => {
+    const e = (window as any).__ribbon.editor;
+    const first = document.querySelector<HTMLElement>(sel)!;
+    e.placeCaretAt({ startAnchorId: e.anchorIdOf(first), startOffset: 0, endAnchorId: e.anchorIdOf(first), endOffset: 0 });
+  }, EDITABLE);
+  expect(await next()).toEqual({ ok: true, selected: 'v.' });
+  expect(await next()).toEqual({ ok: true, selected: 'U.S.C.' });
+  expect(await next()).toEqual({ ok: true, selected: '§' });
+  expect(await next()).toEqual({ ok: true, selected: 'v.' });
+});

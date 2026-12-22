@@ -2393,6 +2393,9 @@ function eachClonedElement(range: Range, clone: ParentNode,
  *  hidden merge values, or the part of a heading the selection left out. */
 const HIDDEN_TEXT_ATTRIBUTES = ["data-field-cached", "data-field-text", "data-styleref-text"] as const;
 
+/** What Word's Next Citation looks for (a regex, case ignored): the words and signs citations use. */
+const CITATION_TERMS = String.raw`\bv\.(?=\s)|\bvs\.(?=\s)|\bIn re\b|\bId\.|\bIbid\b|\bsupra\b|\binfra\b|\bet seq\.|§|\bU\.S\.C\.|\bC\.F\.R\.`;
+
 /** What the editor's field-text keeper watches: every element added under the container, and a `data-field-cached` set. */
 const FIELD_TEXT_KEEPER_SCOPE: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ["data-field-cached"] };
 
@@ -14940,6 +14943,23 @@ export class DocxEditor {
     this.reconcile();
     if (keep) this.placeCaretAt(keep);
     return { ok: true, marked };
+  }
+
+  /**
+   * Word's Next Citation (the Mark Citation dialog): select the next text after the selection that
+   * citations use ("v.", "In re", "Id.", "§", "U.S.C."…), from the start again after the last one.
+   * False when the document has none.
+   */
+  nextCitation(): boolean {
+    if (this.closed) return false;
+    const matches = this.find(CITATION_TERMS, { regex: true });
+    if (matches.length === 0) return false;
+    const at = this.selectionDocumentRange();
+    const block = at ? this.blockOfAnchor(at.endAnchorId) : null;
+    const next = (block && matches.find((m) => m.block === block ? m.start >= at!.endOffset
+      : !!(block.compareDocumentPosition(m.block) & Node.DOCUMENT_POSITION_FOLLOWING))) || matches[0];
+    this.selectMatch(next);
+    return true;
   }
 
   /** The body's captions, in document order (see {@link DocxSession.listCaptions}). */
