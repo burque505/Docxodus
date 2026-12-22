@@ -86,7 +86,7 @@ import { Ruler, RULER_CSS } from "./ruler.js";
 import { TABLE_DIALOG_CSS, TABLE_DIALOG_HTML, TableDialog, type TableDialogResult, type TableDialogTab } from "./ribbon-table-dialog.js";
 import { PICTURE_DIALOG_CSS, PICTURE_DIALOG_HTML, PICTURE_MENU_HTML, PictureDialog, type PictureDialogResult, type PictureDialogTab } from "./ribbon-picture-dialog.js";
 import { formatLength, parseLength } from "./ribbon-paragraph-dialog.js";
-import type { PictureInfo, PictureWrap, TextBoxInfo } from "./editor.js";
+import type { PageMapLayout, PictureInfo, PictureWrap, TextBoxInfo } from "./editor.js";
 import type { TextBoxFormat, TextBoxVerticalAnchor } from "./types.js";
 export type { MeasurementUnit } from "./ribbon-paragraph-dialog.js";
 
@@ -489,8 +489,10 @@ export interface RibbonEditor {
    *  Show bookmarks). */
   setShowBookmarks(on: boolean): void;
   /** Word's Update Field: the fields in the selection (F9), every field (`all`), or the tables of
-   *  contents (`tables`, Update Table). False when nothing is open or the engine refused. */
-  updateFields(scope?: "selection" | "all" | "tables"): boolean;
+   *  contents (`tables`, Update Table). Page numbers are the page view's, or with `layout` those of
+   *  the pages laid out so (before a print: paragraphs split, as Word splits them). False when
+   *  nothing is open or the engine refused. */
+  updateFields(scope?: "selection" | "all" | "tables", layout?: PageMapLayout): boolean;
   /** Show or hide the Navigation Pane (the View tab's Navigation Pane box). */
   setNavigationPaneVisible(on: boolean): void;
   /** Show or hide the Styles pane (the Styles launcher, the View tab's Styles Pane box). */
@@ -3013,11 +3015,11 @@ class RibbonSurface implements RibbonEditor {
     }, true);
   }
 
-  updateFields(scope: "selection" | "all" | "tables" = "selection"): boolean {
+  updateFields(scope: "selection" | "all" | "tables" = "selection", layout?: PageMapLayout): boolean {
     const live = this.live;
     if (!live) return false;
     let ok = false;
-    this.run(scope === "tables" ? "update table" : "update fields", () => { ok = live.updateFields(scope); },
+    this.run(scope === "tables" ? "update table" : "update fields", () => { ok = live.updateFields(scope, undefined, layout); },
       () => ok ? cmd("updateFields", scope === "selection" ? {} : { scope }) : undefined);
     this.setStatus(this.translateText(ok ? RIBBON_STATUS_TEXTS.fieldsUpdated : RIBBON_STATUS_TEXTS.fieldsRefused));
     return ok;

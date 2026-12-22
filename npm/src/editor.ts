@@ -574,6 +574,17 @@ export interface DocxEditorOpenAsyncOptions extends DocxEditorOptions {
 }
 
 /** Options of {@link DocxEditor.mountPreview}. */
+/**
+ * The pages {@link DocxEditor.pageMap} and {@link DocxEditor.updateFields} take page numbers from, laid out off
+ * screen instead of read from the page view: `splitParagraphs` lets a paragraph run on to the next page, as Word
+ * and a print of the document do (the page view never splits one); `trackedChanges` says whether the tracked
+ * changes are drawn (absent: as the editor shows them).
+ */
+export interface PageMapLayout {
+  splitParagraphs?: boolean;
+  trackedChanges?: boolean;
+}
+
 export interface DocxEditorPreviewOptions {
   /** The pages' scale, as the editor's own `scale` option. Default 1. */
   scale?: number;
@@ -14964,9 +14975,9 @@ export class DocxEditor {
   /**
    * The page each body paragraph is on (its unid to the page number shown): read off the page
    * view's boxes, or - in continuous view, or with `fromSession` when the view does not show the
-   * session's latest state yet - from a pagination of the document laid out off screen.
+   * session's latest state yet, or with a `layout` - from a pagination of the document laid out off screen.
    */
-  pageMap(fromSession = false): Record<string, string> {
+  pageMap(fromSession = false, layout?: PageMapLayout): Record<string, string> {
     const pages: Record<string, string> = {};
     const read = (root: ParentNode) => {
       for (const box of Array.from(root.querySelectorAll<HTMLElement>(".page-box:not([data-section-filler])"))) {
@@ -14978,24 +14989,27 @@ export class DocxEditor {
         }
       }
     };
-    if (this.options.paginated && !fromSession) {
+    if (this.options.paginated && !fromSession && !layout) {
       read(this.editRoot);
       return pages;
     }
     const bridge = this.exports.DocxSessionBridge;
     if (this.closed || typeof bridge.RenderEditorHtml !== "function" || typeof document === "undefined") return pages;
-    const html = bridge.RenderEditorHtml(this.handle, JSON.stringify({ ...JSON.parse(this.editorRenderProfile()), paginated: true, scale: 1 }));
+    const split = layout?.splitParagraphs === true;
+    const html = bridge.RenderEditorHtml(this.handle, JSON.stringify({ ...JSON.parse(this.editorRenderProfile()), paginated: true, scale: 1,
+      ...(layout?.trackedChanges !== undefined ? { renderTrackedChanges: layout.trackedChanges } : {}) }));
     const host = document.createElement("div");
     host.setAttribute("aria-hidden", "true");
     host.style.cssText = "position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none;";
     document.body.appendChild(host);
     try {
+      // (split, as the print's export lays the pages out: paragraphs run on, baselines on Word's)
       paginateHtml(html, host, {
         scale: 1,
         cssPrefix: "page-",
-        fragmentParagraphs: false,
+        fragmentParagraphs: split,
         commentColumnPlacement: "margin",
-        alignBaselinesToWord: false,
+        alignBaselinesToWord: split,
       });
       host.querySelector("#pagination-staging, .page-staging")?.remove();
       read(host);
@@ -15011,10 +15025,11 @@ export class DocxEditor {
    * Word's Update Field: `selection` - the fields in the selection's paragraphs (F9; a selection
    * of the whole document is `all`); `all` - every field (Ctrl+A, F9; afterwards the document no
    * longer asks Word to update its fields on open); `tables` - the tables of contents (Update
-   * Table). Page numbers come from {@link pageMap}. One undo step; false when the engine refused
-   * (changes are tracked) or cannot.
+   * Table). Page numbers come from {@link pageMap}: the page view's, or with `layout` those of the
+   * pages laid out so (a print's, paragraphs split as Word splits them). One undo step; false when
+   * the engine refused (changes are tracked) or cannot.
    */
-  updateFields(scope: "selection" | "all" | "tables" = "selection", at?: DocumentRange | null): boolean {
+  updateFields(scope: "selection" | "all" | "tables" = "selection", at?: DocumentRange | null, layout?: PageMapLayout): boolean {
     const bridge = this.exports.DocxSessionBridge;
     if (this.closed || typeof bridge.UpdateFields !== "function") return false;
     let range: DocumentRange | null = null;
@@ -15032,7 +15047,7 @@ export class DocxEditor {
     }
     const keep = this.selectionDocumentRange();
     this.commitActiveTyping();
-    const options: UpdateFieldsOptions = { pages: this.pageMap() };
+    const options: UpdateFieldsOptions = { pages: this.pageMap(false, layout) };
     if (scope === "tables") options.tablesOfContentsOnly = true;
     if (range) options.range = range;
     const before = bridge.GetVersion?.(this.handle) ?? null;
