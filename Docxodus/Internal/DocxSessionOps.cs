@@ -1065,6 +1065,10 @@ internal static class DocxSessionOps
         Mutate(handle, preconditions, anchorId,
             s => s.InsertField(anchorId, characterOffset, code, cachedResult));
 
+    public static string SetFieldCode(int handle, string anchorId, int characterOffset, string code,
+        MutationPreconditions? preconditions = null) =>
+        Mutate(handle, preconditions, anchorId, s => s.SetFieldCode(anchorId, characterOffset, code));
+
     public static string AddHyperlink(int handle, string anchorId, int start, int length,
         string kind, string target)
     {

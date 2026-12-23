@@ -769,6 +769,12 @@ public static partial class DocxSessionBridge
         DocxSessionOps.InsertField(h, anchor, characterOffset, code,
             string.IsNullOrEmpty(cachedResult) ? null : cachedResult);
 
+    /// <summary>Word's Edit Field: the code of the field that starts at a character offset (its result
+    /// and the bookmarks around it kept).</summary>
+    [JSExport]
+    public static string SetFieldCode(int h, string anchor, int characterOffset, string code) =>
+        DocxSessionOps.SetFieldCode(h, anchor, characterOffset, code);
+
     /// <summary>The hidden <c>_Ref</c> bookmark over a whole paragraph, for a cross-reference to
     /// a heading or numbered item; reused when one already spans it.</summary>
     [JSExport]
@@ -776,7 +782,7 @@ public static partial class DocxSessionBridge
         DocxSessionOps.AddReferenceBookmark(h, anchor);
 
     /// <summary>The hidden <c>_Ref</c> bookmark over part of a caption — <paramref name="part"/> is
-    /// <c>paragraph</c>, <c>labelAndNumber</c> or <c>captionText</c>.</summary>
+    /// <c>paragraph</c>, <c>labelAndNumber</c>, <c>captionText</c> or <c>number</c>.</summary>
     [JSExport]
     public static string AddReferenceBookmarkPart(int h, string anchor, string part) =>
         DocxSessionOps.AddReferenceBookmarkPart(h, anchor, part);

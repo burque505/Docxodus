@@ -1987,13 +1987,15 @@ export interface DocxodusWasmExports {
       optionsJson: string
     ) => string;
     AddReferenceBookmark: (handle: number, anchor: string) => string;
-    /** `part`: "paragraph", "labelAndNumber" or "captionText". */
+    /** `part`: "paragraph", "labelAndNumber", "captionText" or "number". */
     AddReferenceBookmarkPart?: (handle: number, anchor: string, part: string) => string;
     /** `optionsJson`: "" or a serialized {@link CaptionOptions}. */
     InsertCaption?: (handle: number, anchor: string, optionsJson: string) => string;
     ListCaptions?: (handle: number) => string;
     /** Optional: absent on older WASM bundles. `cachedResult` "" = default. */
     InsertField?: (handle: number, anchor: string, characterOffset: number, code: string, cachedResult: string) => string;
+    /** Optional: absent on older WASM bundles. The code of the field that starts at the offset. */
+    SetFieldCode?: (handle: number, anchor: string, characterOffset: number, code: string) => string;
     /** `optionsJson`: "" or a serialized {@link UpdateFieldsOptions}. */
     UpdateFields: (handle: number, optionsJson: string) => string;
     InsertEndnote: (handle: number, anchor: string, characterOffset: number, markdown: string) => string;
@@ -2795,7 +2797,7 @@ export interface CaptionInfo {
 }
 
 /** Which part of a paragraph a cross-reference bookmark spans (see {@link DocxSession.addReferenceBookmark}). */
-export type ReferenceTargetPart = "paragraph" | "labelAndNumber" | "captionText";
+export type ReferenceTargetPart = "paragraph" | "labelAndNumber" | "captionText" | "number";
 
 export interface OutlineEntry {
   anchorId: string;

@@ -1444,6 +1444,17 @@ export class DocxSession {
   }
 
   /**
+   * Word's Edit Field for a field's code: the field that starts at `characterOffset` takes `code` (as
+   * {@link insertField} takes it). Its result and the bookmarks around it are kept, so a cross-reference to it
+   * still points to it; an update of the fields shows the new result. One undo step, none when the code is the
+   * same. Refused while changes are tracked.
+   */
+  setFieldCode(anchorId: string, characterOffset: number, code: string): EditResult {
+    if (!this.wasm.SetFieldCode) throw new Error("SetFieldCode is not available in this WASM build");
+    return JSON.parse(this.wasm.SetFieldCode(this.handle, anchorId, characterOffset, code)) as EditResult;
+  }
+
+  /**
    * The document's footnotes (`endnotes` false) or endnotes (`endnotes` true) in citation order.
    * Each entry is the note's `w:id`, its definition anchor (kind `fn`/`en`, the anchor
    * {@link replaceText} and {@link deleteBlock} take) and its 1-based `ordinal`, which is the

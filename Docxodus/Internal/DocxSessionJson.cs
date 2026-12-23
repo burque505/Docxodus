@@ -657,7 +657,8 @@ internal static class DocxSessionJson
         null or "" or "paragraph" => ReferenceTargetPart.Paragraph,
         "labelAndNumber" => ReferenceTargetPart.LabelAndNumber,
         "captionText" => ReferenceTargetPart.CaptionText,
-        _ => throw new ArgumentException($"part must be paragraph, labelAndNumber or captionText; got {part}"),
+        "number" => ReferenceTargetPart.Number,
+        _ => throw new ArgumentException($"part must be paragraph, labelAndNumber, captionText or number; got {part}"),
     };
 
     public static string SerializeCaptions(IReadOnlyList<CaptionInfo> captions)

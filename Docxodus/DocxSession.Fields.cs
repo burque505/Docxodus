@@ -88,6 +88,94 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
+    /// Word's Edit Field for a field's code: the field that starts at <paramref name="characterOffset"/> in the
+    /// paragraph (the outermost one there that shows something, else the first) takes <paramref name="code"/>
+    /// (as <see cref="InsertField"/> takes it, <c>{ }</c> around nested fields). Its result is kept, and so are
+    /// the bookmarks around it: a cross-reference to it still points to it. Nothing is evaluated; an update of
+    /// the fields shows the new result. One undo step, or none when the field has this code already. Refused
+    /// while changes are tracked, and for a field whose code holds revisions or runs over paragraphs.
+    /// </summary>
+    public EditResult SetFieldCode(string anchorId, int characterOffset, string code)
+    {
+        if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
+        if (ParseFieldCode(code, out var error) is not { } root)
+            return EditResult.Fail(EditErrorCode.InvalidFieldCode, error!, anchorId);
+        if (XmlText.ValidatePayload(code, anchorId) is { } codeError) return EditResult.Fail(codeError);
+        if (_trackedChanges == TrackedChangeMode.RenderInline)
+            return TrackedStructureUnsupported("SetFieldCode", anchorId);
+        var target = FindAnchor(anchorId);
+        if (target is null)
+            return EditResult.Fail(EditErrorCode.AnchorNotFound, $"anchor not found: {anchorId}", anchorId);
+        if (target.Anchor.Kind is not ("p" or "h" or "li"))
+            return EditResult.Fail(EditErrorCode.AnchorWrongKind,
+                $"SetFieldCode requires a paragraph/heading/list-item anchor; got kind={target.Anchor.Kind}", anchorId);
+        var paragraph = target.Resolve(_doc!);
+        if (paragraph is null)
+            return EditResult.Fail(EditErrorCode.AnchorNotFound, "element resolved null", anchorId);
+
+        var map = RunTextMap.Build(paragraph);
+        var here = ScanFields(paragraph)
+            .Where(f => ReferenceEquals(f.Paragraph, paragraph) && TextOffsetBefore(map, f.Begin) == characterOffset).ToList();
+        var field = here.FirstOrDefault(f => f.ResultText().Length > 0) ?? here.FirstOrDefault();
+        if (field is null)
+            return EditResult.Fail(EditErrorCode.OffsetOutOfRange, $"no field starts at offset {characterOffset}", anchorId);
+        var stop = field.Separate ?? field.End;
+        if (field.Complex && (stop is null || !ReferenceEquals(stop.Parent, field.Begin.Parent)))
+            return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                "the field's code runs over paragraphs or containers", anchorId);
+        var between = field.Complex ? field.Begin.NodesAfterSelf().TakeWhile(n => !ReferenceEquals(n, stop)).OfType<XElement>().ToList()
+            : new List<XElement>();
+        if (between.Any(e => e.DescendantsAndSelf().Any(d => d.Name == W.ins || d.Name == W.del
+                || d.Name == W.moveFrom || d.Name == W.moveTo)))
+            return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary, "the field's code holds revisions", anchorId);
+        bool flat = root.Parts.All(p => p is string);
+        if (!field.Complex && !flat)
+            return EditResult.Fail(EditErrorCode.InvalidFieldCode, "a simple field's code cannot hold nested fields", anchorId);
+
+        static string Spaced(string s) => Regex.Replace(s, @"\s+", " ").Trim();
+        bool nestedNow = between.Any(e => e.Descendants(W.fldChar).Any());
+        if (flat && !nestedNow && Spaced(field.Instr) == Spaced(root.Flat))
+            return new EditResult { Success = true };
+
+        _history.RecordPreOp(TakeSnapshot());
+        try
+        {
+            if (!field.Complex)
+                field.Begin.SetAttributeValue(W.instr, " " + root.Flat.Trim() + " ");
+            else
+            {
+                // The code's runs, from the begin character to the separator: text and nested fields (a
+                // bookmark or comment marker among them stays, before the new code).
+                field.Begin.Elements(W.instrText).Remove();
+                stop!.Elements(W.instrText).Where(e => e.ElementsAfterSelf(W.fldChar).Any()).Remove();
+                foreach (var run in between.Where(e => e.Name == W.r || e.Name == W.proofErr)) run.Remove();
+                var all = FieldRuns(root, null, nested: true);
+                var runs = all.Skip(1).Take(all.Count - 2).ToList();
+                if (field.Begin.Element(W.rPr) is { } source)
+                {
+                    var copy = new XElement(source);
+                    copy.Elements().Where(e => Internal.RevisionOps.RevWrapperNames.Contains(e.Name) || e.Name == W.rPrChange).Remove();
+                    if (copy.HasElements)
+                        foreach (var run in runs.Where(r => r.Element(W.rPr) is null)) run.AddFirst(new XElement(copy));
+                }
+                foreach (var run in runs) UnidHelper.AssignToSelfAndDescendants(run);
+                field.Begin.AddAfterSelf(runs);
+            }
+            InvalidateProjectionCache();
+            return new EditResult
+            {
+                Success = true,
+                Modified = new[] { target.Anchor },
+                Patch = PatchFor(target),
+            };
+        }
+        catch (Exception ex)
+        {
+            return FailInternal(ex, anchorId);
+        }
+    }
+
+    /// <summary>
     /// An offset at the end of a field's result is also just after the field: a new field put there (after the
     /// result's last run) would be inside the field, part of its result, and go with it when the field is updated
     /// or merged ("«Next Record»«Name»" made Name part of NEXT). The field ends that follow it at once, with no

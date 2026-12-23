@@ -174,6 +174,84 @@ public class DocxSessionCaptionsTests
         Assert.Equal("end", (string?)((XElement)end.PreviousNode!).Element(W + "fldChar")?.Attribute(W + "fldCharType"));
     }
 
+    private static string Request(string number, string text) =>
+        P(R("INTERROGATORY NO. ") + Field(" SEQ Interrogatory ", number) + R(": " + text));
+
+    [Fact]
+    public void CP009b_ANumberBookmark_HoldsTheSeqFieldAlone_AndAReferenceFollowsTheNumber()
+    {
+        using var session = Open(Request("1", "Name.") + Request("2", "Address.") + P(R("See ")));
+        var second = BodyParagraphs(session)[1];
+
+        var number = session.AddReferenceBookmark(second, ReferenceTargetPart.Number);
+
+        Assert.True(number.Success, number.Error?.Message);
+        Assert.Equal("2", session.ListBookmarks().Single(b => b.Name == number.BookmarkName).Text);
+        Assert.Equal(number.BookmarkName, session.AddReferenceBookmark(second, ReferenceTargetPart.Number).BookmarkName);
+        var body = Body(session);
+        var start = body.Descendants(W + "bookmarkStart").Single(s => (string?)s.Attribute(W + "name") == number.BookmarkName);
+        var end = body.Descendants(W + "bookmarkEnd").Single(e => (string?)e.Attribute(W + "id") == (string?)start.Attribute(W + "id"));
+        Assert.Equal("begin", (string?)((XElement)start.NextNode!).Element(W + "fldChar")?.Attribute(W + "fldCharType"));
+        Assert.Equal("end", (string?)((XElement)end.PreviousNode!).Element(W + "fldChar")?.Attribute(W + "fldCharType"));
+
+        Assert.True(session.InsertCrossReference(BodyParagraphs(session)[2], 4, number.BookmarkName!,
+            new CrossReferenceOptions { Hyperlink = true }).Success);
+        Assert.Equal("See 2", Lines(session)[2]);
+
+        // A request put in before it: the numbers and the reference follow.
+        Assert.True(session.SetFieldCode(BodyParagraphs(session)[0], 18, "SEQ Interrogatory \\r 5").Success);
+        Assert.True(session.UpdateFields().Success);
+        Assert.Equal(new[] { "INTERROGATORY NO. 5: Name.", "INTERROGATORY NO. 6: Address.", "See 6" }, Lines(session));
+
+        // The bookmarked field's own code changed: the bookmark still holds it.
+        Assert.True(session.SetFieldCode(BodyParagraphs(session)[1], 18, "SEQ Interrogatory \\r 9").Success);
+        Assert.True(session.UpdateFields().Success);
+        Assert.Equal("See 9", Lines(session)[2]);
+        Assert.Equal("9", session.ListBookmarks().Single(b => b.Name == number.BookmarkName).Text);
+    }
+
+    [Fact]
+    public void CP009c_SetFieldCode_KeepsTheResult_OneUndo_NoneForTheSameCode()
+    {
+        using var session = Open(Request("1", "Name."));
+        var first = BodyParagraphs(session)[0];
+        var before = Body(session).ToString();
+
+        var same = session.SetFieldCode(first, 18, "  SEQ   Interrogatory ");
+        Assert.True(same.Success, same.Error?.Message);
+        Assert.False(session.Undo());
+
+        var none = session.SetFieldCode(first, 3, "SEQ Interrogatory");
+        Assert.False(none.Success);
+        Assert.Equal(EditErrorCode.OffsetOutOfRange, none.Error!.Code);
+
+        Assert.True(session.SetFieldCode(first, 18, "SEQ Interrogatory \\r 26 \\* ARABIC").Success);
+        Assert.Equal("INTERROGATORY NO. 1: Name.", Lines(session)[0]);
+        Assert.Equal("SEQ Interrogatory \\r 26 \\* ARABIC", string.Concat(Body(session).Descendants(W + "instrText").Select(i => i.Value)).Trim());
+        Assert.True(session.Undo());
+        Assert.Equal(before, Body(session).ToString());
+
+        // A code with a nested field.
+        Assert.True(session.SetFieldCode(first, 18, "SEQ Interrogatory \\r { = 2 + 3 }").Success);
+        Assert.Equal(2, Body(session).Descendants(W + "fldChar").Count(c => (string?)c.Attribute(W + "fldCharType") == "begin"));
+        Assert.Equal("INTERROGATORY NO. 1: Name.", Lines(session)[0]);
+    }
+
+    [Fact]
+    public void CP009d_SetFieldCode_OnASimpleField()
+    {
+        using var session = Open(P(R("No. ") + "<w:fldSimple w:instr=\" SEQ Item \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"));
+        var paragraph = BodyParagraphs(session)[0];
+
+        Assert.True(session.SetFieldCode(paragraph, 4, "SEQ Item \\r 3").Success);
+        Assert.Equal(" SEQ Item \\r 3 ", (string?)Body(session).Descendants(W + "fldSimple").Single().Attribute(W + "instr"));
+        Assert.True(session.UpdateFields().Success);
+        Assert.Equal("No. 3", Lines(session)[0]);
+        var nested = session.SetFieldCode(BodyParagraphs(session)[0], 4, "SEQ Item \\r { = 1 }");
+        Assert.False(nested.Success);
+        Assert.Equal(EditErrorCode.InvalidFieldCode, nested.Error!.Code);
+    }
+
     [Fact]
     public void CP010_ANotACaptionParagraph_HasNoLabelAndNumber()
     {

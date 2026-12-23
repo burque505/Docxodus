@@ -7,6 +7,7 @@
     "SaveWithAnchorIds": "Session lifecycle: Save with anchor ids persisted, framed per transport like Save.",
     "DeleteStyle": "Fork-only until upstream parity (Python/stdio/MCP): Styles pane delete.",
     "InsertField": "Fork-only until Python/stdio/MCP parity: a field from its code, nested fields in braces (wasm InsertField, npm insertField).",
+    "SetFieldCode": "Fork-only until Python/stdio/MCP parity: Word's Edit Field for a field's code, result and bookmarks kept (wasm SetFieldCode, npm setFieldCode).",
     "CreateBlankDocx": "Sessionless bytes factory, not an op on a session.",
     "BeginTransaction": "Transactions: returns a .NET transaction object, never crosses a transport.",
     "BeginMutationTransaction": "Transactions: stateful multi-call protocol around a batch.",

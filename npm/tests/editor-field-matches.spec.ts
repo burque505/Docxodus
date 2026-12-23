@@ -3,8 +3,9 @@ import { test, expect, type Page } from '@playwright/test';
 /**
  * (dAHKxodus fork) fieldMatches: a host replaces hits of finds with fields as one undo step (numbers typed by hand made
  * SEQ fields), each with its own code and the result it shows until fields are updated; findMatches says which hits are
- * inside a field's result, and a hit there replaces that whole field (no field inside another). In the continuous view
- * and in page view.
+ * inside a field's result, and a hit there gives that field the new code, kept whole with the bookmarks around it (no
+ * field inside another), so a cross-reference to a request's number follows it when the requests are numbered again
+ * (with `updateFields`, in the same undo step). In the continuous view and in page view.
  */
 
 const HOST = '#fx-host';
@@ -45,8 +46,9 @@ const QUERY = '(?<=(?:^|\\r)[ \\t]*INTERROGATORY NO\\.[ \\t]*)\\d+';
 const TEXT = 'INTERROGATORY NO. 1: State your name.\nINTERROGATORY NO. 5: State your address.\nAnswer as in Interrogatory No. 2.';
 
 const find = (page: Page) => page.evaluate((q) => (window as any).__ribbon.editor.findMatches(q, { regex: true }), QUERY);
-const replace = (page: Page, fields: Array<{ index: number; code: string; result?: string }>) =>
-  page.evaluate(([q, f]) => (window as any).__ribbon.editor.fieldMatches([{ query: q, options: { regex: true }, fields: f }]), [QUERY, fields] as const);
+const replace = (page: Page, fields: Array<{ index: number; code: string; result?: string }>, options: { updateFields?: boolean } = {}) =>
+  page.evaluate(([q, f, o]) => (window as any).__ribbon.editor.fieldMatches([{ query: q, options: { regex: true }, fields: f }], o),
+    [QUERY, fields, options] as const);
 
 for (const paginated of [false, true]) {
   const view = paginated ? 'page view' : 'continuous view';
@@ -85,7 +87,7 @@ for (const paginated of [false, true]) {
     expect((await drawn(page, paginated)).map((p) => p.seq.length)).toEqual([0, 0, 0]);
   });
 
-  test(`fieldMatches replaces a whole field it finds a hit in; Update Fields agrees with the codes written (${view})`, async ({ page }) => {
+  test(`fieldMatches gives a field it finds a hit in the new code, kept whole; updateFields shows the numbers at once (${view})`, async ({ page }) => {
     await mount(page, TEXT, paginated);
     expect(await replace(page, [
       { index: 0, code: 'SEQ Interrogatory', result: '1' },
@@ -93,19 +95,28 @@ for (const paginated of [false, true]) {
     ])).toBe(2);
     await expect.poll(async () => (await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=1'], ['Interrogatory=2'], []]);
 
-    // The fields again, now starting at 26: each replaced whole, none nested in the old one.
+    // New codes for the fields, now starting at 26: the same fields, none nested in another; the numbers wait for an update.
     expect(await replace(page, [
       { index: 0, code: 'SEQ Interrogatory \\r 26', result: '26' },
       { index: 1, code: 'SEQ Interrogatory', result: '27' },
     ])).toBe(2);
-    await expect.poll(async () => (await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=26'], ['Interrogatory=27'], []]);
+    expect((await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=1'], ['Interrogatory=2'], []]);
     expect((await drawn(page, paginated)).map((p) => p.nested)).toEqual([0, 0, 0]);
 
-    // The engine's Update Fields numbers them as the codes say (the \r 26 was written, the old fields are gone).
+    // The engine's Update Fields numbers them as the codes say (the \r 26 was written).
     expect(await page.evaluate(() => (window as any).__ribbon.editor.updateFields('all'))).toBe(true);
     await expect.poll(async () => (await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=26'], ['Interrogatory=27'], []]);
     expect((await drawn(page, paginated)).map((p) => p.text)).toEqual([
       'INTERROGATORY NO. 26: State your name.', 'INTERROGATORY NO. 27: State your address.', 'Answer as in Interrogatory No. 2.']);
+
+    // With updateFields the numbers show at once, and one undo step takes codes and numbers back.
+    expect(await replace(page, [
+      { index: 0, code: 'SEQ Interrogatory \\r 3', result: '3' },
+      { index: 1, code: 'SEQ Interrogatory', result: '4' },
+    ], { updateFields: true })).toBe(2);
+    await expect.poll(async () => (await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=3'], ['Interrogatory=4'], []]);
+    await page.evaluate(() => (window as any).__ribbon.editor.undo());
+    await expect.poll(async () => (await drawn(page, paginated)).map((p) => p.seq)).toEqual([['Interrogatory=26'], ['Interrogatory=27'], []]);
   });
 }
 
@@ -122,4 +133,63 @@ test('fieldMatches leaves out a hit cutting into a field, and does nothing with 
   expect(await replace(page, [{ index: 7, code: 'SEQ Interrogatory' }])).toBe(0);
   expect(await replace(page, [{ index: 1, code: '' }])).toBe(0);
   expect((await drawn(page, false)).map((p) => p.seq)).toEqual([['Interrogatory=1'], [], []]);
+});
+
+test('a cross-reference to a request\'s number follows it when the requests are numbered again', async ({ page }) => {
+  await mount(page, TEXT, false);
+  expect(await replace(page, [
+    { index: 0, code: 'SEQ Interrogatory', result: '1' },
+    { index: 1, code: 'SEQ Interrogatory', result: '2' },
+  ])).toBe(2);
+  await expect.poll(async () => (await drawn(page, false)).map((p) => p.seq)).toEqual([['Interrogatory=1'], ['Interrogatory=2'], []]);
+
+  // The "2" typed in the third paragraph made a reference to the second request's number; then, after it, words and a
+  // reference to the first request's number, in one undo step.
+  const ids = (sel: string) => page.evaluate((s) => Array.from(document.querySelectorAll<HTMLElement>(s))
+    .map((p) => (window as any).__ribbon.editor.anchorIdOf(p)), sel);
+  let [first, second, third] = await ids(editable(false));
+  expect(await page.evaluate(([second, third]) => (window as any).__ribbon.editor.insertCrossReference(
+    { startAnchorId: third, startOffset: 31, endAnchorId: third, endOffset: 32 }, { anchorId: second, part: 'number' }, { hyperlink: true }).ok,
+  [second, third])).toBe(true);
+  [first, second, third] = await ids(editable(false));
+  expect(await page.evaluate(([first, third]) => (window as any).__ribbon.editor.insertCrossReference(
+    { startAnchorId: third, startOffset: 33, endAnchorId: third, endOffset: 33 }, { anchorId: first, part: 'number' }, { hyperlink: true },
+    ' See also Interrogatory No. ').ok, [first, third])).toBe(true);
+  const third$ = async () => (await drawn(page, false))[2].text;
+  await expect.poll(third$).toBe('Answer as in Interrogatory No. 2. See also Interrogatory No. 1');
+  const marks = await page.evaluate(() => (window as any).__ribbon.editor.bookmarks(true)
+    .filter((b: any) => b.name.startsWith('_Ref')).map((b: any) => b.text).sort());
+  expect(marks).toEqual(['1', '2']);
+  await page.evaluate(() => (window as any).__ribbon.editor.undo());
+  await expect.poll(third$).toBe('Answer as in Interrogatory No. 2.');
+  await page.evaluate(() => (window as any).__ribbon.editor.redo());
+  await expect.poll(third$).toBe('Answer as in Interrogatory No. 2. See also Interrogatory No. 1');
+
+  // A new start for the requests: the references follow, in the same step.
+  expect(await replace(page, [
+    { index: 0, code: 'SEQ Interrogatory \\r 10', result: '10' },
+    { index: 1, code: 'SEQ Interrogatory', result: '11' },
+  ], { updateFields: true })).toBe(2);
+  await expect.poll(async () => (await drawn(page, false)).map((p) => p.text)).toEqual([
+    'INTERROGATORY NO. 10: State your name.', 'INTERROGATORY NO. 11: State your address.',
+    'Answer as in Interrogatory No. 11. See also Interrogatory No. 10']);
+
+  // A request typed in before the second, numbered as the others: its number a field, the later ones and the
+  // references to them one more.
+  [first] = await ids(editable(false));
+  await page.evaluate((first) => {
+    const e = (window as any).__ribbon.editor;
+    e.placeCaretAt({ startAnchorId: first, startOffset: 1000000, endAnchorId: first, endOffset: 1000000 });
+    e.insertText('\nINTERROGATORY NO. 0: State your age.');
+  }, first);
+  await expect.poll(async () => (await drawn(page, false)).length).toBe(4);
+  expect((await find(page)).map((m: any) => [m.text, m.field?.kind ?? null])).toEqual([['10', 'SEQ'], ['0', null], ['11', 'SEQ']]);
+  expect(await replace(page, [
+    { index: 0, code: 'SEQ Interrogatory \\r 10', result: '10' },
+    { index: 1, code: 'SEQ Interrogatory', result: '11' },
+    { index: 2, code: 'SEQ Interrogatory', result: '12' },
+  ], { updateFields: true })).toBe(3);
+  await expect.poll(async () => (await drawn(page, false)).map((p) => p.text)).toEqual([
+    'INTERROGATORY NO. 10: State your name.', 'INTERROGATORY NO. 11: State your age.', 'INTERROGATORY NO. 12: State your address.',
+    'Answer as in Interrogatory No. 12. See also Interrogatory No. 10']);
 });

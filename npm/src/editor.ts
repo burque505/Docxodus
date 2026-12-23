@@ -310,6 +310,7 @@ export interface DocxEditorExports {
     RepairFields?: (handle: number, anchorId: string) => string;
     InsertCrossReference?: (handle: number, anchor: string, characterOffset: number, bookmarkName: string, optionsJson: string) => string;
     InsertField?: (handle: number, anchor: string, characterOffset: number, code: string, cachedResult: string) => string;
+    SetFieldCode?: (handle: number, anchor: string, characterOffset: number, code: string) => string;
     InsertImage?: (
       handle: number,
       anchor: string,
@@ -707,6 +708,13 @@ export interface FieldMatchesItem {
   /** The hits to replace (findMatches' numbers), each with its field's code (as `insertField` takes it: `SEQ Exhibit
    *  \r 3`, nested fields in braces) and the result it shows until fields are updated. */
   fields: Array<{ index: number; code: string; result?: string }>;
+}
+
+/** (dAHKxodus fork) How {@link DocxEditor.fieldMatches} works. */
+export interface FieldMatchesOptions {
+  /** Update the fields afterwards in the same undo step, as Update Fields does (SEQ numbers again, then the REF fields
+   *  that show them): the numbers of fields given a new code, and the cross-references to them, show at once. */
+  updateFields?: boolean;
 }
 
 interface AnchorTargetLite {
@@ -13211,13 +13219,15 @@ export class DocxEditor {
    * selection the dialog was opened on: a selection in one paragraph is replaced) to bookmark
    * `target.bookmark`, or to a whole paragraph `target.anchorId` (a heading, a numbered item)
    * through its hidden `_Ref` bookmark, made here when it has none. One undo step. In page view a
-   * page number is cached as the target's page. Returns the caret place after the field, for the
-   * next Insert.
+   * page number is cached as the target's page. (dAHKxodus fork) `text`, when given, is typed just
+   * before the field in the same undo step ("Interrogatory No. " before a reference to the number).
+   * Returns the caret place after the field, for the next Insert.
    */
   insertCrossReference(
     at: DocumentRange | null,
     target: { bookmark: string } | { anchorId: string; part?: ReferenceTargetPart },
     options: CrossReferenceOptions,
+    text?: string,
   ): { ok: boolean; code?: string; after?: DocumentRange } {
     const bridge = this.exports.DocxSessionBridge;
     if (this.closed || typeof bridge.InsertCrossReference !== "function") return { ok: false };
@@ -13228,8 +13238,9 @@ export class DocxEditor {
     let ok = true;
     let code: string | undefined;
     let id = where.startAnchorId;
-    const offset = where.startOffset;
+    let offset = where.startOffset;
     let after: DocumentRange | undefined;
+    const typed = typeof text === "string" ? text.replace(/[\r\n\t]+/g, " ") : "";
     try {
       const step = (json: string) => {
         const r = this.parseEdit(json, { expectRejection: true });
@@ -13238,6 +13249,10 @@ export class DocxEditor {
       };
       if (where.endAnchorId === id && where.endOffset > offset)
         id = step(bridge.ReplaceTextAtSpan(this.handle, id, offset, where.endOffset - offset, "", "")).modified?.[0]?.id ?? id;
+      if (typed) {
+        id = step(bridge.ReplaceTextAtSpan(this.handle, id, offset, 0, typed, "")).modified?.[0]?.id ?? id;
+        offset += typed.length;
+      }
       let name: string;
       let targetAnchor: string | null = null;
       if ("anchorId" in target) {
@@ -15988,18 +16003,24 @@ export class DocxEditor {
 
   /**
    * (dAHKxodus fork) Replace hits of finds with fields as ONE undo step (numbers typed by hand made SEQ fields, say):
-   * for each item, the hits of `query` read with `options` that `fields` names by their numbers (as {@link findMatches}
-   * numbers them, before any is replaced), each replaced by a field of `code` (as {@link insertField} takes it) that
-   * shows `result` until fields are updated. A hit inside a field's result (findMatches' `field`) replaces that whole
-   * field; a hit over a paragraph mark or one cutting into a field is left out, and so is a second hit of one place.
-   * The caret stays in its paragraph, after the fields put in before it. Returns how many were replaced (0 when the
-   * engine refused one: then none is).
+   * for each item, the hits of `query` read with `items`' `options` that `fields` names by their numbers (as
+   * {@link findMatches} numbers them, before any is replaced), each replaced by a field of `code` (as
+   * {@link insertField} takes it) that shows `result` until fields are updated. A hit inside a field's result
+   * (findMatches' `field`) gives that field the new code instead, the field kept whole with its result and the
+   * bookmarks around it (a cross-reference to it still points to it); its result changes when fields are updated
+   * (`options.updateFields`). A hit over a paragraph mark or one cutting into a field is left out, and so is a second
+   * hit of one place. The caret stays in its paragraph, after the fields put in before it. Returns how many hits are
+   * fields now (0 when the engine refused one: then nothing changed; Update Fields is refused while changes are
+   * tracked).
    */
-  fieldMatches(items: FieldMatchesItem[]): number {
+  fieldMatches(items: FieldMatchesItem[], options: FieldMatchesOptions = {}): number {
     const bridge = this.exports.DocxSessionBridge;
     if (this.closed || !Array.isArray(items) || items.length === 0 || typeof bridge.InsertField !== "function") return 0;
+    const inPlace = typeof bridge.SetFieldCode === "function";
+    const update = options?.updateFields === true;
+    if (update && typeof bridge.UpdateFields !== "function") return 0;
     // Every item's hits are read before anything is replaced, so `index` means what findMatches said.
-    const work: Array<{ block: HTMLElement; start: number; length: number; code: string; result: string }> = [];
+    const work: Array<{ block: HTMLElement; start: number; length: number; code: string; result: string; field: boolean }> = [];
     const fields = new Map<HTMLElement, Array<{ el: HTMLElement; start: number; length: number }>>();
     for (const item of items) {
       if (!item?.query || !Array.isArray(item.fields) || item.fields.length === 0) continue;
@@ -16017,7 +16038,7 @@ export class DocxEditor {
         const at = trimmedSpan(m.block, span);
         if (at.length === 0) continue;
         if (work.some((w) => w.block === m.block && w.start < at.start + at.length && at.start < w.start + w.length)) continue;
-        work.push({ block: m.block, ...at, code: wanted.code, result: typeof wanted.result === "string" ? wanted.result : "" });
+        work.push({ block: m.block, ...at, code: wanted.code, result: typeof wanted.result === "string" ? wanted.result : "", field: !!holder });
       }
     }
     if (work.length === 0) return 0;
@@ -16038,6 +16059,9 @@ export class DocxEditor {
     const inBody = work.map((w) => orderOf(w.block)).filter((i) => i >= 0);
     const firstIndex = inBody.length > 0 ? Math.min(...inBody) : 0;
     const ids = new Map<HTMLElement, string>();
+    // (the pages a table of contents or a PAGEREF would take, read before the view changes)
+    const updateOptions: UpdateFieldsOptions = { pages: update ? this.pageMap(false) : {} };
+    const before = bridge.GetVersion?.(this.handle) ?? null;
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
     let ok = true;
     let made = 0;
@@ -16055,13 +16079,18 @@ export class DocxEditor {
           id = fullId ? this.syncBlock(w.block, fullId) : undefined;
           if (!id) throw new Error("a block could not be committed");
         }
-        id = step(bridge.ReplaceTextAtSpan(this.handle, id, w.start, w.length, "", "")).modified?.[0]?.id ?? id;
-        id = step(bridge.InsertField!(this.handle, id, w.start, w.code, w.result)).modified?.[0]?.id ?? id;
+        if (w.field && inPlace) {
+          id = step(bridge.SetFieldCode!(this.handle, id, w.start, w.code)).modified?.[0]?.id ?? id;
+        } else {
+          id = step(bridge.ReplaceTextAtSpan(this.handle, id, w.start, w.length, "", "")).modified?.[0]?.id ?? id;
+          id = step(bridge.InsertField!(this.handle, id, w.start, w.code, w.result)).modified?.[0]?.id ?? id;
+          if (w.block === active && keepCaret !== null && w.start < keepCaret)
+            keepCaret = Math.max(w.start + w.result.length, keepCaret + w.result.length - w.length);
+        }
         ids.set(w.block, id);
-        if (w.block === active && keepCaret !== null && w.start < keepCaret)
-          keepCaret = Math.max(w.start + w.result.length, keepCaret + w.result.length - w.length);
         made++;
       }
+      if (update) step(bridge.UpdateFields!(this.handle, JSON.stringify(updateOptions)));
     } catch {
       ok = false;
       made = 0;
@@ -16078,6 +16107,8 @@ export class DocxEditor {
       return 0;
     }
     if (made === 0) return 0;
+    // (each field had its code already, and showed what an update would: nothing to draw again)
+    if (before !== null && bridge.GetVersion?.(this.handle) === before) return made;
     this.remount();
     const back = keepUnid ? this.editableList().find((b) => b.getAttribute("data-anchor") === keepUnid) : undefined;
     if (back && keepCaret !== null) {

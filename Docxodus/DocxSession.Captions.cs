@@ -58,6 +58,10 @@ public enum ReferenceTargetPart
 
     /// <summary>A caption's text after its number and the punctuation and spaces that follow it.</summary>
     CaptionText,
+
+    /// <summary>A caption's number alone ("1"): its <c>SEQ</c> field, as a bookmark someone puts on the number
+    /// of a numbered request or paragraph ("Interrogatory No. 3") marks it for a reference.</summary>
+    Number,
 }
 
 /// <summary>One caption in the body: a paragraph holding a <c>SEQ</c> field (the first one in it is
@@ -192,7 +196,8 @@ public sealed partial class DocxSession
     /// The hidden <c>_Ref</c> bookmark a cross-reference to <paramref name="part"/> of a paragraph
     /// targets: the whole paragraph (as <see cref="AddReferenceBookmark(string)"/>), or a caption's
     /// label and number, or its text alone, as Word's Cross-reference dialog makes for "Only label
-    /// and number" and "Only caption text". One there already is reused; otherwise one undo step.
+    /// and number" and "Only caption text", or its number alone (its <c>SEQ</c> field). One there
+    /// already is reused; otherwise one undo step.
     /// </summary>
     public EditResult AddReferenceBookmark(string anchorId, ReferenceTargetPart part)
     {
@@ -212,8 +217,13 @@ public sealed partial class DocxSession
 
         var map = RunTextMap.Build(paragraph);
         int textStart = CaptionTextStart(map, field, out int afterNumber);
-        int start = part == ReferenceTargetPart.LabelAndNumber ? 0 : textStart;
-        int end = part == ReferenceTargetPart.LabelAndNumber ? afterNumber : map.FlatText.Length;
+        int start = part switch
+        {
+            ReferenceTargetPart.LabelAndNumber => 0,
+            ReferenceTargetPart.Number => TextOffsetBefore(map, field.Begin),
+            _ => textStart,
+        };
+        int end = part is ReferenceTargetPart.LabelAndNumber or ReferenceTargetPart.Number ? afterNumber : map.FlatText.Length;
         if (part == ReferenceTargetPart.CaptionText && start >= end)
             return EditResult.Fail(EditErrorCode.AnchorWrongKind, "the caption has no text after its number", anchorId);
 
@@ -237,6 +247,11 @@ public sealed partial class DocxSession
                 {
                     if (paragraph.Element(W.pPr) is { } pPr) pPr.AddAfterSelf(bookmarkStart);
                     else paragraph.AddFirst(bookmarkStart);
+                    field.End.AddAfterSelf(bookmarkEnd);
+                }
+                else if (part == ReferenceTargetPart.Number)
+                {
+                    field.Begin.AddBeforeSelf(bookmarkStart);
                     field.End.AddAfterSelf(bookmarkEnd);
                 }
                 else
@@ -283,6 +298,11 @@ public sealed partial class DocxSession
             start++;
         return start;
     }
+
+    /// <summary>How much of a paragraph's text comes before <paramref name="node"/> (a field's first run, say).</summary>
+    private static int TextOffsetBefore(RunTextMap.Map map, XNode node) =>
+        map.Segments.Where(s => XNode.DocumentOrderComparer.Compare(s.Run, node) < 0)
+            .Select(s => s.EndOffsetInBlock).DefaultIfEmpty(0).Max();
 
     /// <summary>A caption's text without its label and number (a table of figures' <c>\a</c>).</summary>
     private static string CaptionTextAfterNumber(XElement paragraph, FoundField number)
