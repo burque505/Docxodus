@@ -282,7 +282,9 @@ du -sh "$WASM_DIST"
 # local combined build measured 6,170,432 bytes on a different runtime. No new assembly roots.
 # 2026-12-21 (dAHKxodus fork): merging upstream 17.3.0 (budget 6060 KiB, 48 KiB over 6012 for #1941/#1949/
 # #1957/#1974 above) keeps the fork's own budget with those 48 KiB on top: 6124 + 48 KiB.
-WIRE_BUDGET_BYTES=$((6172 * 1024))
+# 2026-12-23 (dAHKxodus fork): the table of authorities (TA/TOA fields) on top: a rebuild with no engine change
+# measured 6,320,862 bytes, 734 over 6172 KiB (the spread between builds noted above); 4 KiB more.
+WIRE_BUDGET_BYTES=$((6176 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""
