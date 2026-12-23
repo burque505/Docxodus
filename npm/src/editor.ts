@@ -670,6 +670,33 @@ export interface EditorMatch {
   expand?: (replacement: string) => string;
 }
 
+/** (dAHKxodus fork) A hit as {@link DocxEditor.findMatches} reports it (plain data, for a host). */
+export interface FoundMatch {
+  /** Its number in `find`'s order (what `formatMatches`' `indexes` name). */
+  index: number;
+  /** Its paragraph (null when the paragraph has none). */
+  anchorId: string | null;
+  /** Where it starts in that paragraph's text, and how long it is there (the session's offsets). */
+  start: number;
+  length: number;
+  /** The text found, in stream characters (a paragraph mark is a carriage return). */
+  text: string;
+  /** The paragraph's style id (null when it can't be read). */
+  styleId: string | null;
+  /** A hit over a paragraph mark: the paragraph it ends in. */
+  endAnchorId?: string | null;
+}
+
+/** (dAHKxodus fork) One find {@link DocxEditor.formatMatches} formats the hits of. */
+export interface FormatMatchesItem {
+  query: string;
+  options?: FindOptions;
+  /** The run formatting to apply (italic, underline, highlight…). */
+  format: FormatOp;
+  /** Only these hits (findMatches' numbers); all of them when absent. */
+  indexes?: number[];
+}
+
 interface AnchorTargetLite {
   unid: string;
   kind: string;
@@ -15901,6 +15928,126 @@ export class DocxEditor {
     } finally {
       redrawLater?.();
     }
+  }
+
+  /**
+   * (dAHKxodus fork) The hits of `query` (read with `options`, as `find` reads it), for a host that picks which to
+   * format ({@link formatMatches}): each one's number in `find`'s order, its paragraph (`anchorId`, as selections and
+   * citation marks name one), where it is in that paragraph's text (the session's offsets, as a citation mark's
+   * `offset`), its text, and the paragraph's style id (`styleId`; null when it can't be read), so that a host can leave
+   * out a table of contents' or authorities' own entries. A hit over a paragraph mark also has `endAnchorId`.
+   */
+  findMatches(query: string, options: FindOptions = {}): FoundMatch[] {
+    if (this.closed || !query) return [];
+    const styles = new Map<HTMLElement, string | null>();
+    return this.find(query, options).map((m, index) => {
+      const span = trimmedSpan(m.block, { start: m.start, length: m.length });
+      const found: FoundMatch = {
+        index, anchorId: this.anchorIdOf(m.block) ?? null, start: span.start, length: span.length,
+        text: m.text ?? "", styleId: this.paragraphStyleOf(m.block, styles),
+      };
+      if (m.endBlock) found.endAnchorId = this.anchorIdOf(m.endBlock) ?? null;
+      return found;
+    });
+  }
+
+  /**
+   * (dAHKxodus fork) Format the hits of several finds as ONE undo step (Word's Replace with Format, for many patterns
+   * at once): for each item, `format` (the run options `applyRunFormat` takes: italic, underline, highlight…) on the
+   * hits of `query` read with `options`, all of them or only those `indexes` numbers (as {@link findMatches} numbers
+   * them, before any is formatted). A hit over a paragraph mark is left out. The selection stays where it was. Returns
+   * how many hits were formatted (0 when the engine refused one: then none is).
+   */
+  formatMatches(items: FormatMatchesItem[]): number {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || !Array.isArray(items) || items.length === 0) return 0;
+    // Every item's hits are read before anything is formatted, so `indexes` mean what findMatches said.
+    const work: Array<{ block: HTMLElement; span: { start: number; length: number }; format: FormatOp }> = [];
+    for (const item of items) {
+      if (!item?.query || !item.format || typeof item.format !== "object") continue;
+      const only = Array.isArray(item.indexes) ? new Set(item.indexes) : null;
+      this.find(item.query, item.options ?? {}).forEach((m, index) => {
+        if (m.endBlock || (only && !only.has(index))) return;
+        const span = trimmedSpan(m.block, { start: m.start, length: m.length });
+        if (span.length > 0) work.push({ block: m.block, span, format: item.format });
+      });
+    }
+    if (work.length === 0) return 0;
+    let redrawLater: (() => void) | undefined;
+    if (!this.flushActiveBlock((redraw) => { redrawLater = redraw; })) return 0;
+    // (the selection, put back afterwards as Paste Formatting puts it back)
+    const active = this.activeBlock;
+    const keepUnid = active?.getAttribute("data-anchor") ?? null;
+    const keepSpan = active ? selectionSpanIn(active) : null;
+    const keepCaret = active && !keepSpan ? caretOffsetIn(active) : null;
+    const firstIndex = this.editableList().indexOf(work[0].block);
+    const ids = new Map<HTMLElement, string>();
+    const results = new Map<HTMLElement, EditResultLite>();
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    let ok = true;
+    let made = 0;
+    try {
+      for (const w of work) {
+        if (!w.block.isConnected) continue;
+        let id = ids.get(w.block);
+        if (!id) {
+          const fullId = this.anchorIdOf(w.block);
+          id = fullId ? this.syncBlock(w.block, fullId) : undefined;
+          if (!id) throw new Error("a block could not be committed");
+        }
+        // (formatting keeps the text's length, so the other hits' offsets stay true in any order)
+        const res = this.parseEdit(bridge.ApplyFormat(this.handle, id, JSON.stringify(w.span), JSON.stringify(w.format)));
+        if (!res.success) throw new Error("the engine refused the format");
+        ids.set(w.block, res.modified?.[0]?.id ?? id);
+        results.set(w.block, res);
+        made++;
+      }
+    } catch {
+      ok = false;
+      made = 0;
+    } finally {
+      if (tx) {
+        if (ok) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      redrawLater?.();
+    }
+    if (!ok) {
+      // Without a transaction, part of the work may be in the session: show what it holds.
+      if (!tx) this.remount(Math.max(0, firstIndex));
+      return 0;
+    }
+    if (made === 0) return 0;
+    this.finishMultiBlockOp(Array.from(results, ([block, res]) => ({
+      block, unid: block.getAttribute("data-anchor"), span: null, res,
+    })), false);
+    const back = keepUnid ? this.editableList().find((b) => b.getAttribute("data-anchor") === keepUnid) : undefined;
+    if (back) {
+      this.activeBlock = back;
+      if (keepSpan) selectRange(back, keepSpan.start, keepSpan.length);
+      else placeCaretAtOffset(back, keepCaret ?? 0);
+      this.snapshotLiveSelection();
+    }
+    const target = this.editableList()[Math.max(0, firstIndex)];
+    if (target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    return made;
+  }
+
+  /** A block's paragraph style id, asked of the session once per block (`cache`); null when it can't be read. */
+  private paragraphStyleOf(block: HTMLElement, cache: Map<HTMLElement, string | null>): string | null {
+    if (cache.has(block)) return cache.get(block)!;
+    const bridge = this.exports.DocxSessionBridge;
+    const id = this.anchorIdOf(block);
+    let style: string | null = null;
+    try {
+      const info = id && typeof bridge.GetFormatting === "function"
+        ? JSON.parse(bridge.GetFormatting(this.handle, id)) as FormattingInspection | null : null;
+      style = info?.effectiveParagraph?.styleId ?? info?.directParagraph?.styleId ?? null;
+    } catch {
+      style = null;
+    }
+    cache.set(block, style);
+    return style;
   }
 
   /**
