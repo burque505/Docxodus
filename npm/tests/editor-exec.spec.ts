@@ -217,25 +217,25 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
     await exec(page, 'undo');
     await exec(page, 'insertText', { text: 'HelloWorld' });
     expect(await exec(page, 'find', { text: 'World', matchCase: true })).toBe(1);
-    await exec(page, 'insertOwnLine', { text: '{%p if a %}' });
-    expect(await saved(page)).toBe('Hello\n{%p if a %}\nWorld');
+    await exec(page, 'insertOwnLine', { text: '[[if a]]' });
+    expect(await saved(page)).toBe('Hello\n[[if a]]\nWorld');
     expect(await exec(page, 'paragraphText')).toBe('World');
     await exec(page, 'undo');
     expect(await saved(page)).toBe('HelloWorld');
     await exec(page, 'moveCaret', { to: 'paragraphEnd' });
-    await exec(page, 'insertOwnLine', { text: '{%p endif %}' });
-    expect(await saved(page)).toBe('HelloWorld\n{%p endif %}');
+    await exec(page, 'insertOwnLine', { text: '[[end if]]' });
+    expect(await saved(page)).toBe('HelloWorld\n[[end if]]');
     await exec(page, 'moveCaret', { to: 'documentStart' });
     await exec(page, 'insertOwnLine', { text: 'First' });
-    expect(await saved(page)).toBe('First\nHelloWorld\n{%p endif %}');
+    expect(await saved(page)).toBe('First\nHelloWorld\n[[end if]]');
   });
 
   test('wrapSelection: whole paragraphs on lines of their own, part of one in the line, nothing chosen with a body; one undo step each', async ({ page }) => {
     await openBlank(page);
     await exec(page, 'insertText', { text: 'One\nTwo\nThree' });
     await selectParagraphs(page, 0, 1);
-    await exec(page, 'wrapSelection', { before: '{%p if a %}', after: '{%p endif %}' });
-    expect(await saved(page)).toBe('{%p if a %}\nOne\nTwo\n{%p endif %}\nThree');
+    await exec(page, 'wrapSelection', { before: '[[if a]]', after: '[[end if]]' });
+    expect(await saved(page)).toBe('[[if a]]\nOne\nTwo\n[[end if]]\nThree');
     expect(await exec(page, 'paragraphText')).toBe('Two');
     await exec(page, 'undo');
     expect(await saved(page)).toBe('One\nTwo\nThree');
@@ -246,19 +246,19 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
     await exec(page, 'undo');
     // part of a paragraph: around it in the line, the caret after it
     expect(await exec(page, 'find', { text: 'w', matchCase: true })).toBe(1);
-    await exec(page, 'wrapSelection', { before: '{% if a %}', after: '{% endif %}' });
-    expect(await saved(page)).toBe('One\nT{% if a %}w{% endif %}o\nThree');
+    await exec(page, 'wrapSelection', { before: '[if a]', after: '[end if]' });
+    expect(await saved(page)).toBe('One\nT[if a]w[end if]o\nThree');
     await exec(page, 'insertText', { text: '!' });
-    expect(await saved(page)).toBe('One\nT{% if a %}w!{% endif %}o\nThree');
+    expect(await saved(page)).toBe('One\nT[if a]w![end if]o\nThree');
     await exec(page, 'undo');
     await exec(page, 'undo');
     expect(await saved(page)).toBe('One\nTwo\nThree');
     // nothing chosen, in the middle of a paragraph: before, body, after on lines of their own; the caret after the body
     expect(await exec(page, 'find', { text: 'w', matchCase: true })).toBe(1);
     await exec(page, 'moveCaret', { to: 'paragraphEnd' });
-    await exec(page, 'wrapSelection', { before: '{%p for b in bs %}', after: '{%p endfor %}', body: '{{ b }}' });
-    expect(await saved(page)).toBe('One\nTwo\n{%p for b in bs %}\n{{ b }}\n{%p endfor %}\nThree');
-    expect(await exec(page, 'paragraphText')).toBe('{{ b }}');
+    await exec(page, 'wrapSelection', { before: '[[each b]]', after: '[[end each]]', body: '[b]' });
+    expect(await saved(page)).toBe('One\nTwo\n[[each b]]\n[b]\n[[end each]]\nThree');
+    expect(await exec(page, 'paragraphText')).toBe('[b]');
     await exec(page, 'undo');
     expect(await saved(page)).toBe('One\nTwo\nThree');
   });
@@ -267,18 +267,18 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
     await openBlank(page);
     await exec(page, 'table', { rows: 2, columns: 2 });
     const before = await saved(page);
-    await exec(page, 'wrapTableRow', { before: '{%tr for b in bs %}', after: '{%tr endfor %}', body: '{{ b.name }}' });
-    expect(await exec(page, 'paragraphText')).toBe('{{ b.name }}');
+    await exec(page, 'wrapTableRow', { before: '[[row each b]]', after: '[[row end]]', body: '[b.name]' });
+    expect(await exec(page, 'paragraphText')).toBe('[b.name]');
     const rows = (await saved(page)).split('\n');
     // (a line a cell: the new row above, the caret's row with the body in its first cell, the new row below)
     expect(rows.length).toBe(before.split('\n').length + 4);
-    expect([rows.indexOf('{%tr for b in bs %}'), rows.indexOf('{{ b.name }}'), rows.indexOf('{%tr endfor %}')]).toEqual([0, 2, 4]);
+    expect([rows.indexOf('[[row each b]]'), rows.indexOf('[b.name]'), rows.indexOf('[[row end]]')]).toEqual([0, 2, 4]);
     await exec(page, 'undo');
     expect(await saved(page)).toBe(before);
-    await exec(page, 'wrapTableColumn', { before: '{%tc for b in bs %}', after: '{%tc endfor %}' });
+    await exec(page, 'wrapTableColumn', { before: '[[column each b]]', after: '[[column end]]' });
     const text = (await saved(page)).split('\n');
-    expect(text.filter((l) => l === '{%tc for b in bs %}')).toHaveLength(2);
-    expect(text.filter((l) => l === '{%tc endfor %}')).toHaveLength(2);
+    expect(text.filter((l) => l === '[[column each b]]')).toHaveLength(2);
+    expect(text.filter((l) => l === '[[column end]]')).toHaveLength(2);
     await exec(page, 'undo');
     expect(await saved(page)).toBe(before);
     await exec(page, 'moveCaret', { to: 'documentEnd' });
@@ -288,7 +288,7 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
   test('wrapTableColumn and wrapTableRow from a cell below the first row: the tags and body in the right cells', async ({ page }) => {
     await openBlank(page);
     await exec(page, 'table', { rows: 2, columns: 1 });
-    await exec(page, 'insertText', { text: 'Lender' });
+    await exec(page, 'insertText', { text: 'Name' });
     // the caret in the empty cell of the second row
     const toSecondRow = () => page.evaluate(() => {
       const cells = Array.from(document.querySelectorAll<HTMLElement>('#ex-editor table [data-anchor][contenteditable="true"]'));
@@ -302,15 +302,15 @@ test.describe('own lines and wraps (insertOwnLine, wrapSelection, wrapTableRow, 
     });
     await toSecondRow();
     const before = await saved(page);
-    await exec(page, 'wrapTableColumn', { before: '{%tc for b in bs %}', after: '{%tc endfor %}', body: '{{ b }}' });
-    expect(await exec(page, 'paragraphText')).toBe('{{ b }}');
+    await exec(page, 'wrapTableColumn', { before: '[[column each b]]', after: '[[column end]]', body: '[b]' });
+    expect(await exec(page, 'paragraphText')).toBe('[b]');
     expect((await saved(page)).split('\n').filter((l) => l !== '')).toEqual(
-      ['{%tc for b in bs %}', 'Lender', '{%tc endfor %}', '{%tc for b in bs %}', '{{ b }}', '{%tc endfor %}']);
+      ['[[column each b]]', 'Name', '[[column end]]', '[[column each b]]', '[b]', '[[column end]]']);
     await exec(page, 'undo');
     expect(await saved(page)).toBe(before);
     await toSecondRow();
-    await exec(page, 'wrapTableRow', { before: '{%tr for b in bs %}', after: '{%tr endfor %}', body: '{{ b }}' });
-    expect(await exec(page, 'paragraphText')).toBe('{{ b }}');
-    expect((await saved(page)).split('\n').filter((l) => l !== '')).toEqual(['Lender', '{%tr for b in bs %}', '{{ b }}', '{%tr endfor %}']);
+    await exec(page, 'wrapTableRow', { before: '[[row each b]]', after: '[[row end]]', body: '[b]' });
+    expect(await exec(page, 'paragraphText')).toBe('[b]');
+    expect((await saved(page)).split('\n').filter((l) => l !== '')).toEqual(['Name', '[[row each b]]', '[b]', '[[row end]]']);
   });
 });

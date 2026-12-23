@@ -59,11 +59,11 @@ test('the insert is one undo step', async ({ page }) => {
 test('an IF with a nested merge field is one marked field', async ({ page }) => {
   await open(page, 'Text');
   await caretAtEnd(page, 0);
-  await page.evaluate(() => (window as any).__ed.exec('insertField', { code: 'IF { MERGEFIELD IsGuaranty } = True "Yes" "No"' }));
+  await page.evaluate(() => (window as any).__ed.exec('insertField', { code: 'IF { MERGEFIELD IsPaid } = True "Yes" "No"' }));
   const field = page.locator('#ex-editor [data-field]');
   await expect(field).toHaveCount(1);
   await expect(field).toHaveAttribute('data-field', 'IF');
-  await expect(field).toHaveText('«IF IsGuaranty = True "Yes" "No"»');
+  await expect(field).toHaveText('«IF IsPaid = True "Yes" "No"»');
 });
 
 test('a selection is replaced; bad code is refused', async ({ page }) => {

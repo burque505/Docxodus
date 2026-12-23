@@ -68,16 +68,16 @@ public class DocxSessionCustomPropertiesTests
         Assert.Empty(session.ListCustomProperties());
         long before = session.Version;
 
-        var result = session.SetCustomProperty("MatterType", "Loan");
+        var result = session.SetCustomProperty("Department", "Sales");
 
         Assert.True(result.Success);
         Assert.True(session.Version > before);
-        Assert.Equal(new[] { ("MatterType", "Loan") }, session.ListCustomProperties().Select(p => (p.Key, p.Value)));
+        Assert.Equal(new[] { ("Department", "Sales") }, session.ListCustomProperties().Select(p => (p.Key, p.Value)));
         var saved = SavedProperties(session)!;
         var property = Assert.Single(saved.Elements(Cp + "property"));
         Assert.Equal("2", (string?)property.Attribute("pid"));
         Assert.Equal("{D5CDD505-2E9C-101B-9397-08002B2CF9AE}", (string?)property.Attribute("fmtid"));
-        Assert.Equal("Loan", property.Element(Vt + "lpwstr")?.Value);
+        Assert.Equal("Sales", property.Element(Vt + "lpwstr")?.Value);
         AssertValid(session);
     }
 
@@ -87,10 +87,10 @@ public class DocxSessionCustomPropertiesTests
         using var session = new DocxSession(WithProperties());
         Assert.Equal(new[] { ("Count", "3"), ("Client", "Acme") }, session.ListCustomProperties().Select(p => (p.Key, p.Value)));
 
-        Assert.True(session.SetCustomProperty("MatterType", "Lease").Success);
+        Assert.True(session.SetCustomProperty("Department", "Support").Success);
 
         var saved = SavedProperties(session)!.Elements(Cp + "property").ToList();
-        Assert.Equal(new[] { "Count", "Client", "MatterType" }, saved.Select(p => (string?)p.Attribute("name")));
+        Assert.Equal(new[] { "Count", "Client", "Department" }, saved.Select(p => (string?)p.Attribute("name")));
         Assert.Equal("4", (string?)saved[2].Attribute("pid"));
         Assert.Equal("3", saved[0].Element(Vt + "i4")?.Value);
         AssertValid(session);
@@ -143,16 +143,16 @@ public class DocxSessionCustomPropertiesTests
     {
         using var session = new DocxSession(WithProperties());
 
-        Assert.True(session.SetCustomProperty("MatterType", "Loan").Success);
+        Assert.True(session.SetCustomProperty("Department", "Sales").Success);
         Assert.True(session.SetCustomProperty("Client", null).Success);
 
         Assert.True(session.Undo());
-        Assert.Equal(new[] { "Count", "Client", "MatterType" }, session.ListCustomProperties().Select(p => p.Key));
+        Assert.Equal(new[] { "Count", "Client", "Department" }, session.ListCustomProperties().Select(p => p.Key));
         Assert.True(session.Undo());
         Assert.Equal(new[] { ("Count", "3"), ("Client", "Acme") }, session.ListCustomProperties().Select(p => (p.Key, p.Value)));
         Assert.Equal(new[] { "Count", "Client" }, SavedProperties(session)!.Elements(Cp + "property").Select(p => (string?)p.Attribute("name")));
         Assert.True(session.Redo());
-        Assert.Contains(session.ListCustomProperties(), p => p.Key == "MatterType" && p.Value == "Loan");
+        Assert.Contains(session.ListCustomProperties(), p => p.Key == "Department" && p.Value == "Sales");
         AssertValid(session);
     }
 
@@ -162,7 +162,7 @@ public class DocxSessionCustomPropertiesTests
         using var session = new DocxSession(DocxSessionTests.BuildDS001_SimpleTwoParagraphs());
         var anchor = session.Project().AnchorIndex.Values.First(t => t.Anchor.Kind == "p").Anchor.Id;
 
-        Assert.True(session.SetCustomProperty("MatterType", "Loan").Success);
+        Assert.True(session.SetCustomProperty("Department", "Sales").Success);
         Assert.True(session.Undo());
 
         Assert.Empty(session.ListCustomProperties());
@@ -193,10 +193,10 @@ public class DocxSessionCustomPropertiesTests
         int handle = SessionRegistry.OpenSession(WithProperties(), null);
         try
         {
-            Assert.Contains("\"success\":true", DocxSessionOps.SetCustomProperty(handle, "Matter\"Type", "Lo\\an"));
-            Assert.Equal("[{\"name\":\"Count\",\"value\":\"3\"},{\"name\":\"Client\",\"value\":\"Acme\"},{\"name\":\"Matter\\\"Type\",\"value\":\"Lo\\\\an\"}]",
+            Assert.Contains("\"success\":true", DocxSessionOps.SetCustomProperty(handle, "Depart\"ment", "Sa\\les"));
+            Assert.Equal("[{\"name\":\"Count\",\"value\":\"3\"},{\"name\":\"Client\",\"value\":\"Acme\"},{\"name\":\"Depart\\\"ment\",\"value\":\"Sa\\\\les\"}]",
                 DocxSessionOps.ListCustomProperties(handle));
-            Assert.Contains("\"success\":true", DocxSessionOps.SetCustomProperty(handle, "matter\"type", null));
+            Assert.Contains("\"success\":true", DocxSessionOps.SetCustomProperty(handle, "depart\"ment", null));
             Assert.Equal(2, System.Text.Json.JsonDocument.Parse(DocxSessionOps.ListCustomProperties(handle)).RootElement.GetArrayLength());
         }
         finally { SessionRegistry.CloseSession(handle); }

@@ -1,7 +1,7 @@
 /**
  * The ribbon's Envelopes dialog — Mailings > Envelopes…: an envelope of a standard size (#10, DL,
  * C5, C6, Monarch) or a custom one, the return address at its top left and the delivery address
- * lower right. The delivery address is the Address Block's lines for a party («LeFull» …) and can
+ * lower right. The delivery address is the Address Block's lines for a party («ShipFull» …) and can
  * be edited: each «Name» in it becomes a merge field, other text stays text. The return address is
  * the host's to keep. The document becomes the envelope when it is empty; else the envelope is put
  * in front of it as a section of its own, as Word's Add to Document does.

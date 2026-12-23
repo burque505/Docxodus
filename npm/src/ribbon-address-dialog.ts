@@ -4,8 +4,8 @@
  * ADDRESSBLOCK / GREETINGLINE fields, so the merge and any other program fill them the same way.
  * Word's address parts (Title, First Name, Last Name, Company, Address 1, City, Postal Code…) are
  * matched to the data source's columns by name, with the columns of one party taken together when
- * a document's columns carry a prefix (LeFull, LeStreet, LeCity for a lender; BoFull… for a
- * borrower). Match Fields shows and changes each match; the preview steps through the data
+ * a document's columns carry a prefix (ShipFull, ShipStreet, ShipCity for where an order goes;
+ * BillFull… for who pays). Match Fields shows and changes each match; the preview steps through the data
  * source's first rows, an empty line left out as the merge leaves it out.
  */
 import { makeDialogMovable } from "./ribbon-paragraph-dialog.js";
@@ -34,7 +34,7 @@ export type AddressMatch = Partial<Record<AddressPart, string>>;
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** The part a column names after `prefix` (a column "LeCity" with prefix "Le" names the city), else null. */
+/** The part a column names after `prefix` (a column "ShipCity" with prefix "Ship" names the city), else null. */
 function partOf(column: string, prefix: string): AddressPart | null {
   if (prefix && !column.toLowerCase().startsWith(prefix.toLowerCase())) return null;
   const rest = norm(column.slice(prefix.length));
@@ -45,7 +45,7 @@ function partOf(column: string, prefix: string): AddressPart | null {
 
 /**
  * The prefixes a document's columns use for whole parties: the start of a column name that is
- * followed by an address part's name ("Le" for LeFull, LeStreet, LeCity), when two or more columns
+ * followed by an address part's name ("Ship" for ShipFull, ShipStreet, ShipCity), when two or more columns
  * share it. "" (no prefix) first when the columns have plain names too.
  */
 export function addressPrefixes(columns: string[]): string[] {
@@ -199,7 +199,7 @@ export const ADDRESS_DIALOG_HTML = `
     <div class="dxr-addrbody">
       <div class="dxr-addropts">
         <label data-ad-row="prefix">Columns of
-          <select data-ad="prefix" title="The party whose columns to use, when the columns carry a prefix (LeFull, LeCity... BoFull...)"></select>
+          <select data-ad="prefix" title="The party whose columns to use, when the columns carry a prefix (ShipFull, ShipCity... BillFull...)"></select>
         </label>
         <div data-ad-mode="greeting" class="dxr-addrrow">
           <label>Salutation <input type="text" data-ad="salutation" list="dxr-ad-salutations" value="Dear" /></label>

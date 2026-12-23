@@ -17,7 +17,7 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// Insert a <b>field</b> from its code, written as Word shows it with field codes on (Alt+F9):
-    /// <c>MERGEFIELD Name \* Upper</c>, <c>IF { MERGEFIELD Guaranty } = True "Yes" "No"</c>,
+    /// <c>MERGEFIELD Name \* Upper</c>, <c>IF { MERGEFIELD Paid } = True "Yes" "No"</c>,
     /// <c>= { MERGEFIELD Rate } * 100 \# "0.00%"</c>. Each <c>{ … }</c> pair becomes a field nested
     /// in the instruction, as Word writes one. One undo step.
     /// </summary>

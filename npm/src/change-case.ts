@@ -10,7 +10,7 @@
 //   - words that are always lower case (v., vs., et al., a/k/a, e.g.), wherever they are but first;
 //   - words that are always as written (LLC, L.L.C., Inc., the state codes that are no English word);
 //   - words already in capitals (USA, NOTE) and in mixed case (McDonald, iPhone) kept, unless the
-//     whole line is in capitals ("DEED OF TRUST" becomes "Deed of Trust"); initials with periods
+//     whole line is in capitals ("HOUSE OF CARDS" becomes "House of Cards"); initials with periods
 //     (u.s.) and Roman numerals (iii) in capitals; ordinals (1st, 2ND) in lower case after the
 //     number; each part of a hyphenated or slashed word on its own (Self-Employed, Run-of-the-Mill,
 //     and/or); O' and D' (O'Brien).

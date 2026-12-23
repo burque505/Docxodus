@@ -199,10 +199,10 @@ test('Select Recipients, Browse and Clear go to the host; without one they are h
 
 // ─── Address Block, Greeting Line ─────────────────────────────────────────────
 
-const PARTY_COLUMNS = ['LeFull', 'LeStatus', 'LeStreet', 'LeCity', 'LeState', 'LeZip', 'LeShort', 'BoFull', 'PropStreet', 'PropCity', 'PropState', 'PropZip', 'PropCounty'];
+const PARTY_COLUMNS = ['ShipFull', 'ShipStatus', 'ShipStreet', 'ShipCity', 'ShipState', 'ShipZip', 'ShipShort', 'BillFull', 'SiteStreet', 'SiteCity', 'SiteState', 'SiteZip', 'SiteCounty'];
 const PARTY_ROWS = [
-  ['Don Dwyer', 'an unmarried man', '12 Elm St', 'Taos', 'NM', '87571', 'Don', 'Ann Lee', '9 Oak Rd', 'Santa Fe', 'NM', '87501', 'Santa Fe'],
-  ['Westgro LLC', 'a New Mexico limited liability company', '', 'Albuquerque', 'NM', '87102', 'Westgro', 'Bo Two', '1 Pine', 'Taos', 'NM', '87571', 'Taos'],
+  ['Dana Diaz', 'express, 2 days', '12 Elm St', 'Taos', 'NM', '87571', 'Dana', 'Ann Lee', '9 Oak Rd', 'Santa Fe', 'NM', '87501', 'Santa Fe'],
+  ['Acme Supply LLC', 'standard ground', '', 'Albuquerque', 'NM', '87102', 'Acme Supply', 'Ben Two', '1 Pine', 'Taos', 'NM', '87571', 'Taos'],
 ];
 
 async function mountParties(page: Page) {
@@ -213,7 +213,7 @@ async function mountParties(page: Page) {
     host.id = 'mm-host';
     host.style.height = '700px';
     document.body.appendChild(host);
-    const r = (window as any).DocxodusEditor.mountRibbon(host, { onMailings: () => {}, mergeColumns: columns, mergeSource: 'loan.csv', mergeRows: rows });
+    const r = (window as any).DocxodusEditor.mountRibbon(host, { onMailings: () => {}, mergeColumns: columns, mergeSource: 'people.csv', mergeRows: rows });
     r.setExports((window as any).Docxodus);
     r.openBlank('mm.docx');
     r.loader.done();
@@ -233,21 +233,21 @@ test('Address Block: a party of prefixed columns, previewed with its rows, inser
   await page.locator(`${HOST} [data-dxr="addressblock"]`).click();
   const d = dialog(page);
   await expect(d).toBeVisible();
-  await expect(d.locator('select[data-ad="prefix"] option')).toHaveText(['Le…', 'Prop…']);
+  await expect(d.locator('select[data-ad="prefix"] option')).toHaveText(['Ship…', 'Site…']);
   await expect(d.locator('select[data-ad="name"]')).toHaveValue('full');
-  await expect(d.locator('[data-ad="preview"]')).toHaveText('Don Dwyer\n12 Elm St\nTaos, NM 87571');
+  await expect(d.locator('[data-ad="preview"]')).toHaveText('Dana Diaz\n12 Elm St\nTaos, NM 87571');
   await expect(d.locator('[data-ad="record"]')).toHaveText('1 of 2');
   // the second recipient has no street: its line is left out, as the merge leaves it out
   await d.locator('[data-ad="next"]').click();
-  await expect(d.locator('[data-ad="preview"]')).toHaveText('Westgro LLC\nAlbuquerque, NM 87102');
+  await expect(d.locator('[data-ad="preview"]')).toHaveText('Acme Supply LLC\nAlbuquerque, NM 87102');
   // Match Fields shows the matches
   await d.locator('summary').click();
-  await expect(d.locator('select[data-part="postal"]')).toHaveValue('LeZip');
+  await expect(d.locator('select[data-part="postal"]')).toHaveValue('ShipZip');
   await expect(d.locator('select[data-part="first"]')).toHaveValue('');
   await d.locator('[data-ad="ok"]').click();
   await expect(d).toBeHidden();
-  expect(await fieldCodes(page)).toEqual(['MERGEFIELD LeFull', 'MERGEFIELD LeStreet', 'MERGEFIELD LeCity', 'MERGEFIELD LeState', 'MERGEFIELD LeZip']);
-  expect((await texts(page)).slice(0, 3)).toEqual(['«LeFull»', '«LeStreet»', '«LeCity», «LeState» «LeZip»']);
+  expect(await fieldCodes(page)).toEqual(['MERGEFIELD ShipFull', 'MERGEFIELD ShipStreet', 'MERGEFIELD ShipCity', 'MERGEFIELD ShipState', 'MERGEFIELD ShipZip']);
+  expect((await texts(page)).slice(0, 3)).toEqual(['«ShipFull»', '«ShipStreet»', '«ShipCity», «ShipState» «ShipZip»']);
   // one undo step
   await page.evaluate(() => (window as any).__ribbon.editor.exec('undo', {}));
   expect(await fieldCodes(page)).toEqual([]);
@@ -259,14 +259,14 @@ test('Greeting Line: salutation, name and punctuation in the paragraph at the ca
   const d = dialog(page);
   await expect(d.locator('[data-ad-mode="greeting"]').first()).toBeVisible();
   await expect(d.locator('select[data-ad="name"]')).toHaveValue('short');
-  await expect(d.locator('[data-ad="preview"]')).toHaveText('Dear Don,');
-  await d.locator('select[data-ad="prefix"]').selectOption('Le');
+  await expect(d.locator('[data-ad="preview"]')).toHaveText('Dear Dana,');
+  await d.locator('select[data-ad="prefix"]').selectOption('Ship');
   await d.locator('select[data-ad="name"]').selectOption('full');
   await d.locator('select[data-ad="punctuation"]').selectOption(':');
-  await expect(d.locator('[data-ad="preview"]')).toHaveText('Dear Don Dwyer:');
+  await expect(d.locator('[data-ad="preview"]')).toHaveText('Dear Dana Diaz:');
   await d.locator('[data-ad="ok"]').click();
-  expect(await fieldCodes(page)).toEqual(['MERGEFIELD LeFull']);
-  expect((await texts(page))[0]).toBe('Dear «LeFull»:');
+  expect(await fieldCodes(page)).toEqual(['MERGEFIELD ShipFull']);
+  expect((await texts(page))[0]).toBe('Dear «ShipFull»:');
 });
 
 // ─── Rules ────────────────────────────────────────────────────────────────────
@@ -282,31 +282,31 @@ test('Rules: If…Then…Else and Skip Record If from a comparison; Next Record 
   await rule(page, 'if');
   const d = ruleDialog(page);
   await expect(d).toBeVisible();
-  await d.locator('select[data-rd="field"]').selectOption('LeStatus');
+  await d.locator('select[data-rd="field"]').selectOption('ShipStatus');
   await d.locator('select[data-rd="op"]').selectOption('notblank');
   await expect(d.locator('input[data-rd="value"]')).toBeHidden();
   await d.locator('input[data-rd="then"]').fill(', ');
   await d.locator('input[data-rd="else"]').fill('');
-  await expect(d.locator('[data-rd="code"]')).toHaveText('{ IF "{ MERGEFIELD LeStatus }" <> "" ", " "" }');
+  await expect(d.locator('[data-rd="code"]')).toHaveText('{ IF "{ MERGEFIELD ShipStatus }" <> "" ", " "" }');
   await d.locator('[data-rd="ok"]').click();
   await expect(d).toBeHidden();
   await rule(page, 'skipif');
-  await d.locator('select[data-rd="field"]').selectOption('LeZip');
+  await d.locator('select[data-rd="field"]').selectOption('ShipZip');
   await d.locator('select[data-rd="op"]').selectOption('<');
   await d.locator('input[data-rd="value"]').fill('80000');
-  await expect(d.locator('[data-rd="code"]')).toHaveText('{ SKIPIF "{ MERGEFIELD LeZip }" < "80000" }');
+  await expect(d.locator('[data-rd="code"]')).toHaveText('{ SKIPIF "{ MERGEFIELD ShipZip }" < "80000" }');
   await d.locator('[data-rd="ok"]').click();
   // (Word compares with wildcards: contains is = "*value*")
   await rule(page, 'if');
-  await d.locator('select[data-rd="field"]').selectOption('LeShort');
+  await d.locator('select[data-rd="field"]').selectOption('ShipShort');
   await d.locator('select[data-rd="op"]').selectOption('contains');
-  await d.locator('input[data-rd="value"]').fill('Flanagan');
-  await d.locator('input[data-rd="then"]').fill('Is a Flanagan');
-  await d.locator('input[data-rd="else"]').fill('Is not a Flanagan');
-  await expect(d.locator('[data-rd="code"]')).toHaveText('{ IF "{ MERGEFIELD LeShort }" = "*Flanagan*" "Is a Flanagan" "Is not a Flanagan" }');
+  await d.locator('input[data-rd="value"]').fill('Garcia');
+  await d.locator('input[data-rd="then"]').fill('Is a Garcia');
+  await d.locator('input[data-rd="else"]').fill('Is not a Garcia');
+  await expect(d.locator('[data-rd="code"]')).toHaveText('{ IF "{ MERGEFIELD ShipShort }" = "*Garcia*" "Is a Garcia" "Is not a Garcia" }');
   await d.locator('[data-rd="cancel"], button[value="cancel"]').first().click();
   await rule(page, 'next');
-  expect(await fieldCodes(page)).toEqual(['IF "{ MERGEFIELD LeStatus }" <> "" ", " ""', 'SKIPIF "{ MERGEFIELD LeZip }" < "80000"', 'NEXT']);
+  expect(await fieldCodes(page)).toEqual(['IF "{ MERGEFIELD ShipStatus }" <> "" ", " ""', 'SKIPIF "{ MERGEFIELD ShipZip }" < "80000"', 'NEXT']);
 });
 
 test('Rules: Ask with its answer shown (ASK, then REF); a bookmark name is checked', async ({ page }) => {
@@ -346,22 +346,22 @@ test('Envelopes: an empty document becomes the envelope, the delivery address me
   await mountParties(page);
   await page.evaluate(() => {
     const r = (window as any).__ribbon;
-    r.setReturnAddress('Burque Law\n1 Plaza');
+    r.setReturnAddress('Example Co.\n1 Plaza');
     (window as any).__kept = [];
   });
   await page.locator(`${HOST} [data-dxr="envelopes"]`).click();
   const d = envDialog(page);
   await expect(d).toBeVisible();
-  await expect(d.locator('textarea[data-ev="delivery"]')).toHaveValue('«LeFull»\n«LeStreet»\n«LeCity», «LeState» «LeZip»');
-  await expect(d.locator('textarea[data-ev="return"]')).toHaveValue('Burque Law\n1 Plaza');
+  await expect(d.locator('textarea[data-ev="delivery"]')).toHaveValue('«ShipFull»\n«ShipStreet»\n«ShipCity», «ShipState» «ShipZip»');
+  await expect(d.locator('textarea[data-ev="return"]')).toHaveValue('Example Co.\n1 Plaza');
   await expect(d.locator('[data-ev="where"]')).toHaveText('This document becomes the envelope.');
   await d.locator('select[data-ev="size"]').selectOption('dl');
   // (text typed in the delivery address stays text; «Name» is a field)
-  await d.locator('textarea[data-ev="delivery"]').fill('Attn: «LeFull»\n«LeStreet»\n«LeCity», «LeState» «LeZip»');
+  await d.locator('textarea[data-ev="delivery"]').fill('Attn: «ShipFull»\n«ShipStreet»\n«ShipCity», «ShipState» «ShipZip»');
   await d.locator('[data-ev="ok"]').click();
   await expect(d).toBeHidden();
-  expect(await fieldCodes(page)).toEqual(['MERGEFIELD LeFull', 'MERGEFIELD LeStreet', 'MERGEFIELD LeCity', 'MERGEFIELD LeState', 'MERGEFIELD LeZip']);
-  expect((await texts(page)).slice(0, 5)).toEqual(['Burque Law', '1 Plaza', 'Attn: «LeFull»', '«LeStreet»', '«LeCity», «LeState» «LeZip»']);
+  expect(await fieldCodes(page)).toEqual(['MERGEFIELD ShipFull', 'MERGEFIELD ShipStreet', 'MERGEFIELD ShipCity', 'MERGEFIELD ShipState', 'MERGEFIELD ShipZip']);
+  expect((await texts(page)).slice(0, 5)).toEqual(['Example Co.', '1 Plaza', 'Attn: «ShipFull»', '«ShipStreet»', '«ShipCity», «ShipState» «ShipZip»']);
   const section = await sectionOf(page, 0);
   expect(section.width).toBe(Math.round(220 * 1440 / 25.4));
   expect(section.height).toBe(Math.round(110 * 1440 / 25.4));
@@ -378,7 +378,7 @@ test('Envelopes: a document with text gets the envelope in front, as a section o
   await d.locator('[data-ev="ok"]').click();
   await expect(d).toBeHidden();
   const all = await texts(page);
-  expect(all.slice(0, 3)).toEqual(['«LeFull»', '«LeStreet»', '«LeCity», «LeState» «LeZip»']);
+  expect(all.slice(0, 3)).toEqual(['«ShipFull»', '«ShipStreet»', '«ShipCity», «ShipState» «ShipZip»']);
   expect(all.slice(-2)).toEqual(['Dear Sir,', 'The letter.']);
   const envelope = await sectionOf(page, 0);
   const letter = await sectionOf(page, all.length - 1);
@@ -440,7 +440,7 @@ test('Labels: Avery 5160 on an empty document, a different recipient on each lab
   const d = lblDialog(page);
   await expect(d).toBeVisible();
   await expect(d.locator('select[data-lb="product"]')).toHaveValue('5160');
-  await expect(d.locator('textarea[data-lb="text"]')).toHaveValue('«LeFull»\n«LeStreet»\n«LeCity», «LeState» «LeZip»');
+  await expect(d.locator('textarea[data-lb="text"]')).toHaveValue('«ShipFull»\n«ShipStreet»\n«ShipCity», «ShipState» «ShipZip»');
   await expect(d.locator('input[data-lb="next"]')).toBeChecked();
   await expect(d.locator('[data-lb="where"]')).toHaveText('This document becomes the sheet of labels.');
   await expect(d.locator('[data-lb="preview"] div')).toHaveCount(30);
@@ -448,9 +448,9 @@ test('Labels: Avery 5160 on an empty document, a different recipient on each lab
   await expect(d).toBeHidden();
   const codes = await fieldCodes(page);
   expect(codes.filter((c) => c === 'NEXT')).toHaveLength(29);
-  expect(codes.filter((c) => c === 'MERGEFIELD LeFull')).toHaveLength(30);
+  expect(codes.filter((c) => c === 'MERGEFIELD ShipFull')).toHaveLength(30);
   // (the first label has no Next Record; the second starts with it)
-  expect(codes.slice(0, 6)).toEqual(['MERGEFIELD LeFull', 'MERGEFIELD LeStreet', 'MERGEFIELD LeCity', 'MERGEFIELD LeState', 'MERGEFIELD LeZip', 'NEXT']);
+  expect(codes.slice(0, 6)).toEqual(['MERGEFIELD ShipFull', 'MERGEFIELD ShipStreet', 'MERGEFIELD ShipCity', 'MERGEFIELD ShipState', 'MERGEFIELD ShipZip', 'NEXT']);
   const t = await labelTable(page);
   expect(t.rows).toBe(10);
   expect(t.cells).toBe(5);
@@ -486,12 +486,12 @@ test('Labels: a custom A4 sheet, every label the same, in front of a letter', as
   await d.locator('input[data-lb="hpitch"]').fill('3');
   await d.locator('input[data-lb="vpitch"]').fill('2');
   await d.locator('input[data-lb="next"]').uncheck();
-  await d.locator('textarea[data-lb="text"]').fill('Burque Law\n«LeFull»');
+  await d.locator('textarea[data-lb="text"]').fill('Example Co.\n«ShipFull»');
   await expect(d.locator('[data-lb="preview"] div')).toHaveCount(6);
   await d.locator('[data-lb="ok"]').click();
   await expect(d).toBeHidden();
   const codes = await fieldCodes(page);
-  expect(codes).toEqual(Array(6).fill('MERGEFIELD LeFull'));
+  expect(codes).toEqual(Array(6).fill('MERGEFIELD ShipFull'));
   const t = await labelTable(page);
   expect(t.rows).toBe(3);
   // (no gap: the pitch is the label's width)
@@ -520,20 +520,20 @@ test('Preview Results: each label a recipient, stepped through, and off again', 
   await page.locator(`${HOST} [data-dxr="labels"]`).click();
   await lblDialog(page).locator('[data-lb="ok"]').click();
   await expect(lblDialog(page)).toBeHidden();
-  const shown = () => page.locator(`${HOST} [data-field-code^="MERGEFIELD LeFull"]`).evaluateAll((els) => els.slice(0, 3).map((e) => e.getAttribute('data-merge-preview')));
+  const shown = () => page.locator(`${HOST} [data-field-code^="MERGEFIELD ShipFull"]`).evaluateAll((els) => els.slice(0, 3).map((e) => e.getAttribute('data-merge-preview')));
   await expect(page.locator(`${HOST} [data-dxr="previewnext"]`)).toBeDisabled();
   await page.locator(`${HOST} [data-dxr="previewresults"]`).click();
-  await expect.poll(shown).toEqual(['Don Dwyer', 'Westgro LLC', '']);
+  await expect.poll(shown).toEqual(['Dana Diaz', 'Acme Supply LLC', '']);
   // (the labels past the last row blank, as the merge leaves them)
   await expect(page.locator(`${HOST} [data-merge-preview-blank]`)).toHaveCount(28);
   await expect(page.locator(`${HOST} [data-dxr="previewcount"]`)).toHaveText('/ 2');
   await page.locator(`${HOST} [data-dxr="previewnext"]`).click();
-  await expect.poll(shown).toEqual(['Westgro LLC', '', '']);
+  await expect.poll(shown).toEqual(['Acme Supply LLC', '', '']);
   await expect(page.locator(`${HOST} [data-merge-preview-blank]`)).toHaveCount(29);
   await expect(page.locator(`${HOST} input[data-dxr="previewrecord"]`)).toHaveValue('2');
   await expect(page.locator(`${HOST} [data-dxr="previewnext"]`)).toBeDisabled();
   // (the document's own text is untouched)
-  expect(await page.locator(`${HOST} [data-field-code="MERGEFIELD LeFull"]`).first().textContent()).toBe('«LeFull»');
+  expect(await page.locator(`${HOST} [data-field-code="MERGEFIELD ShipFull"]`).first().textContent()).toBe('«ShipFull»');
   await page.locator(`${HOST} [data-dxr="previewresults"]`).click();
   await expect.poll(shown).toEqual([null, null, null]);
   await expect(page.locator(`${HOST} [data-merge-preview-blank]`)).toHaveCount(0);
@@ -562,15 +562,15 @@ test('Preview Results: an If rule shows its text for the record; a Skip Record I
   await mountParties(page);
   await page.evaluate(() => {
     const e = (window as any).__ribbon.editor;
-    e.exec('insertField', { code: 'SKIPIF "{ MERGEFIELD LeStreet }" = ""' });
-    e.exec('insertField', { code: 'IF "{ MERGEFIELD LeStatus }" = "an unmarried*" "Single" "Other"' });
+    e.exec('insertField', { code: 'SKIPIF "{ MERGEFIELD ShipStreet }" = ""' });
+    e.exec('insertField', { code: 'IF "{ MERGEFIELD ShipStatus }" = "express*" "Fast" "Other"' });
   });
   await page.locator(`${HOST} [data-dxr="previewresults"]`).click();
   const ifShown = () => page.locator(`${HOST} [data-field-code^="IF"]`).first().getAttribute('data-merge-preview');
-  await expect.poll(ifShown).toBe('Single');
+  await expect.poll(ifShown).toBe('Fast');
   await expect(page.locator(`${HOST} [data-dxr="previewskipped"]`)).toBeHidden();
   await page.locator(`${HOST} [data-dxr="previewnext"]`).click();
   await expect.poll(ifShown).toBe('Other');
-  // (Westgro has no street: Skip Record If leaves it out)
+  // (Acme Supply has no street: Skip Record If leaves it out)
   await expect(page.locator(`${HOST} [data-dxr="previewskipped"]`)).toBeVisible();
 });

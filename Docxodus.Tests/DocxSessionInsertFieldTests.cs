@@ -30,13 +30,13 @@ public class DocxSessionInsertFieldTests
         var p = BodyParagraphs(session)[0];
         var before = session.GetAnchorInfo(p)!.VisibleText;
 
-        var r = session.InsertField(p, 2, @"MERGEFIELD BoFull \* Upper");
+        var r = session.InsertField(p, 2, @"MERGEFIELD CuFull \* Upper");
 
         Assert.True(r.Success, r.Error?.Message);
         var xml = Para(session, p);
         Assert.Equal(new[] { "begin", "separate", "end" }, FldChars(xml));
-        Assert.Equal(@"MERGEFIELD BoFull \* Upper", Instr(xml));
-        Assert.Equal(before[..2] + "«BoFull»" + before[2..], session.GetAnchorInfo(p)!.VisibleText);
+        Assert.Equal(@"MERGEFIELD CuFull \* Upper", Instr(xml));
+        Assert.Equal(before[..2] + "«CuFull»" + before[2..], session.GetAnchorInfo(p)!.VisibleText);
         Assert.True(session.Undo());
         Assert.Equal(before, session.GetAnchorInfo(p)!.VisibleText);
     }
@@ -47,13 +47,13 @@ public class DocxSessionInsertFieldTests
         using var session = new DocxSession(DocxSessionTests.BuildDS001_SimpleTwoParagraphs());
         var p = BodyParagraphs(session)[0];
 
-        var r = session.InsertField(p, 0, @"{ IF { MERGEFIELD IsGuaranty } = True ""Guaranty"" """" }");
+        var r = session.InsertField(p, 0, @"{ IF { MERGEFIELD IsPaid } = True ""Paid"" """" }");
 
         Assert.True(r.Success, r.Error?.Message);
         var xml = Para(session, p);
         Assert.Equal(new[] { "begin", "begin", "end", "separate", "end" }, FldChars(xml));
-        Assert.Equal(@" IF  MERGEFIELD IsGuaranty  = True ""Guaranty"" """" ", Instr(xml));
-        Assert.StartsWith("«IF IsGuaranty = True \"Guaranty\" \"\"»First", session.GetAnchorInfo(p)!.VisibleText);
+        Assert.Equal(@" IF  MERGEFIELD IsPaid  = True ""Paid"" """" ", Instr(xml));
+        Assert.StartsWith("«IF IsPaid = True \"Paid\" \"\"»First", session.GetAnchorInfo(p)!.VisibleText);
     }
 
     [Fact]
@@ -124,15 +124,15 @@ public class DocxSessionInsertFieldTests
     {
         using var session = new DocxSession(DocxSessionTests.BuildDS001_SimpleTwoParagraphs());
         var ps = BodyParagraphs(session);
-        Assert.True(session.InsertField(ps[0], 0, "MERGEFIELD BoFull").Success);
+        Assert.True(session.InsertField(ps[0], 0, "MERGEFIELD CuFull").Success);
         Assert.True(session.InsertField(ps[1], 0, @"IF { MERGEFIELD X } = True ""a"" ""b""").Success);
         var bytes = session.Save();
 
         Assert.DoesNotContain("data-field=\"MERGEFIELD\"", HtmlConversionOps.ConvertToHtml(bytes, new HtmlConversionOptions()));
         var html = XElement.Parse(HtmlConversionOps.ConvertToHtml(bytes, new HtmlConversionOptions { StampReferenceFields = true }));
         var merge = html.Descendants().Single(e => (string?)e.Attribute("data-field") == "MERGEFIELD");
-        Assert.Equal("BoFull", (string?)merge.Attribute("data-field-target"));
-        Assert.Equal("«BoFull»", merge.Value);
+        Assert.Equal("CuFull", (string?)merge.Attribute("data-field-target"));
+        Assert.Equal("«CuFull»", merge.Value);
         var iff = html.Descendants().Single(e => (string?)e.Attribute("data-field") == "IF");
         Assert.StartsWith("«IF X = True", iff.Value);
         Assert.Equal(iff.Value, (string?)iff.Attribute("data-field-cached"));

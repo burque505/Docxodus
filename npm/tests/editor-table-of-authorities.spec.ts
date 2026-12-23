@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 /**
- * Table of authorities in the editor (the fork's, for dAHKxodus Pro): Mark Citation leaves the text
+ * Table of authorities in the editor (the fork's): Mark Citation leaves the text
  * as it is and the selection where it was, Mark All marks the later citations, Insert Table of
  * Authorities fills the table at once with the citations' pages, and a citation in a paragraph
  * that runs on to the next page takes that page when the pages are laid out as a print's are. A mark

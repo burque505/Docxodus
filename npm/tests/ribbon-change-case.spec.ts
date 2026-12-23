@@ -110,7 +110,7 @@ test.describe('Change Case', () => {
   });
 
   test('Headline Case: small words, abbreviations, all capitals, across paragraphs', async ({ page }) => {
-    await mount(page, ['the deed of trust for acme LLC v. the bank of the west', 'DEED OF TRUST']);
+    await mount(page, ['the house of cards for acme LLC v. the bank of the west', 'HOUSE OF CARDS']);
     await blocks(page).nth(0).click();
     await page.evaluate(() => {
       const block = (i: number) => document.querySelectorAll<HTMLElement>('#cc-host [data-anchor][contenteditable="true"]')[i];
@@ -122,7 +122,7 @@ test.describe('Change Case', () => {
       sel.addRange(range);
     });
     expect(await exec(page, 'changeCase', { mode: 'headline' })).toBe(true);
-    await expect.poll(() => texts(page)).toEqual(['The Deed of Trust for Acme LLC v. the Bank of the West', 'Deed of Trust']);
+    await expect.poll(() => texts(page)).toEqual(['The House of Cards for Acme LLC v. the Bank of the West', 'House of Cards']);
   });
 
   test('Shift+F3 cycles the word at the caret: lower → Capitalize → UPPER → lower', async ({ page }) => {

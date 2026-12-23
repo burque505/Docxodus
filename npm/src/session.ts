@@ -1432,7 +1432,7 @@ export class DocxSession {
 
   /**
    * Insert a field from its code, as Word shows it with field codes on: `MERGEFIELD Name`,
-   * `IF { MERGEFIELD Guaranty } = True "Yes" "No"`, `= { MERGEFIELD Rate } * 100 \# "0.00%"`.
+   * `IF { MERGEFIELD Paid } = True "Yes" "No"`, `= { MERGEFIELD Rate } * 100 \# "0.00%"`.
    * Each `{ }` pair is a nested field. A MERGEFIELD shows `«Name»`; others `cachedResult`, else a
    * short `«…»` summary of the code. One undo step. Bad code fails with `invalid_field_code`.
    */

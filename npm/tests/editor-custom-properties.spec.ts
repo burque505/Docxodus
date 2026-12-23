@@ -40,27 +40,27 @@ test.describe('custom document properties', () => {
     expect(await exec(page, 'customProperties')).toEqual([]);
 
     await exec(page, 'insertText', { text: 'Body text' });
-    await exec(page, 'setCustomProperty', { name: 'MatterType', value: 'Loan' });
+    await exec(page, 'setCustomProperty', { name: 'Department', value: 'Sales' });
     await exec(page, 'setCustomProperty', { name: 'Client', value: 'Acme & Sons' });
     expect(await exec(page, 'customProperties')).toEqual([
-      { name: 'MatterType', value: 'Loan' }, { name: 'Client', value: 'Acme & Sons' }]);
+      { name: 'Department', value: 'Sales' }, { name: 'Client', value: 'Acme & Sons' }]);
     expect(await savedProperties(page)).toEqual([
-      { name: 'MatterType', value: 'Loan' }, { name: 'Client', value: 'Acme & Sons' }]);
+      { name: 'Department', value: 'Sales' }, { name: 'Client', value: 'Acme & Sons' }]);
 
-    await exec(page, 'setCustomProperty', { name: 'mattertype', value: 'Lease' });
+    await exec(page, 'setCustomProperty', { name: 'department', value: 'Support' });
     await exec(page, 'setCustomProperty', { name: 'Client' });
-    expect(await exec(page, 'customProperties')).toEqual([{ name: 'mattertype', value: 'Lease' }]);
+    expect(await exec(page, 'customProperties')).toEqual([{ name: 'department', value: 'Support' }]);
 
     await exec(page, 'undo');
     expect(await exec(page, 'customProperties')).toEqual([
-      { name: 'mattertype', value: 'Lease' }, { name: 'Client', value: 'Acme & Sons' }]);
+      { name: 'department', value: 'Support' }, { name: 'Client', value: 'Acme & Sons' }]);
     await exec(page, 'undo');
     await exec(page, 'undo');
     await exec(page, 'undo');
     expect(await exec(page, 'customProperties')).toEqual([]);
     expect(await exec(page, 'text')).toContain('Body text');
     await exec(page, 'redo');
-    expect(await exec(page, 'customProperties')).toEqual([{ name: 'MatterType', value: 'Loan' }]);
+    expect(await exec(page, 'customProperties')).toEqual([{ name: 'Department', value: 'Sales' }]);
 
     // The body still edits after the whole-package restores.
     await exec(page, 'insertText', { text: ' more' });
@@ -101,9 +101,9 @@ test.describe('custom document properties', () => {
     const isDirty = () => page.evaluate(() => (window as any).__hosted.isDirty as boolean);
 
     expect(await isDirty()).toBe(false);
-    await hosted('setCustomProperty', { name: 'MatterType', value: 'Loan' });
+    await hosted('setCustomProperty', { name: 'Department', value: 'Sales' });
     await expect.poll(isDirty).toBe(true);
-    expect(await hosted('customProperties')).toEqual([{ name: 'MatterType', value: 'Loan' }]);
+    expect(await hosted('customProperties')).toEqual([{ name: 'Department', value: 'Sales' }]);
 
     await page.evaluate(() => (window as any).__hosted.markSaved());
     await page.locator('#hosted [data-anchor][contenteditable="true"]').first().click();

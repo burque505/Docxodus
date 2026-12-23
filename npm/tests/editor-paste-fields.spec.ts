@@ -62,8 +62,8 @@ test('a merge field copied in the editor pastes as the field, with its code', as
 });
 
 const WORD_HTML = `<html><body><!--StartFragment--><p class=MsoNormal>Dear <!--[if supportFields]><span
-style='mso-element:field-begin'></span> MERGEFIELD LeFull <span style='mso-element:field-separator'></span><![endif]--><span
-style='mso-no-proof:yes'>«LeFull»</span><!--[if supportFields]><span style='mso-element:field-end'></span><![endif]-->,
+style='mso-element:field-begin'></span> MERGEFIELD CuFull <span style='mso-element:field-separator'></span><![endif]--><span
+style='mso-no-proof:yes'>«CuFull»</span><!--[if supportFields]><span style='mso-element:field-end'></span><![endif]-->,
 rate <!--[if supportFields]><span style='mso-element:field-begin'></span>= <span style='mso-element:field-begin'></span>
 MERGEFIELD Rate <span style='mso-element:field-separator'></span><![endif]-->«Rate»<!--[if supportFields]><span
 style='mso-element:field-end'></span><![endif]--><!--[if supportFields]> * 100 \\# &quot;0.00%&quot; <span
@@ -77,19 +77,19 @@ test("Word's merge fields paste as fields; its other fields as their text", asyn
   await caretAtEnd(page, 0);
   await page.keyboard.press('Backspace');
   expect(await page.evaluate((html) => (window as any).__ed.pasteHtml(html), WORD_HTML)).toBe(true);
-  expect(await codes(page)).toEqual(['MERGEFIELD LeFull', '= { MERGEFIELD Rate } * 100 \\# "0.00%"']);
-  await expect.poll(() => blockText(page, 0)).toMatch(/^Dear «LeFull», rate «= Rate \* 100», page 3$/);
+  expect(await codes(page)).toEqual(['MERGEFIELD CuFull', '= { MERGEFIELD Rate } * 100 \\# "0.00%"']);
+  await expect.poll(() => blockText(page, 0)).toMatch(/^Dear «CuFull», rate «= Rate \* 100», page 3$/);
 });
 
 test('convertMergeText makes «Name» text fields, and leaves fields and other text alone', async ({ page }) => {
-  await open(page, 'Lender: «LeFull» of «Le City»\n«LeShort», said «nobody');
+  await open(page, 'Customer: «CuFull» of «Cu City»\n«CuShort», said «nobody');
   await caretAtEnd(page, 1);
   await page.evaluate(() => (window as any).__ed.exec('insertField', { code: 'MERGEFIELD Real' }));
   await expect(page.locator(merge)).toHaveCount(1);
   await page.evaluate(() => (window as any).__ed.exec('convertMergeText', {}));
-  expect(await codes(page)).toEqual(['MERGEFIELD LeFull', 'MERGEFIELD "Le City"', 'MERGEFIELD LeShort', 'MERGEFIELD Real']);
-  await expect.poll(() => blockText(page, 0)).toBe('Lender: «LeFull» of «Le City»');
-  await expect.poll(() => blockText(page, 1)).toBe('«LeShort», said «nobody«Real»');
+  expect(await codes(page)).toEqual(['MERGEFIELD CuFull', 'MERGEFIELD "Cu City"', 'MERGEFIELD CuShort', 'MERGEFIELD Real']);
+  await expect.poll(() => blockText(page, 0)).toBe('Customer: «CuFull» of «Cu City»');
+  await expect.poll(() => blockText(page, 1)).toBe('«CuShort», said «nobody«Real»');
   // one undo step
   await page.evaluate(() => (window as any).__ed.exec('undo', {}));
   expect(await codes(page)).toEqual(['MERGEFIELD Real']);

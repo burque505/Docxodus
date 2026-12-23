@@ -39,13 +39,13 @@
     "ListCaptions": "Fork-only for now (dAHKxodus captions): Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListSections": "Fork-only for now (dAHKxodus editor Undo): every section's GetSectionInfo in one walk; Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListAnchorIds": "Fork-only for now (dAHKxodus editor Undo): listAnchors' keys alone, the body's last, for the editor's unid map; kept off the agent transports like listAnchors.",
-    "ListCitations": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "ListCitationMarks": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "RemoveCitationMarks": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "RemoveCitation": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "MarkAllCitations": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "MarkCitation": "Fork-only for now (dAHKxodus Pro table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "ListCustomProperties": "Fork-only for now (dAHKxodus Pro template ties): Python/stdio/MCP parity and a description come with the upstream PR.",
-    "SetCustomProperty": "Fork-only for now (dAHKxodus Pro template ties): Python/stdio/MCP parity and a description come with the upstream PR."
+    "ListCitations": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "ListCitationMarks": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "RemoveCitationMarks": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "RemoveCitation": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "MarkAllCitations": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "MarkCitation": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "ListCustomProperties": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SetCustomProperty": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR."
   }
 }
