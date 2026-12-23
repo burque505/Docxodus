@@ -685,6 +685,9 @@ export interface FoundMatch {
   styleId: string | null;
   /** A hit over a paragraph mark: the paragraph it ends in. */
   endAnchorId?: string | null;
+  /** A hit inside a field's result (a SEQ field's number, say): the field's kind ("SEQ", "REF", "MERGEFIELD"…) and
+   *  target (a SEQ field's identifier, a bookmark's name, a merge field's name), as the page marks them. */
+  field?: { kind: string; target: string };
 }
 
 /** (dAHKxodus fork) One find {@link DocxEditor.formatMatches} formats the hits of. */
@@ -695,6 +698,15 @@ export interface FormatMatchesItem {
   format: FormatOp;
   /** Only these hits (findMatches' numbers); all of them when absent. */
   indexes?: number[];
+}
+
+/** (dAHKxodus fork) One find {@link DocxEditor.fieldMatches} replaces hits of with fields. */
+export interface FieldMatchesItem {
+  query: string;
+  options?: FindOptions;
+  /** The hits to replace (findMatches' numbers), each with its field's code (as `insertField` takes it: `SEQ Exhibit
+   *  \r 3`, nested fields in braces) and the result it shows until fields are updated. */
+  fields: Array<{ index: number; code: string; result?: string }>;
 }
 
 interface AnchorTargetLite {
@@ -3338,6 +3350,21 @@ function trimmedSpan(
   const start = Math.max(0, Math.min(span.start - Math.min(span.start, leading), trimmedLen));
   const end = Math.max(start, Math.min(span.start + span.length - leading, trimmedLen));
   return { start, length: end - start };
+}
+
+/** (dAHKxodus fork) A block's own fields (not one inside another field or in a text box), each with where it starts in
+ *  the block's text (find's offsets, as `contentOffsetOf` counts) and how long its result is there. */
+function fieldSpansIn(block: HTMLElement): Array<{ el: HTMLElement; start: number; length: number }> {
+  const out: Array<{ el: HTMLElement; start: number; length: number }> = [];
+  for (const el of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
+    if (el.parentElement?.closest("[data-field]")) continue;
+    let boxed = false;
+    for (let n: Node | null = el.parentNode; n && n !== block; n = n.parentNode) if (isTextBox(n)) { boxed = true; break; }
+    if (boxed || !el.parentNode) continue;
+    const start = contentOffsetOf(block, el.parentNode, Array.prototype.indexOf.call(el.parentNode.childNodes, el));
+    out.push({ el, start, length: stripBidi(atomText(el) ?? "").length });
+  }
+  return out;
 }
 
 /**
@@ -15935,11 +15962,13 @@ export class DocxEditor {
    * format ({@link formatMatches}): each one's number in `find`'s order, its paragraph (`anchorId`, as selections and
    * citation marks name one), where it is in that paragraph's text (the session's offsets, as a citation mark's
    * `offset`), its text, and the paragraph's style id (`styleId`; null when it can't be read), so that a host can leave
-   * out a table of contents' or authorities' own entries. A hit over a paragraph mark also has `endAnchorId`.
+   * out a table of contents' or authorities' own entries. A hit over a paragraph mark also has `endAnchorId`; a hit
+   * inside a field's result has `field`, the field's kind and target.
    */
   findMatches(query: string, options: FindOptions = {}): FoundMatch[] {
     if (this.closed || !query) return [];
     const styles = new Map<HTMLElement, string | null>();
+    const fields = new Map<HTMLElement, Array<{ el: HTMLElement; start: number; length: number }>>();
     return this.find(query, options).map((m, index) => {
       const span = trimmedSpan(m.block, { start: m.start, length: m.length });
       const found: FoundMatch = {
@@ -15947,8 +15976,118 @@ export class DocxEditor {
         text: m.text ?? "", styleId: this.paragraphStyleOf(m.block, styles),
       };
       if (m.endBlock) found.endAnchorId = this.anchorIdOf(m.endBlock) ?? null;
+      else {
+        let own = fields.get(m.block);
+        if (!own) fields.set(m.block, own = fieldSpansIn(m.block));
+        const holder = own.find((f) => f.length > 0 && f.start <= m.start && m.start + m.length <= f.start + f.length);
+        if (holder) found.field = { kind: holder.el.dataset.field ?? "", target: holder.el.dataset.fieldTarget ?? "" };
+      }
       return found;
     });
+  }
+
+  /**
+   * (dAHKxodus fork) Replace hits of finds with fields as ONE undo step (numbers typed by hand made SEQ fields, say):
+   * for each item, the hits of `query` read with `options` that `fields` names by their numbers (as {@link findMatches}
+   * numbers them, before any is replaced), each replaced by a field of `code` (as {@link insertField} takes it) that
+   * shows `result` until fields are updated. A hit inside a field's result (findMatches' `field`) replaces that whole
+   * field; a hit over a paragraph mark or one cutting into a field is left out, and so is a second hit of one place.
+   * The caret stays in its paragraph, after the fields put in before it. Returns how many were replaced (0 when the
+   * engine refused one: then none is).
+   */
+  fieldMatches(items: FieldMatchesItem[]): number {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || !Array.isArray(items) || items.length === 0 || typeof bridge.InsertField !== "function") return 0;
+    // Every item's hits are read before anything is replaced, so `index` means what findMatches said.
+    const work: Array<{ block: HTMLElement; start: number; length: number; code: string; result: string }> = [];
+    const fields = new Map<HTMLElement, Array<{ el: HTMLElement; start: number; length: number }>>();
+    for (const item of items) {
+      if (!item?.query || !Array.isArray(item.fields) || item.fields.length === 0) continue;
+      const matches = this.find(item.query, item.options ?? {});
+      for (const wanted of item.fields) {
+        const m = typeof wanted?.index === "number" ? matches[wanted.index] : undefined;
+        if (!m || m.endBlock || typeof wanted.code !== "string" || !wanted.code.trim()) continue;
+        let own = fields.get(m.block);
+        if (!own) fields.set(m.block, own = fieldSpansIn(m.block));
+        let span = { start: m.start, length: m.length };
+        const end = m.start + m.length;
+        const holder = own.find((f) => f.length > 0 && f.start <= m.start && end <= f.start + f.length);
+        if (holder) span = { start: holder.start, length: holder.length };
+        else if (own.some((f) => f.start < end && m.start < f.start + f.length)) continue;
+        const at = trimmedSpan(m.block, span);
+        if (at.length === 0) continue;
+        if (work.some((w) => w.block === m.block && w.start < at.start + at.length && at.start < w.start + w.length)) continue;
+        work.push({ block: m.block, ...at, code: wanted.code, result: typeof wanted.result === "string" ? wanted.result : "" });
+      }
+    }
+    if (work.length === 0) return 0;
+    // From the last to the first, so that the offsets of the earlier ones in a paragraph stay true.
+    const list = this.editableList();
+    const order = new Map<HTMLElement, number>();
+    const orderOf = (block: HTMLElement): number => {
+      if (!order.has(block)) order.set(block, list.indexOf(block));
+      return order.get(block)!;
+    };
+    work.sort((a, b) => orderOf(b.block) - orderOf(a.block) || b.start - a.start);
+    let redrawLater: (() => void) | undefined;
+    if (!this.flushActiveBlock((redraw) => { redrawLater = redraw; })) return 0;
+    // (the caret, put back afterwards in its paragraph, moved by what was replaced before it there)
+    const active = this.activeBlock;
+    const keepUnid = active?.getAttribute("data-anchor") ?? null;
+    let keepCaret = active ? caretOffsetIn(active) ?? selectionSpanIn(active)?.start ?? null : null;
+    const inBody = work.map((w) => orderOf(w.block)).filter((i) => i >= 0);
+    const firstIndex = inBody.length > 0 ? Math.min(...inBody) : 0;
+    const ids = new Map<HTMLElement, string>();
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    let ok = true;
+    let made = 0;
+    try {
+      const step = (json: string) => {
+        const res = this.parseEdit(json, { expectRejection: true });
+        if (!res.success) throw new Error("the engine refused the edit");
+        return res;
+      };
+      for (const w of work) {
+        if (!w.block.isConnected) continue;
+        let id = ids.get(w.block);
+        if (!id) {
+          const fullId = this.anchorIdOf(w.block);
+          id = fullId ? this.syncBlock(w.block, fullId) : undefined;
+          if (!id) throw new Error("a block could not be committed");
+        }
+        id = step(bridge.ReplaceTextAtSpan(this.handle, id, w.start, w.length, "", "")).modified?.[0]?.id ?? id;
+        id = step(bridge.InsertField!(this.handle, id, w.start, w.code, w.result)).modified?.[0]?.id ?? id;
+        ids.set(w.block, id);
+        if (w.block === active && keepCaret !== null && w.start < keepCaret)
+          keepCaret = Math.max(w.start + w.result.length, keepCaret + w.result.length - w.length);
+        made++;
+      }
+    } catch {
+      ok = false;
+      made = 0;
+    } finally {
+      if (tx) {
+        if (ok) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      redrawLater?.();
+    }
+    if (!ok) {
+      // Without a transaction, part of the work may be in the session: show what it holds.
+      if (!tx) this.remount(firstIndex);
+      return 0;
+    }
+    if (made === 0) return 0;
+    this.remount();
+    const back = keepUnid ? this.editableList().find((b) => b.getAttribute("data-anchor") === keepUnid) : undefined;
+    if (back && keepCaret !== null) {
+      this.activeBlock = back;
+      placeCaretAtOffset(back, Math.min(keepCaret, blockContentText(back).length));
+      this.snapshotLiveSelection();
+    }
+    const target = this.editableList()[firstIndex];
+    if (target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    return made;
   }
 
   /**
