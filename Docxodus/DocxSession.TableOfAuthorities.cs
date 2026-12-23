@@ -707,12 +707,127 @@ public sealed partial class DocxSession
 
     private void RebuildTablesOfAuthorities(XElement body, HashSet<XElement>? inRange, FieldUpdate update)
     {
-        var tables = ScanFields(body).Where(f => f.Kind == "TOA" && f.StartsIn(inRange)).ToList();
-        if (tables.Count == 0) return;
+        if (!ScanFields(body).Any(f => f.Kind == "TOA" && f.StartsIn(inRange))) return;
         var marks = CollectCitationMarks();
         var owners = OwnersByShort(marks);
+        // (the anchors as the caller knows them: a category's table added below is new to it, so not "removed" when built)
         var anchors = BodyAnchors();
+        var added = ArrangeAuthorityTables(body, inRange, marks, update, anchors);
+        var tables = ScanFields(body).Where(f => f.Kind == "TOA" && (f.StartsIn(inRange) || added.Contains(f.Paragraph))).ToList();
         foreach (var toa in tables) RebuildTableOfAuthorities(body, toa, marks, owners, update, anchors);
+    }
+
+    /// <summary>
+    /// A table of authorities of all categories (<see cref="AuthorityCategory.All"/>: a <c>TOA</c> field for each
+    /// category marked, one after another) keeps a table for each category the document marks, as it would be
+    /// inserted now: a category whose last citation was taken out loses its table (heading and all, rather than Word's
+    /// "No table of authorities entries found." under the others), and a category marked for the first time gets one,
+    /// in Word's order. Word's own update leaves the fields as they are; Word reads what this leaves as it reads
+    /// what <see cref="InsertTableOfAuthorities"/> writes.
+    /// <para>Only tables whose fields are whole paragraphs of their own, as this engine writes them (Word's dialog
+    /// chains its tables, each ending in the next one's heading: those are left to update as Word updates them). A
+    /// group of two or more such fields, their categories in Word's order, is a table of all categories; so is a document's only <c>TOA</c> field (an
+    /// "All" table inserted before anything of a second category was marked). A category marked with no table
+    /// anywhere goes into the first such table. One table always stays: with nothing marked, it shows Word's
+    /// message.</para>
+    /// Returns the paragraphs of the tables added (each a field still to build).
+    /// </summary>
+    private HashSet<XElement> ArrangeAuthorityTables(XElement body, HashSet<XElement>? inRange, List<CitationMark> marks,
+        FieldUpdate update, Dictionary<string, Anchor> anchors)
+    {
+        var added = new HashSet<XElement>();
+        var fields = ScanFields(body).Where(f => f.Kind == "TOA").ToList();
+        if (fields.Count == 0) return added;
+        var marked = marks.Where(m => m.Long is not null).Select(m => m.Category).ToHashSet();
+
+        // The groups: fields that are whole paragraphs, unlocked and read, each beginning in the paragraph right after
+        // the one before it ends in; a group's categories each one later than the one before, as an "All" table's are
+        // (not, say, the same category's table twice, in two formats).
+        var groups = new List<List<(FoundField Field, int Category, List<XElement> Paragraphs)>>();
+        List<(FoundField Field, int Category, List<XElement> Paragraphs)>? group = null;
+        foreach (var field in fields)
+        {
+            if (field.Locked || ToaSwitches.Parse(field.Instr) is not { } switches || WholeParagraphs(field) is not { } paragraphs)
+            {
+                group = null;
+                continue;
+            }
+            if (group is null || !ReferenceEquals(group[^1].Paragraphs[^1].ElementsAfterSelf().FirstOrDefault(), paragraphs[0]))
+                groups.Add(group = new List<(FoundField Field, int Category, List<XElement> Paragraphs)>());
+            group.Add((field, switches.Category, paragraphs));
+        }
+        groups.RemoveAll(g => g.Zip(g.Skip(1)).Any(pair => pair.First.Category >= pair.Second.Category));
+        bool InRange(List<(FoundField Field, int Category, List<XElement> Paragraphs)> g) => g.Any(t => t.Field.StartsIn(inRange));
+
+        // A category marked that no table lists: into the first table of all categories.
+        var receiving = groups.FirstOrDefault(g => g.Count >= 2) ?? (fields.Count == 1 ? groups.FirstOrDefault() : null);
+        if (receiving is not null && InRange(receiving))
+        {
+            var listed = fields.Select(f => ToaSwitches.Parse(f.Instr)?.Category ?? 0).ToHashSet();
+            foreach (var category in marked.Where(c => !listed.Contains(c)).OrderBy(c => c))
+            {
+                // (in Word's order: before the first table of a later category, else after the last; its switches
+                // are its neighbour's)
+                int at = receiving.FindIndex(t => t.Category > category);
+                var neighbour = receiving[at >= 0 ? at : receiving.Count - 1];
+                var paragraph = AuthorityFieldParagraph(neighbour.Paragraphs[0], WithCategory(neighbour.Field.Instr, category));
+                update.Changing();
+                if (at >= 0) neighbour.Paragraphs[0].AddBeforeSelf(paragraph);
+                else neighbour.Paragraphs[^1].AddAfterSelf(paragraph);
+                UnidHelper.AssignToSelfAndDescendants(paragraph);
+                added.Add(paragraph);
+                var field = ScanFields(paragraph).Single();
+                receiving.Insert(at >= 0 ? at : receiving.Count, (field, category, new List<XElement> { paragraph }));
+            }
+        }
+
+        // A category with nothing marked left: its table goes, unless it is the last one.
+        foreach (var g in groups.Where(g => g.Count >= 2 && InRange(g)))
+        {
+            var empty = g.Where(t => !marked.Contains(t.Category)).ToList();
+            if (empty.Count == g.Count) empty.RemoveAt(0);
+            foreach (var (_, _, paragraphs) in empty)
+            {
+                update.Changing();
+                foreach (var p in paragraphs)
+                {
+                    if (!added.Remove(p) && AnchorIn(anchors, p) is { } anchor) update.Removed.Add(anchor);
+                    p.Remove();
+                }
+            }
+        }
+        if (update.Changed) InvalidateProjectionCache();
+        return added;
+    }
+
+    /// <summary>The paragraphs a <c>TOA</c> field fills, when it is written as this engine writes one (field characters,
+    /// not Word's simple field for an empty table) and they hold nothing else: nothing before its begin, nothing after
+    /// its end, no section's end in them. Null for any other (Word's chained tables share a paragraph).</summary>
+    private static List<XElement>? WholeParagraphs(FoundField field)
+    {
+        if (RegionOf(field) is not { } region || region.Before.Count > 0 || region.After.Count > 0 || region.HoldsNoEntry
+            || region.Last.Element(W.pPr)?.Element(W.sectPr) is not null) return null;
+        return region.Paragraphs;
+    }
+
+    /// <summary>A <c>TOA</c> field's instruction for another category: its <c>\c</c> argument replaced.</summary>
+    private static string WithCategory(string instr, int category) =>
+        new Regex(@"\\[cC]\s+(""[^""]*""|\S+)").Replace(instr.Trim(),
+            "\\c \"" + category.ToString(CultureInfo.InvariantCulture) + "\"", 1);
+
+    /// <summary>A new table's paragraph, as <see cref="InsertTableOfAuthorities"/> writes one: the field, still to
+    /// build (dirty), in a paragraph with <paramref name="like"/>'s style and tab stops.</summary>
+    private static XElement AuthorityFieldParagraph(XElement like, string instruction)
+    {
+        var pPr = like.Element(W.pPr) is { } source
+            ? new XElement(W.pPr, source.Elements().Where(e => e.Name != W.sectPr && e.Name != W.rPr && e.Name != W.pPrChange).Select(e => new XElement(e)),
+                new XElement(W.rPr, new XElement(W.noProof)))
+            : new XElement(W.pPr, new XElement(W.rPr, new XElement(W.noProof)));
+        return new XElement(W.p, pPr,
+            new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "begin"), new XAttribute(W.dirty, "true"))),
+            new XElement(W.r, new XElement(W.instrText, new XAttribute(XNamespace.Xml + "space", "preserve"), " " + instruction + " ")),
+            new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "separate"))),
+            new XElement(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, "end"))));
     }
 
     private void RebuildTableOfAuthorities(XElement body, FoundField toa, List<CitationMark> marks,

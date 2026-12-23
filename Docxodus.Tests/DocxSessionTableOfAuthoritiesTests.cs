@@ -572,6 +572,155 @@ public class DocxSessionTableOfAuthoritiesTests
         Assert.Equal(3, session.ListCitationMarks().Count);
     }
 
+    // ─── A table of all categories follows the marks ────────────────────
+
+    /// <summary>A brief: a case, a statute, a rule and another authority, one paragraph each, after the table's place;
+    /// the case marked, and whatever else <paramref name="mark"/> names (Statutes, Rules, OtherAuthorities).</summary>
+    private static (DocxSession Session, string[] Ps, Dictionary<string, string> Pages) Categories(params AuthorityCategory[] mark)
+    {
+        var session = Doc(P("Table."), P("Smith v. Jones, 1 F. 2 here."), P("NMSA 1978, § 47-8-3 too."),
+            P("Rule 1-056 NMRA governs."), P("Prosser on Torts says so."));
+        var ps = Paragraphs(session);
+        Assert.True(session.MarkCitation(new DocumentRange(ps[1], 0, ps[1], 22), new CitationOptions { ShortCitation = "Smith" }).Success);
+        foreach (var category in mark) Assert.True(Mark(session, ps, category));
+        var pages = new Dictionary<string, string> { [ps[1]] = "2", [ps[2]] = "3", [ps[3]] = "4", [ps[4]] = "5" };
+        return (session, ps, pages);
+    }
+
+    private static bool Mark(DocxSession session, string[] ps, AuthorityCategory category) => category switch
+    {
+        AuthorityCategory.Statutes => session.MarkCitation(new DocumentRange(ps[2], 0, ps[2], 19),
+            new CitationOptions { ShortCitation = "NMSA", Category = category }).Success,
+        AuthorityCategory.Rules => session.MarkCitation(new DocumentRange(ps[3], 0, ps[3], 15),
+            new CitationOptions { ShortCitation = "Rule 1-056", Category = category }).Success,
+        _ => session.MarkCitation(new DocumentRange(ps[4], 0, ps[4], 16),
+            new CitationOptions { ShortCitation = "Prosser", Category = category }).Success,
+    };
+
+    private static List<string> Toas(DocxSession session) =>
+        Instructions(DocxSessionUpdateFieldsTests.Body(session)).Where(i => i.StartsWith("TOA", StringComparison.Ordinal)).ToList();
+
+    private const string NoEntries = "No table of authorities entries found.";
+
+    private static bool ShowsNoEntries(DocxSession session) =>
+        DocxSessionUpdateFieldsTests.Body(session).Descendants(W + "t").Any(t => t.Value == NoEntries);
+
+    [Fact]
+    public void TA025_ACategorysLastCitationTakenOut_ItsTableGoes_HeadingAndAll()
+    {
+        var (session, ps, pages) = Categories(AuthorityCategory.Statutes);
+        using var _ = session;
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { Category = AuthorityCategory.All }).Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h", "TOA \\c \"2\" \\h" }, Toas(session));
+
+        Assert.True(session.RemoveCitation("NMSA").Success);
+        int undo = session.UndoCount;
+        var result = session.UpdateFields(new UpdateFieldsOptions { Pages = pages });
+
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Equal(undo + 1, session.UndoCount);
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h" }, Toas(session));
+        Assert.False(ShowsNoEntries(session));
+        var body = DocxSessionUpdateFieldsTests.Body(session);
+        Assert.Equal(new[] { ("TOAHeading", "Cases"), ("TableofAuthorities", "Smith v. Jones, 1 F. 2\t2") }, Table(body, "TOA \\c \"1\""));
+        Assert.DoesNotContain(body.Descendants(W + "t"), t => t.Value == "Statutes");
+        // Current: a second update changes nothing; undo brings the statutes' table back.
+        var version = session.Version;
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.Equal(version, session.Version);
+        Assert.True(session.Undo());
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h", "TOA \\c \"2\" \\h" }, Toas(session));
+    }
+
+    [Fact]
+    public void TA026_ACategoryMarkedForTheFirstTime_GetsItsTable_InWordsOrder()
+    {
+        var (session, ps, pages) = Categories();
+        using var _ = session;
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { Category = AuthorityCategory.All, Passim = true }).Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h \\p" }, Toas(session));
+
+        Assert.True(Mark(session, ps, AuthorityCategory.Rules));
+        Assert.True(Mark(session, ps, AuthorityCategory.Statutes));
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        // (each a table as the one before it is: its switches, its tab stop)
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h \\p", "TOA \\c \"2\" \\h \\p", "TOA \\c \"4\" \\h \\p" }, Toas(session));
+        var body = DocxSessionUpdateFieldsTests.Body(session);
+        Assert.Equal(new[] { ("TOAHeading", "Statutes"), ("TableofAuthorities", "NMSA 1978, § 47-8-3\t3") }, Table(body, "TOA \\c \"2\""));
+        Assert.Equal(new[] { ("TOAHeading", "Rules"), ("TableofAuthorities", "Rule 1-056 NMRA\t4") }, Table(body, "TOA \\c \"4\""));
+        Assert.False(ShowsNoEntries(session));
+
+        // One between them goes between them.
+        Assert.True(Mark(session, ps, AuthorityCategory.OtherAuthorities));
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h \\p", "TOA \\c \"2\" \\h \\p", "TOA \\c \"3\" \\h \\p", "TOA \\c \"4\" \\h \\p" }, Toas(session));
+        Assert.Equal(new[] { ("TOAHeading", "Other Authorities"), ("TableofAuthorities", "Prosser on Torts\t5") },
+            Table(DocxSessionUpdateFieldsTests.Body(session), "TOA \\c \"3\""));
+        var version = session.Version;
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.Equal(version, session.Version);
+    }
+
+    [Fact]
+    public void TA027_ATableInsertedBeforeAnythingWasMarked_ListsWhatIsMarkedLater()
+    {
+        var session = Doc(P("Table."), P("Smith v. Jones, 1 F. 2 here."), P("NMSA 1978, § 47-8-3 too."));
+        using var _ = session;
+        var ps = Paragraphs(session);
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { Category = AuthorityCategory.All }).Success);
+        var pages = new Dictionary<string, string> { [ps[1]] = "2", [ps[2]] = "3" };
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+        Assert.True(ShowsNoEntries(session));
+
+        Assert.True(session.MarkCitation(new DocumentRange(ps[2], 0, ps[2], 19),
+            new CitationOptions { ShortCitation = "NMSA", Category = AuthorityCategory.Statutes }).Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        // (the cases' table, with nothing in it, goes: the statutes' is the table)
+        Assert.Equal(new[] { "TOA \\c \"2\" \\h" }, Toas(session));
+        Assert.False(ShowsNoEntries(session));
+        Assert.Equal(new[] { ("TOAHeading", "Statutes"), ("TableofAuthorities", "NMSA 1978, § 47-8-3\t3") },
+            Table(DocxSessionUpdateFieldsTests.Body(session), "TOA \\c \"2\""));
+    }
+
+    [Fact]
+    public void TA028_EveryCitationTakenOut_OneTableStays_WithWordsMessage()
+    {
+        var (session, ps, pages) = Categories(AuthorityCategory.Statutes);
+        using var _ = session;
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { Category = AuthorityCategory.All }).Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        Assert.True(session.RemoveCitation("NMSA").Success);
+        Assert.True(session.RemoveCitation("Smith").Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h" }, Toas(session));
+        Assert.Single(DocxSessionUpdateFieldsTests.Body(session).Descendants(W + "t"), t => t.Value == NoEntries);
+    }
+
+    [Fact]
+    public void TA029_TablesApart_AreEachTheirOwn_AsWordKeepsThem()
+    {
+        // A cases' table, text, a statutes' table: not one table of all categories.
+        var (session, ps, pages) = Categories(AuthorityCategory.Statutes);
+        using var _ = session;
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.Before, new TableOfAuthoritiesOptions { Category = AuthorityCategory.Cases }).Success);
+        Assert.True(session.InsertTableOfAuthorities(ps[0], Position.After, new TableOfAuthoritiesOptions { Category = AuthorityCategory.Statutes }).Success);
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        Assert.True(session.RemoveCitation("NMSA").Success);
+        Assert.True(Mark(session, ps, AuthorityCategory.Rules));
+        Assert.True(session.UpdateFields(new UpdateFieldsOptions { Pages = pages }).Success);
+
+        // (the statutes' table says it has none, as Word's would; no rules' table is added)
+        Assert.Equal(new[] { "TOA \\c \"1\" \\h", "TOA \\c \"2\" \\h" }, Toas(session));
+        Assert.True(ShowsNoEntries(session));
+    }
+
     // ─── Word's own documents ───────────────────────────────────────────
 
     /// <summary>The fixture's pages as Word laid it out: a new page after each paragraph holding a page break (Word
