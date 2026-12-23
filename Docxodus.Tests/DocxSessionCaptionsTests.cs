@@ -211,6 +211,35 @@ public class DocxSessionCaptionsTests
     }
 
     [Fact]
+    public void CP009e_ARequestDeleted_ItsReferencesSayTheirSourceIsGone_AsWords()
+    {
+        using var session = Open(Request("1", "Name.") + Request("2", "Address.") + P(R("Other.")) + P(R("See ")) + P(R("Also ")));
+        var ps = BodyParagraphs(session);
+        var first = session.AddReferenceBookmark(ps[0], ReferenceTargetPart.Number);
+        var second = session.AddReferenceBookmark(ps[1], ReferenceTargetPart.Number);
+        Assert.True(session.InsertCrossReference(BodyParagraphs(session)[3], 4, second.BookmarkName!, new CrossReferenceOptions { Hyperlink = true }).Success);
+        Assert.True(session.InsertCrossReference(BodyParagraphs(session)[4], 5, first.BookmarkName!).Success);
+
+        // The second request deleted as the editor deletes a paragraph: its text, then the paragraph joined to the next
+        // (the bookmark's markers are kept, with nothing between them).
+        Assert.True(session.ReplaceTextAtSpan(BodyParagraphs(session)[1], 0, Lines(session)[1].Length, "").Success);
+        Assert.True(session.MergeParagraphs(BodyParagraphs(session)[1], BodyParagraphs(session)[2]).Success);
+        session.RepairFields(BodyParagraphs(session)[1]);
+        Assert.Equal("Other.", Lines(session)[1].Trim());
+        Assert.Contains(session.ListBookmarks(), b => b.Name == second.BookmarkName);
+
+        Assert.True(session.UpdateFields().Success);
+
+        Assert.Equal(new[] { "See Error! Reference source not found.", "Also 1" }, Lines(session)[2..]);
+        Assert.DoesNotContain(session.ListBookmarks(), b => b.Name == second.BookmarkName);
+        Assert.Contains(session.ListBookmarks(), b => b.Name == first.BookmarkName);
+        // One undo step takes it back, the bookmark too.
+        Assert.True(session.Undo());
+        Assert.Equal("See 2", Lines(session)[2]);
+        Assert.Contains(session.ListBookmarks(), b => b.Name == second.BookmarkName);
+    }
+
+    [Fact]
     public void CP009c_SetFieldCode_KeepsTheResult_OneUndo_NoneForTheSameCode()
     {
         using var session = Open(Request("1", "Name."));

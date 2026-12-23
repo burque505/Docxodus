@@ -314,6 +314,17 @@ public sealed partial class DocxSession
                 ? null
                 : field.Kind == "PAGEREF" ? BookmarkNotDefined : ReferenceSourceNotFound;
 
+        // (a hidden cross-reference bookmark whose text was deleted: Word deletes the bookmark with it, and the
+        // references to it say their source is gone)
+        if (IsEmptiedReferenceBookmark(bookmark, start, end))
+        {
+            update.Changing();
+            if (start.Ancestors(W.p).FirstOrDefault() is { } holder) update.Modified.Add(holder);
+            start.Remove();
+            end.Remove();
+            return field.Kind == "PAGEREF" ? BookmarkNotDefined : ReferenceSourceNotFound;
+        }
+
         bool sameStory = ReferenceEquals(field.Begin.AncestorsAndSelf().Last(), start.AncestorsAndSelf().Last());
         string? position = !switches.Contains("\\p") ? null : !sameStory ? ""
             : XNode.DocumentOrderComparer.Compare(start, field.Begin) < 0 ? "above" : "below";
@@ -333,6 +344,23 @@ public sealed partial class DocxSession
         if (numberSwitch is null) return position ?? TextBetween(start, end);
         var number = ReferenceNumberOf(bookmark, field.Paragraph, numberSwitch, switches.Contains("\\t"));
         return number is null || position is null ? number : number + " " + position;
+    }
+
+    private static readonly Regex ReferenceBookmarkName = new(@"^_Ref\d*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>Whether a bookmark is one of the hidden ones a cross-reference targets (<c>_Ref…</c>, as Word's
+    /// Cross-reference and <see cref="AddReferenceBookmark(string, ReferenceTargetPart)"/> make them) and covers nothing
+    /// now: what it marked (a request's number, a caption) was deleted, and the deletion kept its markers, as deleting
+    /// text keeps range markers. Word deletes such a bookmark with the text.</summary>
+    private static bool IsEmptiedReferenceBookmark(string name, XElement start, XElement end)
+    {
+        if (!ReferenceBookmarkName.IsMatch(name)) return false;
+        var paragraph = start.Ancestors(W.p).FirstOrDefault();
+        if (paragraph is null || !ReferenceEquals(paragraph, end.Ancestors(W.p).FirstOrDefault())
+            || MarkerOffset(paragraph, start) != MarkerOffset(paragraph, end)) return false;
+        return !paragraph.Descendants().SkipWhile(e => !ReferenceEquals(e, start)).TakeWhile(e => !ReferenceEquals(e, end))
+            .Any(e => e.Name == W.drawing || e.Name == W.pict || e.Name == W._object || e.Name == MC.AlternateContent
+                || e.Name == W.footnoteReference || e.Name == W.endnoteReference || e.Name == M.oMath);
     }
 
     /// <summary>The text a bookmark inside one paragraph covers, or null for one that covers more (other

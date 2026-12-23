@@ -192,4 +192,25 @@ test('a cross-reference to a request\'s number follows it when the requests are 
   await expect.poll(async () => (await drawn(page, false)).map((p) => p.text)).toEqual([
     'INTERROGATORY NO. 10: State your name.', 'INTERROGATORY NO. 11: State your age.', 'INTERROGATORY NO. 12: State your address.',
     'Answer as in Interrogatory No. 12. See also Interrogatory No. 10']);
+
+  // The request referred to deleted, its paragraph selected to the next one's start: numbered again, the reference to it
+  // says its source is gone, as Word's does.
+  await page.locator(editable(false)).nth(2).focus();
+  await page.evaluate((sel) => {
+    const all = document.querySelectorAll<HTMLElement>(sel);
+    const range = document.createRange();
+    range.setStart(all[2], 0);
+    range.setEnd(all[3], 0);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  }, editable(false));
+  await page.keyboard.press('Delete');
+  await expect.poll(async () => (await drawn(page, false)).length).toBe(3);
+  expect(await replace(page, [
+    { index: 0, code: 'SEQ Interrogatory \\r 10', result: '10' },
+    { index: 1, code: 'SEQ Interrogatory', result: '11' },
+  ], { updateFields: true })).toBe(2);
+  await expect.poll(async () => (await drawn(page, false)).map((p) => p.text)).toEqual([
+    'INTERROGATORY NO. 10: State your name.', 'INTERROGATORY NO. 11: State your age.',
+    'Answer as in Interrogatory No. Error! Reference source not found.. See also Interrogatory No. 10']);
 });
