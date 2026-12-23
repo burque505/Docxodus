@@ -1402,6 +1402,8 @@ export const RIBBON_HTML = `
         <span class="dxr-glabel">Table of contents</span>
         <div class="dxr-row">
           <button type="button" data-dxr="toc" title="Insert a table of contents built from the document's headings">&#9776; Table of Contents</button>
+        </div>
+        <div class="dxr-row">
           <button type="button" data-dxr="updatetoc" title="Update the table of contents: its headings and page numbers (F9 updates the fields in the selection)">&#8635; Update Table</button>
         </div>
       </div>
@@ -1420,6 +1422,8 @@ export const RIBBON_HTML = `
         <span class="dxr-glabel">Footnotes</span>
         <div class="dxr-row">
           <button type="button" data-dxr="footnote" title="Cite a new footnote at the caret">Insert Footnote</button>
+        </div>
+        <div class="dxr-row">
           <button type="button" data-dxr="endnote" title="Cite a new endnote at the caret">Insert Endnote</button>
         </div>
       </div>
@@ -1427,6 +1431,8 @@ export const RIBBON_HTML = `
         <span class="dxr-glabel">Footer fields</span>
         <div class="dxr-row">
           <button type="button" data-dxr="pagenum" title="Add a page-number field to the footer">Page number</button>
+        </div>
+        <div class="dxr-row">
           <button type="button" data-dxr="totalpages" title="Add a total-pages field to the footer">Total pages</button>
         </div>
       </div>
