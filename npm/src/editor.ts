@@ -710,6 +710,28 @@ export interface FieldMatchesItem {
   fields: Array<{ index: number; code: string; result?: string }>;
 }
 
+/** (dAHKxodus fork) One paragraph {@link DocxEditor.insertParagraphs} puts in. */
+export interface InsertedParagraph {
+  /** Its text: no line breaks ("" for an empty paragraph). */
+  text: string;
+  /** Its paragraph style id (the document's Normal when absent). */
+  style?: string;
+  /** Run formatting for its whole text (bold, underline…). */
+  run?: FormatOp;
+  /** Paragraph formatting, as `setParagraphFormat` takes it (lengths in twips). */
+  format?: EditorParagraphFormat;
+}
+
+/** (dAHKxodus fork) Where {@link DocxEditor.insertParagraphs} puts paragraphs: before or after a body paragraph. */
+export interface InsertParagraphsItem {
+  /** The paragraph's anchor id (as findMatches and selections name one). */
+  anchorId: string;
+  /** "after" (the default) or "before" it. */
+  position?: "before" | "after";
+  /** The paragraphs, in order. */
+  paragraphs: InsertedParagraph[];
+}
+
 /** (dAHKxodus fork) How {@link DocxEditor.fieldMatches} works. */
 export interface FieldMatchesOptions {
   /** Update the fields afterwards in the same undo step, as Update Fields does (SEQ numbers again, then the REF fields
@@ -16199,6 +16221,100 @@ export class DocxEditor {
       this.snapshotLiveSelection();
     }
     const target = this.editableList()[Math.max(0, firstIndex)];
+    if (target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    return made;
+  }
+
+  /**
+   * (dAHKxodus fork) Put new paragraphs in before or after several body paragraphs as ONE undo step (a response
+   * heading and an empty answer after each discovery request, say): each item's paragraphs, in order, with their own
+   * text, style, run formatting (the whole text) and paragraph formatting. An item whose paragraph isn't found, or
+   * one with a paragraph holding a line break, is left out. With Track Changes on, the new paragraphs are tracked
+   * insertions. The caret stays where it was. Returns how many paragraphs were put in (0 when the engine refused one:
+   * then nothing changed).
+   */
+  insertParagraphs(items: InsertParagraphsItem[]): number {
+    const bridge = this.exports.DocxSessionBridge;
+    if (this.closed || !Array.isArray(items) || items.length === 0 || typeof bridge.InsertParagraph !== "function") return 0;
+    const work: Array<{ block: HTMLElement; before: boolean; paragraphs: InsertedParagraph[] }> = [];
+    for (const item of items) {
+      if (!item?.anchorId || !Array.isArray(item.paragraphs) || item.paragraphs.length === 0) continue;
+      if (item.paragraphs.some((p) => !p || typeof p.text !== "string" || /[\r\n\v]/.test(p.text))) continue;
+      const block = this.blockOfAnchor(item.anchorId);
+      if (block) work.push({ block, before: item.position === "before", paragraphs: item.paragraphs });
+    }
+    if (work.length === 0) return 0;
+    let redrawLater: (() => void) | undefined;
+    if (!this.flushActiveBlock((redraw) => { redrawLater = redraw; })) return 0;
+    // (the caret, put back afterwards in its paragraph: new paragraphs move no offset in it)
+    const active = this.activeBlock;
+    const keepUnid = active?.getAttribute("data-anchor") ?? null;
+    const keepSpan = active ? selectionSpanIn(active) : null;
+    const keepCaret = active && !keepSpan ? caretOffsetIn(active) : null;
+    const list = this.editableList();
+    const firstIndex = Math.max(0, Math.min(...work.map((w) => list.indexOf(w.block)).filter((i) => i >= 0)));
+    const ids = new Map<HTMLElement, string>();
+    const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
+    let ok = true;
+    let made = 0;
+    try {
+      const step = (json: string) => {
+        const res = this.parseEdit(json, { expectRejection: true });
+        if (!res.success) throw new Error("the engine refused the edit");
+        return res;
+      };
+      for (const w of work) {
+        if (!w.block.isConnected) continue;
+        let id = ids.get(w.block);
+        if (!id) {
+          const fullId = this.anchorIdOf(w.block);
+          id = fullId ? this.syncBlock(w.block, fullId) : undefined;
+          if (!id) throw new Error("a block could not be committed");
+          ids.set(w.block, id);
+        }
+        // (the first before or after the block, each next one after the one before it)
+        let at = id;
+        let where: "before" | "after" = w.before ? "before" : "after";
+        for (const p of w.paragraphs) {
+          // (the engine takes no empty paragraph: one letter, formatted, then replaced by the text)
+          let newId = step(bridge.InsertParagraph(this.handle, at, where, "x")).created?.[0]?.id;
+          if (!newId) throw new Error("no paragraph");
+          if (p.style) newId = step(bridge.SetParagraphStyle(this.handle, newId, p.style)).modified?.[0]?.id ?? newId;
+          if (p.format && Object.keys(p.format).length > 0)
+            newId = step(bridge.SetParagraphFormat(this.handle, newId, JSON.stringify(p.format))).modified?.[0]?.id ?? newId;
+          newId = step(bridge.ReplaceTextAtSpan(this.handle, newId, 0, 1, p.text, "")).modified?.[0]?.id ?? newId;
+          if (p.run && p.text.length > 0 && Object.keys(p.run).length > 0)
+            newId = step(bridge.ApplyFormat(this.handle, newId, JSON.stringify({ start: 0, length: p.text.length }), JSON.stringify(p.run))).modified?.[0]?.id ?? newId;
+          at = newId;
+          where = "after";
+          made++;
+        }
+      }
+    } catch {
+      ok = false;
+      made = 0;
+    } finally {
+      if (tx) {
+        if (ok) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      redrawLater?.();
+    }
+    if (!ok) {
+      // Without a transaction, part of the work may be in the session: show what it holds.
+      if (!tx) this.remount(firstIndex);
+      return 0;
+    }
+    if (made === 0) return 0;
+    this.remount();
+    const back = keepUnid ? this.editableList().find((b) => b.getAttribute("data-anchor") === keepUnid) : undefined;
+    if (back) {
+      this.activeBlock = back;
+      if (keepSpan) selectRange(back, keepSpan.start, keepSpan.length);
+      else placeCaretAtOffset(back, Math.min(keepCaret ?? 0, blockContentText(back).length));
+      this.snapshotLiveSelection();
+    }
+    const target = this.editableList()[firstIndex];
     if (target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
     return made;
   }
