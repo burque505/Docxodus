@@ -248,6 +248,126 @@ public class DocxSessionNotePruneTests
         Assert.Equal(new[] { 1, 7 }, UserNoteIds(footnotes, W + "footnote"));
     }
 
+    // ─── A note deleted by its own anchor, under recording (the editor's Backspace on its number) ───
+
+    private static string NoteAnchor(DocxSession session, string kind, string contains) =>
+        session.Project().AnchorIndex.Values
+            .Single(t => t.Anchor.Kind == kind && t.TextPreview.Contains(contains)).Anchor.Id;
+
+    private static XElement Body(byte[] bytes) => PartXml(bytes, m => m);
+
+    /// <summary>What the body reads as, a note reference as <c>[id]</c> and a deleted one as <c>[-id-]</c>.</summary>
+    private static string Shown(byte[] bytes) => string.Join("|", Body(bytes).Descendants(W + "p").Select(p =>
+        string.Concat(p.Descendants().Select(e =>
+            e.Name == W + "t" || e.Name == W + "delText" ? (string)e
+            : e.Name != W + "footnoteReference" && e.Name != W + "endnoteReference" ? ""
+            : e.Ancestors(W + "del").Any() ? $"[-{(string?)e.Attribute(W + "id")}-]" : $"[{(string?)e.Attribute(W + "id")}]"))));
+
+    [Theory]
+    [InlineData("fn", "Solo note.", "Solo cite.[-2-]|Shared cite one.[1]|Shared cite two.[1]|Endnote cite.[1]|Plain paragraph.")]
+    [InlineData("fn", "Shared note.", "Solo cite.[2]|Shared cite one.[-1-]|Shared cite two.[-1-]|Endnote cite.[1]|Plain paragraph.")]
+    [InlineData("en", "The endnote.", "Solo cite.[2]|Shared cite one.[1]|Shared cite two.[1]|Endnote cite.[-1-]|Plain paragraph.")]
+    public void DS651_TrackedDeleteOfANote_MarksItsReferences_AndResolvesBothWays(string kind, string note, string shown)
+    {
+        using var session = new DocxSession(BuildMultiNoteDoc());
+        var before = Shown(session.Save());
+        session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+        var result = session.DeleteBlock(NoteAnchor(session, kind, note));
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Empty(result.Removed);
+        Assert.Equal(shown.Split("[-").Length - 1, result.Modified.Count);
+        Assert.All(result.Modified, a => Assert.Equal("body", a.Scope));
+
+        // Only the references are deleted: their text stays live, and the note stays in its part.
+        var tracked = session.Save(persistAnchorIds: false);
+        AssertSchemaValid(tracked);
+        Assert.Equal(shown, Shown(tracked));
+        Assert.Empty(Body(tracked).Descendants(W + "delText"));
+        Assert.All(session.ListRevisions(), r => Assert.Equal("delete", r.Type));
+        var part = kind == "fn" ? (System.Func<MainDocumentPart, OpenXmlPart?>)(m => m.FootnotesPart) : m => m.EndnotesPart;
+        var name = W + (kind == "fn" ? "footnote" : "endnote");
+        var ids = UserNoteIds(PartXml(tracked, part), name);
+        Assert.Equal(kind == "fn" ? new[] { 1, 2, 7 } : new[] { 1 }, ids);
+
+        using (var rejecting = new DocxSession(tracked))
+        {
+            Assert.True(rejecting.RejectAllRevisions().Success);
+            var rejected = rejecting.Save();
+            Assert.Equal(before, Shown(rejected));
+            Assert.Equal(ids, UserNoteIds(PartXml(rejected, part), name));
+        }
+        using (var accepting = new DocxSession(tracked))
+        {
+            Assert.True(accepting.AcceptAllRevisions().Success);
+            var accepted = accepting.Save();
+            Assert.DoesNotContain("[-", Shown(accepted));
+            var deleted = int.Parse(shown.Split("[-")[1].Split("-]")[0]);
+            Assert.Equal(ids.Where(id => id != deleted), UserNoteIds(PartXml(accepted, part), name));
+        }
+
+        // One undo step gives the reference back.
+        Assert.True(session.Undo());
+        Assert.Equal(before, Shown(session.Save()));
+        Assert.Empty(session.ListRevisions());
+    }
+
+    [Fact]
+    public void DS652_TrackedDeleteOfANoteAlreadyDeleted_ChangesNothing()
+    {
+        using var session = new DocxSession(BuildMultiNoteDoc());
+        session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+        var note = NoteAnchor(session, "fn", "Solo note.");
+        Assert.True(session.DeleteBlock(note).Success);
+        var once = Body(session.Save(persistAnchorIds: false)).ToString();
+
+        var again = session.DeleteBlock(note);
+        Assert.True(again.Success, again.Error?.Message);
+        Assert.Equal(once, Body(session.Save(persistAnchorIds: false)).ToString());
+
+        // It is no undo step either: one Undo gives the reference back.
+        Assert.True(session.Undo());
+        Assert.StartsWith("Solo cite.[2]|", Shown(session.Save()));
+    }
+
+    /// <summary>A note the author added while recording is a draft: Word takes it back whole.</summary>
+    [Fact]
+    public void DS653_TrackedDeleteOfOwnPendingNote_TakesItBack()
+    {
+        using var session = new DocxSession(BuildMultiNoteDoc());
+        var before = Shown(session.Save());
+        session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+        session.SetRevisionAuthor("Author");
+        var added = session.InsertFootnote(AnchorByPreview(session, "Plain paragraph."), 5, "A draft note.");
+        Assert.True(added.Success, added.Error?.Message);
+        Assert.NotEqual(before, Shown(session.Save()));
+
+        var result = session.DeleteBlock(added.Created.First(a => a.Kind == "fn").Id);
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Contains(result.Removed, a => a.Kind == "fn");
+        Assert.Empty(session.ListRevisions());
+        var saved = session.Save();
+        Assert.Equal(before, Shown(saved));
+        Assert.DoesNotContain("A draft note.", PartXml(saved, m => m.FootnotesPart).Value);
+
+        // Another author's pending note is not a draft of this one: its deletion is recorded in the insertion.
+        Assert.True(session.Undo());
+        session.SetRevisionAuthor("Reviewer");
+        Assert.True(session.DeleteBlock(NoteAnchor(session, "fn", "A draft note.")).Success);
+        var reference = Assert.Single(Body(session.Save()).Descendants(W + "del").Descendants(W + "footnoteReference"));
+        Assert.Contains(reference.Ancestors(W + "ins"), ins => (string?)ins.Attribute(W + "author") == "Author");
+    }
+
+    [Fact]
+    public void DS654_TrackedDeleteOfANoteCitedNowhere_RemovesIt()
+    {
+        using var session = new DocxSession(BuildMultiNoteDoc());
+        session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+        var result = session.DeleteBlock(NoteAnchor(session, "fn", "Dangling note."));
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Equal(new[] { 1, 2 }, UserNoteIds(PartXml(session.Save(), m => m.FootnotesPart), W + "footnote"));
+        Assert.Empty(session.ListRevisions());
+    }
+
     [Fact]
     public void DS646_DeleteRange_PrunesEveryNoteTheRangeUnreferenced()
     {

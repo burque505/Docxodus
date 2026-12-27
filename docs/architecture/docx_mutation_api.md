@@ -568,7 +568,8 @@ Each mutation reports which anchors it created, removed, or modified. This table
 | `ReplaceText(p, md)` | — (markdown subset can't introduce inline anchors in v1) | descendant inline anchors that no longer exist (rare) | `p` | `p` |
 | `DeleteBlock(p)` (or `h`/`li`/`tbl`), untracked | — | `p` + all descendant anchors, plus any `fn`/`en` definition whose last reference the delete removed (issue #591 — the same Word-faithful prune revision resolution performs; shared notes, pre-existing danglers, and the separator notes survive; likewise for `DeleteRange`/`DeleteSection`/`DeleteTableRow`/`DeleteTableColumn`) | — | nearest stable ancestor |
 | `DeleteBlock(p)` (or `h`/`li`/`tbl`), `RenderInline` | — | — | the target anchor, in its original story; descendant anchors stay live until review | target's patch scope |
-| `DeleteBlock(fn)` / `DeleteBlock(en)` / `DeleteBlock(cmt)` | — | the definition anchor (and any cross-references it pointed at — those become "gone" but aren't separately addressed) | — | nearest stable ancestor in the body |
+| `DeleteBlock(fn)` / `DeleteBlock(en)`, `RenderInline` | — | — (the definition's anchors only where the session author's own pending citation, taken back, was the last one) | the paragraphs citing the note: each citation is marked `w:del`; the definition stays until that is accepted, and through a reject | target's patch scope |
+| `DeleteBlock(fn)` / `DeleteBlock(en)`, untracked (or a note cited nowhere) / `DeleteBlock(cmt)` | — | the definition anchor (and any cross-references it pointed at — those become "gone" but aren't separately addressed) | — | nearest stable ancestor in the body |
 | `InsertParagraph(p, pos, md)` | one anchor per new block | — | — | smallest enclosing common parent |
 | `SplitParagraph(p, offset)` | the **second** half | — | `p` (first half — convention) | enclosing parent |
 | `MergeParagraphs(a, b)`, untracked | — | `b` + descendants | `a` (its kind can change when `a` was empty: the paragraph then keeps `b`'s properties) | `a` |
@@ -1494,7 +1495,7 @@ describe the section rather than either story.
 
 The projection has always *read* notes — the `fn`/`en` scopes, `EditSummary.FootnoteCount`,
 `ReplaceText` on a note's paragraph, `DeleteBlock` on a note definition (which also strips
-every reference to it). What was missing was the verb that *creates* one. `InsertFootnote` /
+every reference to it, or under `RenderInline` marks them deleted, as Word does). What was missing was the verb that *creates* one. `InsertFootnote` /
 `InsertEndnote` close that; there is no separate "edit note" or "delete note" op because the
 existing anchor-addressed ops already are those.
 
@@ -1732,6 +1733,13 @@ reviewer who rejects *only* the definition's content while keeping the citation 
 empty but still-cited note — the note-lifecycle rule correctly leaves a cited note alone. That is
 the ordinary meaning of partially resolving a compound change, the same state Word can reach, and
 resolve-all in either direction never produces it.
+
+Deleting a note records on the citation alone: `DeleteBlock(fn)` / `DeleteBlock(en)` wraps each
+live citation run in `w:del`, and the definition stays as it is until accepting that deletion
+leaves it uncited. A citation in the session author's own pending `w:ins` is taken out of it
+instead, with the note when it was the last one. Word also marks the definition's own text
+`w:del`; no recorded deletion here does (a deleted span or paragraph holding a citation leaves
+the definition unmarked too).
 
 `Internal/NoteReferenceOps.cs` is the single owner of that rule — *a note definition exists
 exactly as long as something still cites it* — and it asks the whole package who cites a note,

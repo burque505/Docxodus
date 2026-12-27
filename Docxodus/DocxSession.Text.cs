@@ -2688,10 +2688,15 @@ public sealed partial class DocxSession
 
         // Use the range deleter for exactly this block so recording includes paragraph
         // marks and table rows, preserves anchors, and shares its pre-mutation guards.
-        // fn/en/cmt are definitions in their own parts and retain structural deletion.
-        if (_trackedChanges == TrackedChangeMode.RenderInline
-            && target.Anchor.Kind is "p" or "h" or "li" or "tbl")
-            return DeleteSiblingRangeCore(target, element, element.ElementsAfterSelf().FirstOrDefault());
+        // A note is recorded where it is cited; a comment, and a note cited nowhere, have no
+        // place in the text to record a deletion at and retain structural deletion.
+        if (_trackedChanges == TrackedChangeMode.RenderInline)
+        {
+            if (target.Anchor.Kind is "p" or "h" or "li" or "tbl")
+                return DeleteSiblingRangeCore(target, element, element.ElementsAfterSelf().FirstOrDefault());
+            if (target.Anchor.Kind is "fn" or "en" && CitationsOfNote(element) is { Count: > 0 } citations)
+                return DeleteNoteTracked(target, element, citations);
+        }
 
         if (ValidateBookmarkRemoval(new[] { element }, anchorId) is { } bookmarkError)
             return bookmarkError;

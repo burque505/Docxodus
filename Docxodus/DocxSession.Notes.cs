@@ -88,8 +88,9 @@ public sealed partial class DocxSession
     //
     // Editing and deleting an authored note need no new op: ReplaceText already accepts the note's
     // p:fn/p:en paragraph anchor, and DeleteBlock already removes an fn/en definition together with
-    // every reference to it anywhere in the package (DS140/DS141). InsertFootnote/InsertEndnote
-    // were the only missing verb.
+    // every reference to it anywhere in the package (DS140/DS141), or, under tracked changes, marks
+    // those references deleted (DeleteNoteTracked). InsertFootnote/InsertEndnote were the only
+    // missing verb.
 
     /// <summary>
     /// Create a <b>footnote</b> whose body is <paramref name="markdownPayload"/> and cite it from the
@@ -404,6 +405,90 @@ public sealed partial class DocxSession
             // footers, the other note part) are written back here, as RemoveCrossReferences does.
             if (any && !ReferenceEquals(part, main)) part.PutXDocument();
         }
+    }
+
+    /// <summary>Every reference to the note <paramref name="definition"/> (a <c>w:footnote</c> or
+    /// <c>w:endnote</c>) in the package, with the part it is in.</summary>
+    private List<(OpenXmlPart Part, XElement Reference)> CitationsOfNote(XElement definition)
+    {
+        var refName = definition.Name == W.footnote ? W.footnoteReference : W.endnoteReference;
+        var id = (string?)definition.Attribute(W.id);
+        if (id is null || _doc?.MainDocumentPart is not { } main) return new();
+        return NoteReferenceHostParts(main)
+            .SelectMany(part => part.GetXDocument().Root?.Descendants(refName)
+                .Where(r => (string?)r.Attribute(W.id) == id).Select(r => (part, r))
+                ?? Enumerable.Empty<(OpenXmlPart, XElement)>())
+            .ToList();
+    }
+
+    /// <summary>
+    /// Delete a note under tracked changes, as Word does: its references are marked deleted where
+    /// they stand and the definition stays, until accepting the deletion takes the last reference away
+    /// and the note with it (<see cref="Internal.NoteReferenceOps"/>); rejecting it gives the note
+    /// back. Word marks the note's own text deleted as well; here, as when a selection or a paragraph
+    /// holding the reference is deleted, it stays unmarked, so one revision resolves the change. A reference in the session author's own pending insertion is un-inserted instead, as Word
+    /// un-inserts it, and the note goes at once when that was the last one. A reference already
+    /// deleted stays as it is; when all are, nothing changes and no undo step is recorded.
+    /// </summary>
+    private EditResult DeleteNoteTracked(
+        AnchorTarget target, XElement definition, List<(OpenXmlPart Part, XElement Reference)> citations)
+    {
+        var modified = new List<Anchor>();
+        foreach (var (part, reference) in citations)
+            if (AnchorForUnid((string?)reference.Ancestors(W.p).FirstOrDefault()?.Attribute(PtOpenXml.Unid),
+                    part.Uri.ToString()) is { } citing && modified.All(a => a.Id != citing.Id))
+                modified.Add(citing);
+
+        var live = citations.Where(c =>
+            !c.Reference.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom)).ToList();
+        if (live.Count == 0)
+            return new EditResult { Success = true, Modified = modified, Patch = PatchFor(target) };
+
+        var hyperlinkOwner = Internal.OwnedPartRelationships.FindOwner(_doc!, definition);
+        var referencedNotesBefore = ReferencedNoteIds();
+        _history.RecordPreOp(TakeSnapshot());
+        try
+        {
+            var stamp = NewRevisionStamp();
+            foreach (var (_, reference) in live)
+            {
+                var run = IsolateInRun(reference);
+                if (OwnPendingInsertion(run, stamp.Author) is { } insertion) RemoveFromInsertion(run, insertion);
+                else DeleteInlineElementInPlace(run, stamp, keepMarkers: false);
+            }
+            foreach (var part in live.Select(c => c.Part).Distinct()) part.PutXDocument();
+
+            var removed = new List<Anchor>();
+            var pruned = PruneOrphanedNotes(referencedNotesBefore);
+            AppendPrunedNoteAnchors(pruned, removed, new HashSet<string>(StringComparer.Ordinal));
+            if (pruned.Count > 0 && hyperlinkOwner is { } owner)
+                SweepOrphanedStoryRelationships(owner.Part);
+            InvalidateProjectionCache(sweepOrphanedImages: pruned.Count > 0);
+            return new EditResult { Success = true, Modified = modified, Removed = removed, Patch = PatchFor(target) };
+        }
+        catch (Exception ex)
+        {
+            return FailInternal(ex, target.Anchor.Id);
+        }
+    }
+
+    /// <summary>The run holding <paramref name="content"/> and nothing else: its own run, or, when that
+    /// holds more, a copy of it split off where it stands.</summary>
+    private XElement IsolateInRun(XElement content)
+    {
+        var run = content.Parent!;
+        var before = content.ElementsBeforeSelf().Where(e => e.Name != W.rPr).ToList();
+        var after = content.ElementsAfterSelf().ToList();
+        if (after.Count > 0)
+        {
+            run.AddAfterSelf(CloneRunWithContent(run, after));
+            after.Remove();
+        }
+        if (before.Count == 0) return run;
+        var alone = CloneRunWithContent(run, new[] { content });
+        content.Remove();
+        run.AddAfterSelf(alone);
+        return alone;
     }
 
     /// <summary>Every part whose XML can carry a note reference, for id-collision scanning.</summary>

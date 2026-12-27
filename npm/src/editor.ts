@@ -1532,7 +1532,7 @@ function shortOfCitation(block: HTMLElement, ev: InputEvent): Range | null {
 }
 
 /** (dAHKxodus fork) Have a word or line deletion that would run over a note citation stop at it (`shortOfCitation`). With
- *  nothing before it that shows, the key does nothing, as right beside the citation (`deleteAdjacentFieldAtom`). What does
+ *  nothing before it that shows, the key does nothing, right beside the citation too (`deleteAdjacentFieldAtom`). What does
  *  show goes by script, as an atom's box does: beside a citation in a link's text, the browser's own deletion of the text
  *  after it took the tab or the link that followed, and the rest of the paragraph, too. */
 function stopAtCitation(block: HTMLElement, ev: InputEvent): void {
@@ -2037,9 +2037,17 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   const inText = !atom && text === "\n" && lf.nodeType === 3 && !isInMarker(lf) && lf.textContent?.[past - 1] === "\n";
   if (!atom && !inText) return;
   ev.preventDefault();
+  // (dAHKxodus fork) Beside a note citation the caret stays on the side the atom was on: the offset alone puts it before
+  // the number, and the next Backspace took the letter there, not the number.
+  const where = block.ownerDocument.createRange();
+  if (atom) where.setStartBefore(atom);
+  else where.setStart(lf, past - 1);
+  where.collapse(true);
+  const { here, before } = islandsAt(block, where);
   if (atom) atom.remove();
   else (lf as Text).deleteData(past - 1, 1);
-  placeCaretAtOffset(block, at);
+  if (here.some((island) => island.matches(NOTE_CITATION_SELECTOR))) placeCaretPast(block, at, before);
+  else placeCaretAtOffset(block, at);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
@@ -2242,9 +2250,10 @@ function startTakingWholeLinks(block: HTMLElement, start: number, end: number): 
 }
 
 /**
- * Backspace just after, or Delete just before, a field atom takes that box and nothing else (issue #1886); beside a note
- * citation they do nothing, as beside a note's number (see `guardChromeDeletion`), for the session keeps the citation
- * (issue #1899). The browser's own deletion beside a non-editable box can take the boxes after it and the text beyond
+ * Backspace just after, or Delete just before, a field atom takes that box and nothing else (issue #1886). Beside a note
+ * citation they select it (dAHKxodus fork), as Word's do: the key pressed again deletes it, and its note with it
+ * (`takeSelectedCitations`), so no note goes at one press; Ctrl with them never takes one, and does nothing there
+ * (`stopAtCitation`). The browser's own deletion beside a non-editable box can take the boxes after it and the text beyond
  * them, even with the box alone selected, or, in a right-to-left paragraph, only the invisible direction mark the
  * converter writes beside a field: a citation between two links' code markers went with the second link and the rest of
  * the paragraph. So an atom's box goes as a tab's does (see `deleteAdjacentWhitespaceAtom`): removed, the caret where it
@@ -2258,7 +2267,10 @@ function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
   if (ev.defaultPrevented || (!backward && !forward)) return;
   const atom = fieldBesideCaret(block, backward);
   if (!atom) {
-    if (citationBesideCaret(block, backward)) ev.preventDefault();
+    const citation = citationBesideCaret(block, backward);
+    if (!citation) return;
+    ev.preventDefault();
+    if (ev.inputType.startsWith("deleteContent")) selectCitation(citation);
     return;
   }
   ev.preventDefault();
@@ -2269,6 +2281,37 @@ function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
   box.remove();
   collapseTo(block, where);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
+/** (dAHKxodus fork) Select a note citation, for the next Backspace or Delete to delete. One with the note's own mark shows
+ *  nothing itself, its mark being text after it: there would be nothing to see selected, and it stays. */
+function selectCitation(citation: HTMLElement): void {
+  if (!stripBidi(citation.textContent ?? "")) return;
+  const range = citation.ownerDocument.createRange();
+  range.setStartBefore(citation);
+  range.setEndAfter(citation);
+  const selection = citation.ownerDocument.defaultView?.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+/** (dAHKxodus fork) Take the note citations the selection holds in `block`, when it holds nothing else that shows, and put
+ *  the caret there: false, changing nothing, for any other selection. The commit deletes their notes (`citationsTakenOut`).
+ *  By script, as an atom's box goes: the browser's own deletion of a box selected alone can take what follows it, too. A
+ *  comment marker beside one, which the editor hides, stays, and so does a citation in a shown deletion. */
+function takeSelectedCitations(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!range || range.collapsed || !block.contains(range.startContainer) || !block.contains(range.endContainer)) return false;
+  const citations = Array.from(block.querySelectorAll<HTMLElement>(NOTE_CITATION_SELECTOR)).filter((citation) =>
+    range.intersectsNode(citation) && !citation.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR));
+  // (a double click on a number selects its text, inside the citation)
+  if (citations.length === 0 || (!citations[0].contains(range.commonAncestorContainer) && showsAnything(range.cloneContents()))) return false;
+  const where = block.ownerDocument.createRange();
+  where.setStartBefore(citations[0]);
+  citations.forEach((citation) => citation.remove());
+  collapseTo(block, where);
+  return true;
 }
 
 /** Put the caret at `range`'s start; the selection gets a copy, so `range` does not follow the caret. */
@@ -2495,7 +2538,7 @@ function editSelectionHoldingFields(block: HTMLElement, ev: InputEvent): void {
   if (!typed && !ev.inputType.startsWith("delete")) return;
   const text = typed ? ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "" : "";
   if (typed && !text) return;
-  if (!(typed && collapseEmptySelectionAtAtomLink(block)) && !takeSelectionHoldingFields(block)) return;
+  if (!takeSelectedCitations(block) && !(typed && collapseEmptySelectionAtAtomLink(block)) && !takeSelectionHoldingFields(block)) return;
   ev.preventDefault();
   if (typed) block.ownerDocument.execCommand("insertText", false, text);
   else block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
@@ -2856,10 +2899,22 @@ function lostCitation(el: HTMLElement): boolean {
 
 /** (dAHKxodus fork) The note citations `el` shows, in order, each as `fn:<w:id>` or `en:<w:id>`. */
 function citationIdsIn(el: HTMLElement): string[] {
-  return Array.from(el.querySelectorAll<HTMLElement>("a.footnote-ref, a.endnote-ref")).map((a) => {
-    const kind = a.classList.contains("endnote-ref") ? "en" : "fn";
-    return `${kind}:${a.getAttribute("data-footnote-id") ?? /^(?:fn|en)-ref-(.+)$/.exec(a.id)?.[1] ?? ""}`;
-  });
+  return Array.from(el.querySelectorAll<HTMLElement>("a.footnote-ref, a.endnote-ref")).map(citationId);
+}
+
+function citationId(a: HTMLElement): string {
+  const kind = a.classList.contains("endnote-ref") ? "en" : "fn";
+  return `${kind}:${a.getAttribute("data-footnote-id") ?? /^(?:fn|en)-ref-(.+)$/.exec(a.id)?.[1] ?? ""}`;
+}
+
+/** (dAHKxodus fork) The note citations of `blocks` that the selection holds, each as `citationIdsIn` gives it: a deleted
+ *  selection over several paragraphs deletes their notes, too, as Word does. Not one in a shown deletion. */
+function selectedCitationIds(blocks: HTMLElement[]): string[] {
+  const selection = blocks[0]?.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  return !range || range.collapsed ? [] : blocks.flatMap((block) =>
+    Array.from(block.querySelectorAll<HTMLElement>(NOTE_CITATION_SELECTOR)).filter((citation) =>
+      range.intersectsNode(citation) && !citation.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR)).map(citationId));
 }
 
 /** (dAHKxodus fork) The citations `el` showed when it was last committed (`markCommitted`). */
@@ -2867,7 +2922,8 @@ const committedCitationIds = new WeakMap<HTMLElement, string[]>();
 
 /** (dAHKxodus fork) The notes whose citations an edit since `el`'s last commit took off the page: a selection holding a
  *  citation, deleted, deletes its note, as Word does (the session would keep the citation, and the page draw it again).
- *  A word deletion takes none: it stops at a citation, as Word's does (`stopAtCitation`). */
+ *  A word deletion takes none: it stops at a citation, as Word's does (`stopAtCitation`). With changes tracked the
+ *  session marks the citation deleted, and its note goes when that is accepted. */
 function citationsTakenOut(el: HTMLElement): string[] {
   const left = citationIdsIn(el);
   return (committedCitationIds.get(el) ?? []).filter((id) => {
@@ -4115,9 +4171,44 @@ function islandsAt(block: HTMLElement, caret: Range): { here: Element[]; before:
   return { here, before: here.filter((island) => caret.comparePoint(island, 0) < 0).length };
 }
 
+/** (dAHKxodus fork) `islandsAt` for where the selection in `block` starts, or null when it is elsewhere. */
+function caretIslands(block: HTMLElement): { here: Element[]; before: number } | null {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  if (!range || !block.contains(range.startContainer)) return null;
+  range.collapse(true);
+  return islandsAt(block, range);
+}
+
 /** How many of `block`'s islands at the collapsed `caret`'s offset stand before it (`islandsAt`). */
 function islandsBefore(block: HTMLElement, caret: Range): number {
   return islandsAt(block, caret).before;
+}
+
+/** (dAHKxodus fork) The two ends of the selection in `block`, each as its content offset and how many of the islands there
+ *  stand before it (`islandsAt`), or null when it is not all in the block. */
+function selectionPlaces(block: HTMLElement): { at: number; islands: number }[] | null {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!range || !block.contains(range.startContainer) || !block.contains(range.endContainer)) return null;
+  return [true, false].map((start) => {
+    const end = range.cloneRange();
+    end.collapse(start);
+    return { at: contentOffsetOf(block, end.startContainer, end.startOffset), islands: islandsBefore(block, end) };
+  });
+}
+
+/** (dAHKxodus fork) Select in `block` what `selectionPlaces` read from the same text, or put the caret there. */
+function selectPlaces(block: HTMLElement, [start, end]: { at: number; islands: number }[]): void {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  placeCaretPast(block, start.at, start.islands);
+  if (!selection?.rangeCount || (start.at === end.at && start.islands === end.islands)) return;
+  const range = selection.getRangeAt(0).cloneRange();
+  placeCaretPast(block, end.at, end.islands);
+  const to = selection.getRangeAt(0);
+  range.setEnd(to.startContainer, to.startOffset);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 /** (dAHKxodus fork) How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it: the
@@ -7526,7 +7617,7 @@ export class DocxEditor {
     setContentEditable(el, "true");
     // Generated chrome (list number/bullet, footnote/endnote citation markers, note backrefs) is
     // not editable content — keep the caret out so offsets stay aligned with the run text, and so
-    // a citation marker can't be deleted directly (which would orphan its note definition).
+    // a citation marker is deleted only as a whole (its note with it: `citationsTakenOut`).
     el.querySelectorAll<HTMLElement>(GENERATED_CHROME_SELECTOR)
       .forEach((m) => setContentEditable(m, "false"));
     // A Word horizontal line is an empty box, which a click could otherwise put the caret in: what was then typed
@@ -7946,7 +8037,7 @@ export class DocxEditor {
       // only the next paragraph of the same cell). Anywhere else the browser deletes as usual.
       const sel = typeof window !== "undefined" ? window.getSelection() : null;
       const at = sel?.isCollapsed ? caretOffsetIn(el) : null;
-      // Beside a note citation the browser's own deletion is left to its guard (`deleteAdjacentFieldAtom`), which keeps it.
+      // Beside a note citation the browser's own deletion is left to its guard (`deleteAdjacentFieldAtom`), which selects it.
       // The end of a part the page view splits off is not the paragraph's while the session holds text past it.
       if (at === null || trimSpaces(blockContentText(el).slice(at)).length > 0 || objectBesideCaret(el, "after")
         || citationBesideCaret(el, false) || (el.dataset.docxSplitParagraph === "true"
@@ -8963,23 +9054,28 @@ export class DocxEditor {
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
     let result: EditResultLite | null = null;
-    // (dAHKxodus fork) Notes whose citations the edit deleted go with them, in the same undo step, as in Word. With
-    // changes tracked the citation stays (the session would delete the note outright, untracked).
-    const taken = this.options.trackedChanges === TrackedChangeMode.RenderInline ? [] : citationsTakenOut(el);
+    // (dAHKxodus fork) Notes whose citations the edit deleted go with them, in the same undo step, as in Word: with
+    // changes tracked, once the citation's recorded deletion is accepted.
+    const taken = citationsTakenOut(el);
     const bridge = this.exports.DocxSessionBridge;
     const tx = taken.length > 0 && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
+    // Whether the page shows more of it than `el`: not a citation recorded as deleted, its note and number staying.
+    let elsewhere = false;
     try {
       result = this.commitTextChange(el, fullId);
       if (taken.length > 0 && (result === null || result.success)) {
         const removed = this.deleteNotesOf(taken);
-        if (!removed.success || result === null) result = removed;
+        elsewhere = this.options.trackedChanges !== TrackedChangeMode.RenderInline || !!removed.removed?.length
+          || !!removed.modified?.some((ref) => ref.id !== fullId);
+        // (the paragraphs a tracked deletion modified are not the edit's: a note can be cited in others, too)
+        if (!removed.success || result === null) result = { ...removed, modified: [] };
       }
       if (tx !== undefined) {
         if (result?.success) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
       }
       if (result && !result.success) this.restoreBlock(el, fullId);
-      else if (result?.success && taken.length > 0) this.notesDeleted();
+      else if (result?.success && elsewhere) this.notesDeleted();
       return result;
     } finally {
       this.heldFailures = outer;
@@ -8992,10 +9088,10 @@ export class DocxEditor {
   }
 
   /** (dAHKxodus fork) Delete the notes `ids` (`fn:<w:id>`, `en:<w:id>`: `citationsTakenOut`) with every citation of
-   *  them. The first refusal is the result. */
+   *  them: what that removed and modified. The first refusal is the result. */
   private deleteNotesOf(ids: string[]): EditResultLite {
     const bridge = this.exports.DocxSessionBridge;
-    let last: EditResultLite = { success: true } as EditResultLite;
+    const all = { success: true, modified: [] as AnchorRef[], removed: [] as AnchorRef[] };
     for (const kind of ["fn", "en"] as const) {
       const mine = ids.filter((id) => id.startsWith(`${kind}:`)).map((id) => id.slice(3));
       if (mine.length === 0) continue;
@@ -9004,11 +9100,13 @@ export class DocxEditor {
       for (const id of new Set(mine)) {
         const note = notes.find((n) => n.id === id);
         if (!note) continue;
-        last = this.parseEdit(bridge.DeleteBlock(this.handle, note.defAnchorId));
-        if (!last.success) return last;
+        const one = this.parseEdit(bridge.DeleteBlock(this.handle, note.defAnchorId));
+        if (!one.success) return one;
+        all.modified.push(...one.modified ?? []);
+        all.removed.push(...one.removed ?? []);
       }
     }
-    return last;
+    return all as EditResultLite;
   }
 
   /** (dAHKxodus fork) After a commit deleted notes (`deleteNotesOf`): once its caller has finished, the page shows the
@@ -9023,9 +9121,14 @@ export class DocxEditor {
       // (typing begun since, in the paragraph the click went to, reaches the session first: the repaint draws again the
       // paragraphs whose citations took new numbers, and would draw them without it)
       this.flushActiveBlock();
+      const block = this.activeBlock;
+      const ends = block && block.ownerDocument.activeElement === block ? selectionPlaces(block) : null;
       this.reconcile();
       this.renumberNoteChrome("footnote");
       this.renumberNoteChrome("endnote");
+      // The repaint puts the caret back by its offset in the text, which does not tell its side of a citation there: the
+      // next Backspace or Delete would act on another side of it, or not find it selected.
+      if (ends && this.activeBlock && this.activeBlock !== block) selectPlaces(this.activeBlock, ends);
     }, 0);
   }
 
@@ -10241,6 +10344,8 @@ export class DocxEditor {
     // left of the last paragraph keeps that paragraph's own style (not a contents entry's).
     const firstWhole = grew && !lastWhole && text === "" && firstSpan.start === 0 && typeof bridge.DeleteRange === "function";
     const firstIndex = this.editableList().indexOf(first.block);
+    // (dAHKxodus fork) The notes cited in the two ends' selected text; those of the paragraphs between go with them.
+    const cited = selectedCitationIds([first.block, last.block]);
     const lines = text.split(/\r\n|\r|\n/);
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
     let ok = true, stopped = -1;
@@ -10288,6 +10393,7 @@ export class DocxEditor {
       if (lastSpan.length > 0 && !lastWhole) {
         ({ id: lastId, kept: keptInLast } = replaceAround(last.block, lastId, 0, lastSpan.length, ""));
       }
+      if (!this.deleteNotesOf(cited).success) throw new Error("the engine refused the edit");
       // The two ends as the session holds them: it can keep a link's address the page no longer shows (#1899). (An end
       // taken whole keeps nothing.)
       const kept = firstWhole ? ""
@@ -10480,6 +10586,8 @@ export class DocxEditor {
     // The paragraph the text goes in: the first end's, else the last's, else none (both ends in
     // tables with nothing between kept: the text has nowhere to go).
     const kept = firstPara ? first : lastPara ? last : null;
+    // (dAHKxodus fork) the notes cited in the two ends' selected text (`replaceCrossBlockSelection`)
+    const cited = selectedCitationIds([...(firstPara ? [first.block] : []), ...(lastPara ? [last.block] : [])]);
     const keptIndex = kept ? list.indexOf(kept.block) : -1;
     const lines = text.split(/\r\n|\r|\n/);
     // (the caret: where the kept paragraph lands, counting the blocks before it that stay)
@@ -10507,6 +10615,7 @@ export class DocxEditor {
           lastId = step(bridge.ReplaceTextAtSpan(this.handle, lastId, 0, span.length, typed, "")).modified?.[0]?.id ?? lastId;
         if (!firstPara) caretOffset = typed.length;
       }
+      if (!this.deleteNotesOf(cited).success) throw new Error("the engine refused the edit");
       for (const t of between) step(bridge.DeleteBlock(this.handle, idOf(t)));
       for (const { table, whole, r0, r1 } of plan) {
         if (whole) {
@@ -12032,33 +12141,53 @@ export class DocxEditor {
     if (this.typingPause !== null) clearTimeout(this.typingPause);
     this.typingPause = null;
     if (ev.isComposing || !/^(insertText|deleteContent)/.test(ev.inputType)) return;
-    const commitIfStillHere = () => {
+    const commitIfStillHere = (forward = false) => {
       this.typingPause = null;
       if (this.closed || this.replacing || !el.isConnected) return;
       if (el.ownerDocument.activeElement !== el) return; // the blur already committed it
-      this.commitTypingStep(el);
+      this.commitTypingStep(el, forward);
     };
     const text = blockContentText(el);
     const caret = caretOffsetIn(el);
     const endsWord = ev.inputType === "insertText" && typeof ev.data === "string" && /^[  ]$/.test(ev.data)
       && caret !== null && caret >= 2 && !/\s/.test(text[caret - 2] ?? " ");
-    if (endsWord) commitIfStillHere();
+    // (a citation deleted is committed at once, as Word shows it: its note and the numbers after it do not wait)
+    if (endsWord || lostCitation(el)) commitIfStillHere(/Forward$/.test(ev.inputType));
     else this.typingPause = setTimeout(commitIfStillHere, 1000);
   }
 
   /**
    * Show the session's text in `el` (its contents re-rendered in place: the element, its wiring
    * and the focus stay), the caret at `caret` when the block has the focus. See commitTypingStep.
+   * (dAHKxodus fork) `beside` tells its side of what stands there and takes no room in the text (`islandsAt`), a citation
+   * the commit recorded as deleted among it: past the first `before` of it, or before the last `behind`.
    */
-  private showCommittedText(el: HTMLElement, anchorId: string, caret: number | null): void {
+  private showCommittedText(el: HTMLElement, anchorId: string, caret: number | null,
+    beside: { before: number } | { behind: number } | null = null): void {
     const fresh = this.renderInto(anchorId);
     if (!fresh || fresh.tagName !== el.tagName) return;
     el.replaceChildren(...Array.from(fresh.childNodes));
-    if (caret !== null && el.ownerDocument.activeElement === el)
-      placeCaretAtOffset(el, Math.min(caret, blockContentText(el).length));
+    // The contents need what wiring gives a block's (`wireBlock`): with a note's number or a shown deletion editable, text
+    // typed beside one went into it, and was lost.
+    if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
+    this.markEditable(el);
+    ensureListMarkerSeparator(el);
+    adoptFields(el, this.fieldTexts);
+    this.placeholderSpaceToBreak(el);
+    // The render of the block alone numbers its citations from 1.
+    this.maybeRenumberNotes(el);
+    if (caret === null || el.ownerDocument.activeElement !== el) return;
+    const at = Math.min(caret, blockContentText(el).length);
+    placeCaretAtOffset(el, at);
+    const selection = beside && el.ownerDocument.defaultView?.getSelection();
+    if (!beside || !selection || !selection.rangeCount) return;
+    placeCaretPast(el, at, "before" in beside ? beside.before
+      : islandsAt(el, selection.getRangeAt(0)).here.length - beside.behind);
   }
 
-  private commitTypingStep(el: HTMLElement): boolean | null {
+  /** (dAHKxodus fork) `forward`: a deletion forward (Delete) made the edit, so the caret goes after what it deleted where
+   *  that is still shown, as Word's does, not before it. */
+  private commitTypingStep(el: HTMLElement, forward = false): boolean | null {
     const fullId = this.anchorIdOf(el);
     if (!fullId) return null;
     // The first typing in a blank paragraph goes in trimmed (commitTextChange), while the DOM
@@ -12069,8 +12198,11 @@ export class DocxEditor {
     // session's text in the block, the caret mapped into it as the commit trimmed it.
     // (the baseline is the block's committed text, `markCommitted`: since upstream 17.2 it lives off the DOM)
     const wasBlank = trimSpaces(stripBidi(committedTexts.get(el) ?? "")).length === 0;
-    // (a word deletion that took a note citation off the page: the session keeps it, so the block is drawn again, #1940)
+    // (an edit that took a note citation off the page: the session holds it, or its deletion, or numbers the notes left
+    // again, so the block is drawn again, #1940)
     const lost = lostCitation(el);
+    const there = lost ? caretIslands(el) : null;
+    const beside = there && (forward ? { behind: there.here.length - there.before } : { before: there.before });
     const domCaret = wasBlank ? caretOffsetIn(el) : null;
     const caretAfter = domCaret === null ? null : trimmedSplitOffset(el, domCaret);
     // (a refusal restores the block from the session and is reported once it is restored, `commitOrRestore`)
@@ -12080,8 +12212,7 @@ export class DocxEditor {
     try {
       const modified = result.modified?.[0];
       const id = modified?.id ?? fullId;
-      if (wasBlank || lost) this.showCommittedText(el, id, wasBlank ? caretAfter : caretOffsetIn(el));
-      if (lost) this.maybeRenumberNotes(el);
+      if (wasBlank || lost) this.showCommittedText(el, id, wasBlank ? caretAfter : caretOffsetIn(el), beside);
       // The block keeps its unid, and its render signature still describes the text BEFORE the
       // typing. Undo gives the session that text back, so the repaint's diff would match the
       // signature and leave the typing on screen. Without one the block reads as a single-block swap
@@ -12102,7 +12233,7 @@ export class DocxEditor {
         markCommitted(el);
         // A tab's width was measured when the line was drawn: text typed before it leaves the gap as it was, and a tab
         // to a right stop then pushes what follows onto a line of its own. Drawn again, each tab reaches its stop.
-        if (!wasBlank && el.querySelector("[data-docx-tab]")) this.showCommittedText(el, id, caretOffsetIn(el));
+        if (!wasBlank && !lost && el.querySelector("[data-docx-tab]")) this.showCommittedText(el, id, caretOffsetIn(el), caretIslands(el));
       } else this.showAgain(el, modified, true, caretOffsetIn(el), false);
       this.options.onEdit?.({ anchorId: id, unid: modified?.unid ?? oldUnid ?? "" });
       return true;
