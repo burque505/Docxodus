@@ -353,6 +353,136 @@ public class DocxSessionTrackedEditGapTests
         AssertSchemaValid(session);
     }
 
+    private const string StruckBetween =
+        "<w:p><w:pPr><w:rPr><w:del w:id=\"9\" ALICE/></w:rPr></w:pPr><w:del w:id=\"10\" ALICE><w:r><w:delText>Between.</w:delText></w:r></w:del></w:p>";
+    private const string FourParagraphs =
+        "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t xml:space=\"preserve\">First </w:t></w:r></w:p>" +
+        "<w:p><w:pPr><w:jc w:val=\"both\"/></w:pPr><w:r><w:t>Two.</w:t></w:r></w:p>" +
+        "<w:p><w:r><w:t>Three.</w:t></w:r></w:p>" +
+        "<w:p><w:pPr><w:jc w:val=\"right\"/></w:pPr><w:r><w:t>last.</w:t></w:r></w:p>";
+
+    /// <summary>A selection over several paragraphs deleted under tracking: the paragraphs between its ends are struck
+    /// and stay, and the ends still join over them, as Word records it (measured, Word 16): the first mark is deleted
+    /// and the last paragraph takes the first's properties as a change of its own.</summary>
+    [Fact]
+    public void TrackedMerge_OverParagraphsAlreadyStruck_JoinsTheEnds()
+    {
+        using var session = Open(FourParagraphs, TrackedChangeMode.RenderInline);
+        var ids = session.Project().AnchorIndex.Values.Select(v => v.Anchor).Where(a => a.Kind == "p").Select(a => a.Id).ToList();
+        Assert.True(session.DeleteRange(ids[1], ids[3]).Success);
+        Assert.Equal(EditErrorCode.UnresolvedStructuralRevision, session.MergeParagraphs(ids[1], ids[3]).Error!.Code);
+
+        var result = session.MergeParagraphs(ids[0], ids[3]);
+
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Equal(new[] { ids[0], ids[3] }, result.Modified.Select(a => a.Id));
+        Assert.Empty(result.Removed);
+        var paragraphs = Body(session).Elements(W.p).ToList();
+        Assert.Equal(4, paragraphs.Count);
+        Assert.Equal(new[] { true, true, true, false },
+            paragraphs.Select(p => p.Element(W.pPr)?.Element(W.rPr)?.Element(W.del) is not null));
+        Assert.Equal("center", (string?)paragraphs[3].Element(W.pPr)!.Element(W.jc)!.Attribute(W.val));
+        AssertRevisionIdsDistinct(session, expectedCount: null);
+        AssertSchemaValid(session);
+        AssertOutcomes(session,
+            accepted: new[] { "p[center]: First |last." },
+            rejected: new[] { "p[center]: First ", "p[both]: Two.", "p: Three.", "p[right]: last." });
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        Assert.Empty(session.ListRevisions());
+    }
+
+    /// <summary>The struck paragraph between can be another author's: each review of the two gives what the decisions
+    /// say, and nothing is lost.</summary>
+    [Theory]
+    [InlineData(true, true, "p[center]: First |last.")]
+    [InlineData(false, true, "p: First |Between.||p[center]: last.")]
+    [InlineData(true, false, "p[center]: First ||p[right]: last.")]
+    [InlineData(false, false, "p[center]: First ||p: Between.||p[right]: last.")]
+    public void TrackedMerge_OverAnotherAuthorsStruckParagraph_ReviewsEitherWay(bool alice, bool bob, string expected)
+    {
+        var parts = FourParagraphs.Split("</w:p>");
+        using var session = Open(parts[0] + "</w:p>" + StruckBetween.Replace("ALICE", Alice) + parts[3] + "</w:p>", TrackedChangeMode.RenderInline);
+        var ids = session.Project().AnchorIndex.Values.Select(v => v.Anchor).Where(a => a.Kind == "p").Select(a => a.Id).ToList();
+        Assert.True(session.MergeParagraphs(ids[0], ids[2]).Success);
+        var merged = session.Save();
+        foreach (var aliceFirst in new[] { true, false })
+        {
+            using var reviewed = new DocxSession(merged);
+            ResolveAuthor(reviewed, aliceFirst ? "Alice" : "Bob", aliceFirst ? alice : bob);
+            ResolveAuthor(reviewed, aliceFirst ? "Bob" : "Alice", aliceFirst ? bob : alice);
+            Assert.Empty(reviewed.ListRevisions());
+            Assert.Equal(expected, string.Join("||", Body(reviewed).Elements(W.p).Select(Describe)));
+        }
+    }
+
+    /// <summary>A table between the ends, struck with them. Enter typed over such a selection splits the first
+    /// paragraph before its struck text, which then has nothing live of its own to join: no empty paragraph is left.</summary>
+    [Theory]
+    [InlineData(false, "p[center]: First |last.")]
+    [InlineData(true, "p[center]: Fir||p[center]: last.")]
+    public void TrackedMerge_OverAStruckTable_JoinsTheEnds(bool enter, string accepted)
+    {
+        const string table = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+        var parts = FourParagraphs.Split("</w:p>");
+        using var session = Open(parts[0] + "</w:p>" + table + parts[3] + "</w:p>", TrackedChangeMode.RenderInline);
+        var anchors = session.Project().AnchorIndex.Values.Select(v => v.Anchor).ToList();
+        Assert.True(session.DeleteBlock(anchors.Single(a => a.Kind == "tbl").Id).Success);
+        var ends = session.Project().AnchorIndex.Values.Where(v => v.Anchor.Kind == "p" && v.TextPreview is { } t && (t.Contains("First") || t.Contains("last"))).Select(v => v.Anchor.Id).ToList();
+
+        if (enter) Assert.True(session.ReplaceTextAtSpan(ends[0], 3, 3, "").Success);
+        var result = session.MergeParagraphs(ends[0], ends[1]);
+        Assert.True(result.Success, result.Error?.Message);
+        if (enter) RemoveSeparatorAndSplit(session, ends[0]);
+
+        AssertSchemaValid(session);
+        static string Blocks(DocxSession reviewed) => string.Join("||",
+            Body(reviewed).Elements().Where(e => e.Name != W.sectPr).Select(e => e.Name == W.p ? Describe(e) : e.Name.LocalName));
+        var merged = session.Save();
+        using var accepting = new DocxSession(merged);
+        Assert.True(accepting.AcceptAllRevisions().Success);
+        Assert.Equal(accepted, Blocks(accepting));
+        using var rejecting = new DocxSession(merged);
+        Assert.True(rejecting.RejectAllRevisions().Success);
+        Assert.Equal("p[center]: First ||tbl||p[right]: last.", Blocks(rejecting).Replace("Fir|st", "First"));
+        using var processed = new DocxSession(RevisionProcessor.AcceptRevisions(new WmlDocument("merged.docx", merged)).DocumentByteArray);
+        Assert.Equal(accepted, Blocks(processed));
+    }
+
+    private static void RemoveSeparatorAndSplit(DocxSession session, string first)
+    {
+        Assert.True(session.ReplaceTextAtSpan(first, 3, 1, "").Success);
+        var split = session.SplitParagraph(first, 3);
+        Assert.True(split.Success, split.Error?.Message);
+    }
+
+    /// <summary>Anything that would stay between the two when the pending deletions are accepted keeps them apart, and so
+    /// does a struck paragraph when nothing is recorded.</summary>
+    [Theory]
+    [InlineData("live paragraph", TrackedChangeMode.RenderInline, "<w:p><w:r><w:t>Between.</w:t></w:r></w:p>")]
+    [InlineData("struck mark, live text", TrackedChangeMode.RenderInline,
+        "<w:p><w:pPr><w:rPr><w:del w:id=\"9\" ALICE/></w:rPr></w:pPr><w:r><w:t>Between.</w:t></w:r></w:p>")]
+    [InlineData("struck text, live mark", TrackedChangeMode.RenderInline,
+        "<w:p><w:del w:id=\"9\" ALICE><w:r><w:delText>Between.</w:delText></w:r></w:del></w:p>")]
+    [InlineData("live table", TrackedChangeMode.RenderInline,
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>")]
+    [InlineData("nothing recorded", TrackedChangeMode.Accept, StruckBetween)]
+    public void Merge_OverWhatStays_IsRefusedWithoutChanges(string shape, TrackedChangeMode mode, string between)
+    {
+        var parts = FourParagraphs.Split("</w:p>");
+        using var session = Open(parts[0] + "</w:p>" + between.Replace("ALICE", Alice) + parts[3] + "</w:p>", mode);
+        var ends = session.Project().AnchorIndex.Values.Where(v => v.Anchor.Kind == "p" && v.TextPreview is { } t && (t.Contains("First") || t.Contains("last"))).Select(v => v.Anchor.Id).ToList();
+        var before = Body(session).ToString();
+
+        var result = session.MergeParagraphs(ends[0], ends[1]);
+
+        Assert.False(result.Success, shape);
+        Assert.Equal(EditErrorCode.AnchorsNotAdjacent, result.Error!.Code);
+        Assert.Equal(before, Body(session).ToString());
+        // (nor in the other direction)
+        Assert.Equal(EditErrorCode.AnchorsNotAdjacent, session.MergeParagraphs(ends[1], ends[0]).Error!.Code);
+    }
+
     /// <summary>A heading joined to an empty paragraph stays a heading: the anchor the merge reports is the one the
     /// document now has.</summary>
     [Fact]

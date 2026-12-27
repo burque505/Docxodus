@@ -5410,6 +5410,13 @@ fold its own change into it, so one revision would record two edits, and a chang
 merge took back to its baseline would simply be gone. The one exception is the editor's own change
 that the merge takes back to its baseline, the Enter-then-Backspace case, which is resolved.
 
+Deleting a selection over several paragraphs records the same join over what lies between. Measured in
+Word 16.0.20625 with the Delete and Backspace keys, from inside P1 into P3: P1's mark, all of P2 with its
+mark (a table's rows and cells likewise) and P3's selected text are `w:del`, no separator space is added,
+and P3 (P2 too) takes P1's `w:pPr` with its own in a `w:pPrChange`. A selection from P1's very start deletes P1
+whole and changes no properties: P3 keeps its own. Docxodus writes the same, without the property change on
+P2, which goes with it.
+
 An empty P1 is the exception to all of this. Joining a paragraph to the empty one before it takes the
 empty line away; the text keeps its own formatting. Measured in Word 16.0.20625, Backspace at P2's
 start and Delete in P1 alike:

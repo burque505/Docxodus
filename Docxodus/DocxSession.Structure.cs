@@ -1461,6 +1461,21 @@ public sealed partial class DocxSession
         return null;
     }
 
+    /// <summary>Whether <paramref name="second"/> follows <paramref name="first"/> among its siblings with nothing
+    /// between them but range markers (a bookmark's end, a comment's), or, <paramref name="onAcceptance"/>, with nothing
+    /// else once the pending changes are accepted: only paragraphs and tables deleted or moved away whole.</summary>
+    private static bool Meet(XElement first, XElement second, bool onAcceptance)
+    {
+        foreach (var between in first.ElementsAfterSelf())
+        {
+            if (between == second) return true;
+            if (!IsBlockLevelMarker(between)
+                && !(onAcceptance && (between.Name == W.p || between.Name == W.tbl) && Goes(between, accepted: true)))
+                return false;
+        }
+        return false;
+    }
+
     private static EditResult UnresolvedBeforeMerge(string what, string anchorId) =>
         EditResult.Fail(EditErrorCode.UnresolvedStructuralRevision,
             $"{what}; resolve it before a tracked MergeParagraphs", anchorId);
@@ -1521,15 +1536,17 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// Join the paragraph <paramref name="secondAnchorId"/> names onto the end of the one
-    /// <paramref name="firstAnchorId"/> names, its immediate previous sibling, with a separating
-    /// space when neither side has one. The joined paragraph keeps the first paragraph's
+    /// <paramref name="firstAnchorId"/> names, its previous sibling with nothing but range markers (a bookmark's
+    /// end) between them, with a separating space when neither side has one. The joined paragraph keeps the first paragraph's
     /// properties except for its section boundary, which comes from the second paragraph. When the
     /// first paragraph is empty, the joined paragraph keeps the second's properties, as in Word:
     /// removing an empty line does not restyle the text after it. Its anchor is the first's either way.
     /// Under <see cref="TrackedChangeMode.RenderInline"/> the join is recorded as Word
     /// records it: the first paragraph's mark is deleted, both paragraphs stay until review (so
     /// both are in <see cref="EditResult.Modified"/>), and accepting gives the untracked result
-    /// (issue #1313).
+    /// (issue #1313). Paragraphs and tables whose deletion is already pending may then stand between the
+    /// two: they stay where they are, and the two meet once the deletions are accepted, as in Word when a
+    /// selection over several paragraphs is deleted.
     /// </summary>
     public EditResult MergeParagraphs(string firstAnchorId, string secondAnchorId)
     {
@@ -1551,10 +1568,11 @@ public sealed partial class DocxSession
         if (secondEl.Name != W.p)
             return EditResult.Fail(EditErrorCode.AnchorWrongKind, "second anchor must name a paragraph", secondAnchorId);
 
-        if (!ReferenceEquals(firstEl.NextNode, secondEl))
-            return EditResult.Fail(EditErrorCode.AnchorsNotAdjacent,
-                "MergeParagraphs requires second anchor to be the immediate next sibling of first");
         bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        if (!Meet(firstEl, secondEl, onAcceptance: tracked))
+            return EditResult.Fail(EditErrorCode.AnchorsNotAdjacent,
+                "MergeParagraphs requires second anchor to be the immediate next sibling of first"
+                + (tracked ? ", or only blocks already deleted between them" : ""));
         if (tracked && RefuseTrackedMerge(firstEl, secondEl, firstAnchorId) is { } trackedRefusal)
             return trackedRefusal;
 
@@ -1624,6 +1642,13 @@ public sealed partial class DocxSession
                     firstEl.AddFirst(pPr);
                 }
                 SetPPrChildInOrder(pPr, section);
+            }
+
+            // The range markers between the two stand where the first ended.
+            foreach (var marker in firstEl.ElementsAfterSelf().TakeWhile(e => e != secondEl).ToList())
+            {
+                marker.Remove();
+                firstEl.Add(marker);
             }
 
             // Move every paragraph-level child from secondEl into firstEl in document

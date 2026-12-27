@@ -34,6 +34,32 @@ public class DocxSessionMergeBoundaryTests
         AssertSchemaValid(session.Save());
     }
 
+    /// <summary>Word writes a bookmark's end between two paragraphs when the bookmark ends with the first one. It is no
+    /// block between them, and it stays where the first one's text ended.</summary>
+    [Theory]
+    [InlineData(TrackedChangeMode.Accept)]
+    [InlineData(TrackedChangeMode.RenderInline)]
+    public void Merge_OverABookmarkEndBetweenTheTwo_KeepsTheBookmark(TrackedChangeMode tracking)
+    {
+        var first = Paragraph("First.");
+        first.AddFirst(new XElement(W.bookmarkStart, new XAttribute(W.id, 5), new XAttribute(W.name, "clause")));
+        using var session = new DocxSession(Build(first, new XElement(W.bookmarkEnd, new XAttribute(W.id, 5)), Paragraph("Second.")),
+            new DocxSessionSettings { TrackedChanges = tracking, RevisionAuthor = "Reviewer" });
+
+        var result = session.MergeParagraphs(session.FindByText("First.")!.Anchor.Id, session.FindByText("Second.")!.Anchor.Id);
+
+        Assert.True(result.Success, result.Error?.Message);
+        AssertSchemaValid(session.Save());
+        Assert.True(session.AcceptAllRevisions().Success);
+        var body = Body(session.Save());
+        var joined = Assert.Single(body.Elements(W.p));
+        Assert.Equal("First. Second.", string.Concat(joined.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal(new[] { W.bookmarkStart, W.bookmarkEnd },
+            joined.Elements().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd).Select(e => e.Name));
+        Assert.Contains("First.", string.Concat(joined.Element(W.bookmarkEnd)!.ElementsBeforeSelf().Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal("Second.", string.Concat(joined.Element(W.bookmarkEnd)!.ElementsAfterSelf().Descendants(W.t).Select(t => t.Value)));
+    }
+
     [Theory]
     [InlineData(TrackedChangeMode.Accept, false)]
     [InlineData(TrackedChangeMode.Accept, true)]

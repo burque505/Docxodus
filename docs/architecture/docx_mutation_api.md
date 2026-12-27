@@ -628,7 +628,9 @@ Two conventions worth pinning down because they affect agent reasoning:
 - **`MergeParagraphs` lets the first anchor absorb the second.** Symmetric reason: the first anchor is to the left in reading order and is more likely to be the one a caller has cached.
   Both anchors must name paragraphs (`p`, heading or list item); a table or other kind returns
   `AnchorWrongKind` without mutation in either tracking mode. The first paragraph keeps its
-  formatting, while the section boundary comes from the second paragraph's surviving mark:
+  formatting, while the section boundary comes from the second paragraph's surviving mark. Range
+  markers between the two (a bookmark's end, which Word writes there) are no obstacle and stay where
+  the first one's text ended. On section boundaries:
   the second's entire `w:sectPr` moves to the joined paragraph and the first's is removed (#1350).
 - **A tracked merge is Word's tracked join.** Under `RenderInline` the first paragraph's mark is
   the editor's `w:pPr/w:rPr/w:del`, and the separator space, when one is added, is the editor's
@@ -638,6 +640,12 @@ Two conventions worth pinning down because they affect agent reasoning:
   Accepting everything gives what an untracked merge gives, and rejecting everything gives back both
   paragraphs. The second paragraph's section break stays with its mark. `Modified` reports both
   anchors as the document now has them: the second paragraph can change kind (`p` → `h`).
+  Paragraphs and tables whose deletion (or move away) is already pending may stand between the two:
+  they stay, and the two paragraphs meet once those are accepted, which is how a deleted selection of
+  several paragraphs is recorded. Anything live between them, a paragraph with only its mark or only
+  its text deleted included, is `AnchorsNotAdjacent`. `AcceptAllRevisions` takes a deleted table away
+  before the mark of the paragraph before it, or that join would have nothing to join; accepting that
+  mark on its own while the table's deletion is still pending leaves the paragraph where it is.
   The merge is refused, writing nothing, when it could not be reviewed on its own:
   - `TrackedOperationUnsupported` when the first paragraph ends a section; tracked merges across
     section boundaries remain unsupported.

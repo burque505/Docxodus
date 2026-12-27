@@ -607,14 +607,14 @@ async function savedParagraphs(page: Page) {
 }
 
 /** Saved paragraphs as one: their text run together and their links. Untracked, a join leaves one paragraph; tracked,
- *  the join is only recorded, the paragraphs stay two, and a space is inserted at the join, as between any two. */
+ *  the join is only recorded and the paragraphs stay two. */
 function joined(paragraphs: { text: string, links: { href: string | null, text: string }[] }[], tracked: boolean) {
   expect(paragraphs.length).toBe(tracked ? 2 : 1);
   return { text: paragraphs.map((p) => p.text).join(''), links: paragraphs.flatMap((p) => p.links) };
 }
 
-/** The text of two paragraphs joined, `kept` and `rest` the two ends: tracked, with the space recorded between them. */
-const joinOf = (kept: string, rest: string, tracked: boolean) => (tracked ? `${kept} ${rest}` : kept + rest);
+/** The text of two paragraphs joined, `kept` and `rest` the two ends: as they are, tracked too (as in Word). */
+const joinOf = (kept: string, rest: string) => kept + rest;
 
 /** Of the saved body paragraph holding a field's code: whether each note citation is in its first field's result,
  *  between that field's separate and end characters, and the text it shows bold. */
@@ -745,7 +745,7 @@ test.describe('a link built from a merged address keeps its address', () => {
         await fromFirstIntoDisplayText(page, 2, end);
         await page.keyboard.press('Delete');
         expect(joined(await savedParagraphs(page), tracked))
-          .toEqual({ text: joinOf('Fi', rest, tracked), links: [{ href: '#merged', text: linkText }] });
+          .toEqual({ text: joinOf('Fi', rest), links: [{ href: '#merged', text: linkText }] });
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
@@ -770,7 +770,7 @@ test.describe('a link built from a merged address keeps its address', () => {
       });
       await page.keyboard.press('Delete');
       expect(joined(await savedParagraphs(page), tracked))
-        .toEqual({ text: joinOf('Fi', '#merged now tail', tracked), links: [{ href: '#merged', text: ' now' }] });
+        .toEqual({ text: joinOf('Fi', '#merged now tail'), links: [{ href: '#merged', text: ' now' }] });
       expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
     });
 
@@ -780,7 +780,7 @@ test.describe('a link built from a merged address keeps its address', () => {
       await fromFirstIntoDisplayText(page, 2, 2);
       await page.keyboard.type('X');
       expect(joined(await savedParagraphs(page), tracked))
-        .toEqual({ text: joinOf('FiX', '#host-pathsit tail', tracked), links: [{ href: '#host-path', text: 'sit' }] });
+        .toEqual({ text: joinOf('FiX', '#host-pathsit tail'), links: [{ href: '#host-path', text: 'sit' }] });
       expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
     });
 
@@ -1561,7 +1561,7 @@ test.describe('a link built from a merged address keeps its address', () => {
           window.getSelection()!.addRange(range);
         });
         await page.keyboard.press('Delete');
-        expect(joined(await savedParagraphs(page), tracked).text).toBe(joinOf('Lead #merged', 'xt', tracked));
+        expect(joined(await savedParagraphs(page), tracked).text).toBe(joinOf('Lead #merged', 'xt'));
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
 
@@ -1581,7 +1581,7 @@ test.describe('a link built from a merged address keeps its address', () => {
             document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!, 2);
         });
         await page.keyboard.press('Delete');
-        expect(joined(await savedParagraphs(page), tracked).text).toBe(joinOf('Fi', '#mergedail', tracked));
+        expect(joined(await savedParagraphs(page), tracked).text).toBe(joinOf('Fi', '#mergedail'));
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
 
@@ -1902,7 +1902,7 @@ test.describe('a link built from a merged address keeps its address', () => {
         });
         await page.keyboard.press('Delete');
         const { text, links } = joined(await savedParagraphs(page), tracked);
-        expect(text).toBe(joinOf('Fi', '#mergedsit tail', tracked));
+        expect(text).toBe(joinOf('Fi', '#mergedsit tail'));
         expect(links).toEqual([{ href: '#merged', text: 'sit' }]);
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
@@ -1936,7 +1936,7 @@ test.describe('a link built from a merged address keeps its address', () => {
         })).toEqual({ markers: 1, focused: true });
         await page.keyboard.press('Delete');
         const { text, links } = joined(await savedParagraphs(page), tracked);
-        expect(text).toBe(joinOf('Fi', '#mergedt tail', tracked));
+        expect(text).toBe(joinOf('Fi', '#mergedt tail'));
         expect(links).toEqual([{ href: '#merged', text: 't' }]);
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });

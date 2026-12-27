@@ -81,7 +81,9 @@ internal sealed class RevisionRegistry
             if (blocked is not null)
                 throw new RevisionResolutionException(blocked);
 
-            var next = registry.Entries[0];
+            // (a paragraph joined over a deleted table: the table first, or the join has nothing to join)
+            var next = (accept ? registry.Entries.FirstOrDefault(entry => !RevisionOps.JoinsOverDeletedTable(entry)) : null)
+                ?? registry.Entries[0];
             var progressElement = next.Units.FirstOrDefault()?.Element
                 ?? next.RangeMarkers.FirstOrDefault();
             if (progressElement is null || !attemptedElements.Add(progressElement))

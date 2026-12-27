@@ -2868,6 +2868,13 @@ internal static class RevisionOps
         }
     }
 
+    /// <summary>Whether <paramref name="group"/> deletes the mark of a paragraph that has a table after it whose own
+    /// deletion is pending: the paragraphs at the ends of a deleted selection join only once that table is gone.</summary>
+    internal static bool JoinsOverDeletedTable(RevisionGroup group) => group.Units.Any(u =>
+        u.Kind == UnitKind.ParaMark && u.Element.Name == W.del && u.Paragraph is { } p
+        && p.ElementsAfterSelf().FirstOrDefault(e => !IsIgnorableBetween(e)) is { } next && next.Name == W.tbl
+        && WordprocessingMLUtil.TableRows(next).All(row => row.Element(W.trPr)?.Element(W.del) is not null));
+
     /// <summary>Coalesce a paragraph whose mark is going away into the following paragraph
     /// (which keeps its own properties — the surviving-pilcrow rule RevisionProcessor and
     /// Word both follow). Returns the removed paragraph, or null when there is no

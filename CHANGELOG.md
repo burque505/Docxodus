@@ -23,6 +23,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With changes tracked, a selection over three or more paragraphs, or with a table in it, can be deleted or typed over in the editor (fork, dAHKxodus). It was refused and nothing happened: `DocxSession.MergeParagraphs` would not join the two ends over the struck paragraphs left between them. It now steps over paragraphs and tables whose deletion is pending, and `AcceptAllRevisions` takes such a table away before the join over it, so accepting gives what the deletion gives untracked, as in Word.
+- In the editor, a selection of several paragraphs inside one table cell, deleted or typed over, takes their text and leaves the row (fork, dAHKxodus). It took the whole row, or the table when that was its only row. In page view this holds for a cell that runs over pages too, where nothing happened.
+- With changes tracked, deleting a selection that starts at a paragraph's start leaves the last paragraph its own formatting, as in Word and as untracked (fork, dAHKxodus): what was left of a body paragraph after a heading selected from its start became a heading. And no space is inserted where the two ends of a deleted selection meet.
+- `DocxSession.MergeParagraphs` joins two paragraphs with a bookmark's or comment's end between them, where Word writes it (fork, dAHKxodus). It refused, so in the editor Backspace at the second one's start, and deleting a selection over the two, did nothing.
 - In the editor, a selection over several paragraphs, deleted or typed over, deletes the notes whose numbers it holds in its first and last paragraph too, as in Word (fork, dAHKxodus). Those numbers stayed, side by side where the two paragraphs joined.
 - In the editor, Backspace over a tab or a line break just after a note's number leaves the caret after the number (fork, dAHKxodus). It went before it, so the next Backspace took the letter there.
 - In the editor with typing undone word by word, a paragraph with a tab keeps its notes' numbers as its typing is saved (fork, dAHKxodus). It was drawn again with its first note numbered 1.

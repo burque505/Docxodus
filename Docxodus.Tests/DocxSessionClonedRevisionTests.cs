@@ -814,7 +814,7 @@ public class DocxSessionClonedRevisionTests
 
     /// <summary>"p[Heading1,center]: abc{b,i}|def": the style and justification, then each run's text with the
     /// formatting toggles the tests change; nothing else in the resolved body matters here.</summary>
-    private static string Describe(XElement paragraph)
+    internal static string Describe(XElement paragraph)
     {
         var properties = new[] { W.pStyle, W.jc }
             .Select(name => (string?)paragraph.Element(W.pPr)?.Element(name)?.Attribute(W.val))

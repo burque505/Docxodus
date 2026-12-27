@@ -9419,7 +9419,8 @@ export class DocxEditor {
     const a = this.editableBlockOf(range.startContainer);
     const b = this.editableBlockOf(range.endContainer);
     if (!a || !b || a === b || this.ownerRoot(a) !== this.ownerRoot(b) || textBoxOf(a) !== textBoxOf(b)) return null;
-    const blocks = this.selectedBlocks();
+    const inside = this.insideOneCell(a, b);
+    const blocks = inside ? this.selectedBlocks().filter(inside) : this.selectedBlocks();
     return blocks.length > 1 ? blocks : null;
   }
 
@@ -10319,7 +10320,9 @@ export class DocxEditor {
   private replaceCrossBlockSelection(text: string): boolean {
     let blocks = this.crossBlockSelection();
     if (!blocks || !this.crossBlockEditable(blocks)) return false;
-    if (blocks.some((b) => this.topTable(b))) return this.replaceMixedSelection(blocks, text);
+    if (blocks.some((b) => this.topTable(b)) && !this.insideOneCell(blocks[0], blocks[blocks.length - 1])) {
+      return this.replaceMixedSelection(blocks, text);
+    }
     // (Word's selection over a field: reaching into one from outside takes the whole field)
     const grew = this.growSelectionToFields();
     if (grew) {
@@ -10340,9 +10343,13 @@ export class DocxEditor {
     // field markers go with it rather than being joined onto the first.
     const lastWhole = grew && lastSpan.start === 0 && lastSpan.length >= blockContentText(last.block).length
       && typeof bridge.DeleteBlock === "function";
+    const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
     // Likewise its first paragraph, taken from its start, when nothing is typed over it: what is
     // left of the last paragraph keeps that paragraph's own style (not a contents entry's).
-    const firstWhole = grew && !lastWhole && text === "" && firstSpan.start === 0 && typeof bridge.DeleteRange === "function";
+    // (dAHKxodus fork) And with changes tracked any first paragraph taken from its start, as Word records it: emptied
+    // and joined instead, it would give the last one its formatting, its text being there until the change is accepted.
+    const firstWhole = (grew || tracked) && !lastWhole && text === "" && firstSpan.start === 0
+      && typeof bridge.DeleteRange === "function";
     const firstIndex = this.editableList().indexOf(first.block);
     // (dAHKxodus fork) The notes cited in the two ends' selected text; those of the paragraphs between go with them.
     const cited = selectedCitationIds([first.block, last.block]);
@@ -10415,11 +10422,10 @@ export class DocxEditor {
         : step(bridge.MergeParagraphs(this.handle, firstId, lastId)).modified?.[0]?.id ?? firstId;
       // MergeParagraphs puts a space between the two when neither side has one (right for
       // Backspace joining two paragraphs, which Word does the same way); deleting a selection
-      // joins its two ends as they are. (Tracked, the merge is only recorded: nothing to take out.)
+      // joins its two ends as they are. (Tracked, the space is an insertion at the end of the first.)
       // The space is taken out only where the merged paragraph has one: an engine that joins
       // without it leaves the text as it is.
-      const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
-      if (!tracked && kept && rest && !/\s$/.test(kept) && !/^\s/.test(rest)
+      if (kept && rest && !/\s$/.test(kept) && !/^\s/.test(rest)
         && this.sessionTextOf(current)?.[kept.length] === " ") {
         current = step(bridge.ReplaceTextAtSpan(this.handle, current, kept.length, 1, "", "")).modified?.[0]?.id ?? current;
       }
@@ -10511,11 +10517,30 @@ export class DocxEditor {
     return table && this.container.contains(table) ? table : null;
   }
 
+  /** (dAHKxodus fork) What is in the smallest table cell holding both `first` and `last`, or null when none does. A
+   *  selection of one cell's paragraphs takes their text, as one in the body does, never the row. A cell that runs over
+   *  pages is drawn as a cell on each, the rest of its row on the first between them: none of that is in it. */
+  private insideOneCell(first: Element, last: Element): ((el: Element) => boolean) | null {
+    const up = (el: Element | null | undefined) => {
+      const cell = el?.closest<HTMLElement>("td, th") ?? null;
+      return cell && this.container.contains(cell) ? cell : null;
+    };
+    for (let cell = up(first); cell; cell = up(cell.parentElement)) {
+      const id = cell.getAttribute("data-source-anchor-id");
+      const inside = (el: Element) => {
+        for (let own = up(el); own; own = up(own.parentElement)) if (own === cell || (id && own.getAttribute("data-source-anchor-id") === id)) return true;
+        return false;
+      };
+      if (inside(last)) return inside;
+    }
+    return null;
+  }
+
   /**
    * What a selection spanning blocks takes of the tables it reaches into, as Word does: a table it
    * covers goes whole; one an end of it is in loses the rows from that end's row to the table's
    * edge the selection runs over (all of it when that is every row). Null when it reaches into
-   * no table.
+   * no table, or stays within one cell.
    */
   private mixedSelectionPlan(blocks: HTMLElement[]): Array<{ table: HTMLTableElement; whole: boolean; r0: number; r1: number }> | null {
     const tables: HTMLTableElement[] = [];
@@ -10523,8 +10548,8 @@ export class DocxEditor {
       const t = this.topTable(b);
       if (t && !tables.includes(t)) tables.push(t);
     }
-    if (tables.length === 0) return null;
     const first = blocks[0], last = blocks[blocks.length - 1];
+    if (tables.length === 0 || this.insideOneCell(first, last)) return null;
     const firstTable = this.topTable(first), lastTable = this.topTable(last);
     return tables.map((table) => {
       const grid = new TableGrid(table);
@@ -10603,7 +10628,11 @@ export class DocxEditor {
       const idOf = (t: typeof first) => ids[targets.indexOf(t)]!;
       const spanOf = (t: typeof first) => t.span ?? { start: 0, length: blockContentText(t.block).length };
       let firstId = firstPara ? idOf(first) : "", lastId = lastPara ? idOf(last) : "";
-      if (firstPara) {
+      // (a first paragraph taken from its start goes whole with changes tracked: `replaceCrossBlockSelection`)
+      const firstWhole = this.options.trackedChanges === TrackedChangeMode.RenderInline
+        && firstPara && lastPara && text === "" && spanOf(first).start === 0;
+      if (firstWhole) step(bridge.DeleteBlock(this.handle, firstId));
+      else if (firstPara) {
         const span = spanOf(first);
         firstId = step(bridge.ReplaceTextAtSpan(this.handle, firstId, span.start, span.length, lines[0], "")).modified?.[0]?.id ?? firstId;
         caretOffset = span.start + lines[0].length;
@@ -10633,12 +10662,11 @@ export class DocxEditor {
         }
         for (const id of rowIds) step(bridge.DeleteTableRow(this.handle, id));
       }
-      let current = firstPara ? firstId : lastId;
-      if (firstPara && lastPara)
+      let current = firstPara && !firstWhole ? firstId : lastId;
+      if (firstPara && lastPara && !firstWhole)
         current = step(bridge.MergeParagraphs(this.handle, firstId, lastId)).modified?.[0]?.id ?? firstId;
       // (MergeParagraphs puts a space between two ends that have none: a selection's ends join as they are)
-      const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
-      if (firstPara && lastPara && !tracked) {
+      if (firstPara && lastPara && !firstWhole) {
         const keptText = blockContentText(first.block).slice(0, spanOf(first).start) + lines[0];
         const lastSpan = spanOf(last);
         const rest = blockContentText(last.block).slice(lastSpan.start + lastSpan.length);
