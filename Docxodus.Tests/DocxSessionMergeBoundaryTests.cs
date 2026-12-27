@@ -92,6 +92,57 @@ public class DocxSessionMergeBoundaryTests
         AssertSchemaValid(session.Save());
     }
 
+    /// <summary>
+    /// Joining the next paragraph to an empty one takes the empty line away, as in Word (measured in Word 16,
+    /// Backspace and Delete alike): the text keeps its own paragraph's formatting. A no-break space is text.
+    /// </summary>
+    [Theory]
+    [InlineData("", "Second.", "right")]
+    [InlineData("\u00A0", "Second.", "center")]
+    [InlineData("First.", "", "center")]
+    [InlineData("", "", "right")]
+    public void UntrackedMerge_AnEmptyFirstParagraphGivesWayToTheSecond(string first, string second, string alignment)
+    {
+        using var session = new DocxSession(Build(
+            Paragraph(first, "center"), Paragraph(second, "right"), Paragraph("After.")));
+        var anchors = session.Project().AnchorIndex.Values.Select(a => a.Anchor).Where(a => a.Kind == "p").ToArray();
+
+        var result = session.MergeParagraphs(anchors[0].Id, anchors[1].Id);
+
+        Assert.True(result.Success, result.Error?.Message);
+        var paragraphs = Body(session.Save()).Elements(W.p).ToArray();
+        Assert.Equal(2, paragraphs.Length);
+        Assert.Equal(alignment, (string?)paragraphs[0].Element(W.pPr)?.Element(W.jc)?.Attribute(W.val));
+        Assert.Equal(first + second, string.Concat(paragraphs[0].Descendants(W.t).Select(t => t.Value)));
+        AssertSchemaValid(session.Save());
+        Assert.True(session.Undo());
+        Assert.Equal(new[] { "center", "right" }, Body(session.Save()).Elements(W.p).Take(2)
+            .Select(p => (string?)p.Element(W.pPr)?.Element(W.jc)?.Attribute(W.val)));
+    }
+
+    /// <summary>An empty paragraph with a bottom rule and small text ("HorizontalLine" in the reported contract): the
+    /// text joined to it takes neither, and the second's section boundary and mark formatting stay whole.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UntrackedMerge_IntoAnEmptyParagraph_KeepsTheSecondsWholeProperties(bool endsSection)
+    {
+        var empty = new XElement(W.p, new XElement(W.pPr,
+            new XElement(W.pBdr, new XElement(W.bottom, new XAttribute(W.val, "single"), new XAttribute(W.sz, 6),
+                new XAttribute(W.space, 0), new XAttribute(W.color, "auto"))),
+            new XElement(W.rPr, new XElement(W.sz, new XAttribute(W.val, 12)))));
+        var second = Paragraph("IN WITNESS WHEREOF", "both", endsSection ? Section(14000) : null);
+        var expected = new XElement(second.Element(W.pPr)!);
+        using var session = new DocxSession(Build(empty, second, Paragraph("After.")));
+        var anchors = session.Project().AnchorIndex.Values.Select(a => a.Anchor).Where(a => a.Kind == "p").ToArray();
+
+        Assert.True(session.MergeParagraphs(anchors[0].Id, anchors[1].Id).Success);
+
+        var joined = Body(session.Save()).Elements(W.p).First();
+        Assert.True(XNode.DeepEquals(expected, joined.Element(W.pPr)), joined.ToString());
+        AssertSchemaValid(session.Save());
+    }
+
     private static object[] RevisionAttributes(int id) =>
     [
         new XAttribute(W.id, id), new XAttribute(W.author, "Reviewer"),

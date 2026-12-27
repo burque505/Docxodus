@@ -37,11 +37,16 @@ Those are measurements, not targets, and they are now
 here for a long time while the editor rendered something else, because nothing failed when prose
 went stale (issue #688). Two things about that count are worth knowing before treating a change in
 it as a regression. Pagination depends on font metrics, so the count is measured at a fixed viewport with
-the fixture's own fonts. And the paginated editor does not fragment paragraphs across pages
-(`fragmentParagraphs: false` in `mountPaginated`): a fragment has one addressable head, and the
-editor's model is one addressable node per anchor, so a paragraph that does not fit moves whole.
-On this document fragmentation is worth a single page, so it is not the lever behind a materially
-different number.
+the fixture's own fonts. And the paginated editor does not fragment paragraphs across pages the way
+the print layout does (`fragmentParagraphs: false` in `mountPaginated`): a fragment has one
+addressable head, and the editor's model is one addressable node per anchor. A paragraph that does
+not fit runs on in place instead (`splitParagraphsInPlace`, `npm/src/page-split.ts`): it stays one
+element on the page it starts on, a gap in its lines carries the later ones over to the next page,
+and an empty box there keeps their room. `syncPageSplits` moves that gap as the text changes, before
+the browser paints; what it cannot settle (a note that changes pages, a paragraph that has to move
+whole) waits for the re-layout after the typing pauses. A paragraph whose lines cannot be parted so
+(a picture or text box in it, borders, a float beside it, a table cell, a text column) moves whole,
+as every paragraph did before. `splitParagraphs: false` brings that back.
 
 The yardstick for what belongs here is *the ninety percent of Word people actually use*: the
 Home tab's font and paragraph groups, styles, find and replace, tables, links and pictures,
@@ -360,7 +365,9 @@ number gets committed as literal text and destroys the citation run. The comment
 is treated the same way.
 
 `Page view` flows blocks into real page boxes, with notes at the foot of the page that cites them and
-per-page number substitution. Page numbers are *computed per page*, not the field's cached result — a
+per-page number substitution. A paragraph that does not fit runs on to the next page, by the rules of the print
+layout (widow control, Keep lines together, Keep with next), and stays one editable block; the page number in the
+status bar is the caret's. Page numbers are *computed per page*, not the field's cached result — a
 header is authored once and cloned onto every page, so the cached value would read the same number
 throughout.
 

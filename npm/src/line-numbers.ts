@@ -10,6 +10,8 @@
  * In a multi-column section the lines are numbered column by column.
  */
 
+import { PAGE_SPLIT_ATTRIBUTE, pageSplitRestOn, pageSplitSpan, splitParagraphOf } from "./page-split.js";
+
 /** Word's automatic distance between the numbers and the text: a quarter inch. */
 const AUTO_DISTANCE_PT = 18;
 const LAYER_CLASS = "docx-line-numbers";
@@ -86,8 +88,12 @@ export function drawLineNumbers(root: ParentNode): void {
   for (const page of pages) {
     let pageStarted = false;
     const layer = newLayer(page);
-    for (const paragraph of bodyParagraphs(page)) {
-      const section = paragraph.closest<HTMLElement>("[data-pagination-section]")?.dataset.paginationSection
+    // (the lines a paragraph begun on the page before has here: `rest` keeps their room)
+    const rest = pageSplitRestOn(page);
+    const begunBefore = rest ? splitParagraphOf(root, rest) : null;
+    for (const paragraph of begunBefore ? [begunBefore, ...bodyParagraphs(page)] : bodyParagraphs(page)) {
+      const holder = paragraph === begunBefore ? rest! : paragraph;
+      const section = holder.closest<HTMLElement>("[data-pagination-section]")?.dataset.paginationSection
         ?? page.dataset.sectionIndex ?? "0";
       const settings = sections.get(section);
       if (!settings) { lastSection = section; continue; }
@@ -111,7 +117,7 @@ export function drawLineNumbers(root: ParentNode): void {
         counter++;
         continue;
       }
-      counter = drawParagraph(layer, page, paragraph, settings, counter);
+      counter = drawParagraph(layer, page, paragraph, holder, settings, counter);
     }
     if (layer.childNodes.length) page.appendChild(layer);
   }
@@ -139,8 +145,9 @@ function bodyParagraphs(page: HTMLElement): HTMLElement[] {
     .filter((p) => !p.closest(SKIP_SELECTOR) && !p.parentElement?.closest(PARAGRAPHS));
 }
 
-/** Number one paragraph's lines from `counter` on; returns the count after its last line. */
-function drawParagraph(layer: HTMLElement, page: HTMLElement, paragraph: HTMLElement,
+/** Number one paragraph's lines from `counter` on, those on this page (`holder`: what takes their room here); returns
+ *  the count after its last line. */
+function drawParagraph(layer: HTMLElement, page: HTMLElement, paragraph: HTMLElement, holder: HTMLElement,
   settings: SectionLineNumbers, counter: number): number {
   const view = page.ownerDocument.defaultView;
   if (!view) return counter;
@@ -149,9 +156,11 @@ function drawParagraph(layer: HTMLElement, page: HTMLElement, paragraph: HTMLEle
   const zoom = page.offsetWidth > 0 ? pageRect.width / page.offsetWidth : 1;
   if (!(zoom > 0)) return counter;
   const distancePx = ptToPx(settings.distance ?? AUTO_DISTANCE_PT);
-  const columns = columnsOf(paragraph, page);
+  const columns = columnsOf(holder, page);
   const style = view.getComputedStyle(paragraph);
+  const here = paragraph.hasAttribute(PAGE_SPLIT_ATTRIBUTE) ? pageSplitSpan(paragraph, page) : null;
   for (const line of lineBoxes(paragraph, columns)) {
+    if (here && !(line.top + line.height / 2 > here.top && line.top + line.height / 2 < here.bottom)) continue;
     counter++;
     if (counter % settings.countBy !== 0) continue;
     const number = page.ownerDocument.createElement("span");

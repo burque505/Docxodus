@@ -311,6 +311,66 @@ public class DocxSessionTrackedEditGapTests
         Assert.All(result.Modified, anchor => Assert.Contains(anchor.Id, live));
     }
 
+    private const string EmptyThenSecond =
+        "<w:p><w:pPr><w:jc w:val=\"center\"/><w:rPr><w:b/></w:rPr></w:pPr></w:p>" +
+        "<w:p><w:pPr><w:jc w:val=\"right\"/></w:pPr><w:r><w:t>Second.</w:t></w:r></w:p>";
+
+    /// <summary>An empty first paragraph gives the second nothing: accepting takes the empty line away, as in
+    /// Word, and as the untracked merge does.</summary>
+    [Fact]
+    public void TrackedMerge_OfAnEmptyFirstParagraph_KeepsTheSecondsProperties()
+    {
+        using var session = Open(EmptyThenSecond, TrackedChangeMode.RenderInline);
+        var (first, second) = Paragraphs(session);
+
+        Assert.True(session.MergeParagraphs(first, second).Success);
+
+        var kept = Body(session).Elements(W.p).ElementAt(1).Element(W.pPr)!;
+        Assert.Equal("right", (string?)kept.Element(W.jc)?.Attribute(W.val));
+        Assert.Null(kept.Element(W.pPrChange));
+        AssertRevisionIdsDistinct(session, expectedCount: null);
+        AssertSchemaValid(session);
+        AssertOutcomes(session,
+            accepted: new[] { "p[right]: Second." },
+            rejected: new[] { "p[center]:", "p[right]: Second." });
+    }
+
+    /// <summary>With nothing copied from an empty first paragraph, a pending property change on either paragraph
+    /// can still be reviewed on its own, so the merge has no reason to refuse it.</summary>
+    [Theory]
+    [InlineData("<w:p><w:pPr><w:jc w:val=\"center\"/><w:pPrChange w:id=\"9\" ALICE><w:pPr/></w:pPrChange></w:pPr></w:p>" + Plain)]
+    [InlineData("<w:p/><w:p><w:pPr><w:jc w:val=\"right\"/><w:pPrChange w:id=\"9\" ALICE><w:pPr/></w:pPrChange></w:pPr>" +
+        "<w:r><w:t>Second.</w:t></w:r></w:p>")]
+    public void TrackedMerge_OfAnEmptyFirstParagraph_LeavesPendingPropertyChangesAlone(string body)
+    {
+        using var session = Open(body.Replace("ALICE", Alice), TrackedChangeMode.RenderInline);
+        var (first, second) = Paragraphs(session);
+
+        var result = session.MergeParagraphs(first, second);
+
+        Assert.True(result.Success, result.Error?.Message);
+        Assert.Single(Body(session).Descendants(W.pPrChange));
+        AssertSchemaValid(session);
+    }
+
+    /// <summary>A heading joined to an empty paragraph stays a heading: the anchor the merge reports is the one the
+    /// document now has.</summary>
+    [Fact]
+    public void UntrackedMerge_IntoAnEmptyParagraph_ReportsTheFirstUnderItsNewKind()
+    {
+        using var session = Open("<w:p/><w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Terms</w:t></w:r></w:p>",
+            TrackedChangeMode.Accept, stylesXml: HeadingStyles);
+        var anchors = session.Project().AnchorIndex.Values.Select(v => v.Anchor).Where(a => a.Kind is "p" or "h").ToList();
+
+        var result = session.MergeParagraphs(anchors[0].Id, anchors[1].Id);
+
+        Assert.True(result.Success, result.Error?.Message);
+        var joined = Assert.Single(result.Modified);
+        Assert.Equal("h", joined.Kind);
+        Assert.Equal(anchors[0].Unid, joined.Unid);
+        Assert.Contains(joined.Id, session.Project().AnchorIndex.Values.Select(v => v.Anchor.Id));
+    }
+
     /// <summary>Enter then Backspace under tracking: the first paragraph's mark is both the
     /// editor's insertion and the editor's deletion, and either review gives back one paragraph.</summary>
     [Fact]

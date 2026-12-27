@@ -1427,6 +1427,8 @@ public sealed partial class DocxSession
     /// neither could be reviewed on its own; and resolving another author's change would discard
     /// it, so rejecting the merge would not bring it back.</item>
     /// </list>
+    /// The last two do not hold for a first paragraph that holds nothing (<see cref="HoldsNothing"/>): the
+    /// merge copies no properties then.
     /// </summary>
     private EditResult? RefuseTrackedMerge(XElement first, XElement second, string anchorId)
     {
@@ -1439,6 +1441,7 @@ public sealed partial class DocxSession
             return UnresolvedBeforeMerge($"the second paragraph's mark has an unresolved {secondMark.Name.LocalName} revision", anchorId);
         if (firstPPr?.Element(W.sectPr) is not null)
             return TrackedStructureUnsupported("MergeParagraphs", anchorId);
+        if (HoldsNothing(first)) return null;
         if ((firstPPr?.Element(W.pPrChange) ?? firstPPr?.Element(W.rPr)?.Element(W.rPrChange)) is { } firstChange)
             return UnresolvedBeforeMerge($"the first paragraph has an unresolved {firstChange.Name.LocalName}", anchorId);
 
@@ -1461,6 +1464,17 @@ public sealed partial class DocxSession
     private static EditResult UnresolvedBeforeMerge(string what, string anchorId) =>
         EditResult.Fail(EditErrorCode.UnresolvedStructuralRevision,
             $"{what}; resolve it before a tracked MergeParagraphs", anchorId);
+
+    /// <summary>
+    /// Whether a paragraph is an empty one, with its mark alone: no text (a no-break space is text), picture, break,
+    /// field, equation, content control or pending deletion. Range markers and proofing marks do not count, nor do runs
+    /// that hold nothing. Joining the next paragraph to such a paragraph removes the empty one, as Word does: what is
+    /// left keeps the next paragraph's properties, not the empty one's.
+    /// </summary>
+    private static bool HoldsNothing(XElement paragraph) =>
+        paragraph.Elements().All(e => e.Name == W.pPr || IsBlockLevelMarker(e)
+            || (e.Name == W.r && e.Elements().All(c => c.Name == W.rPr || c.Name == W.lastRenderedPageBreak
+                || (c.Name == W.t && c.Value.Length == 0))));
 
     /// <summary>
     /// Accepting a deleted paragraph mark joins its paragraph into the next one, which keeps its
@@ -1509,7 +1523,9 @@ public sealed partial class DocxSession
     /// Join the paragraph <paramref name="secondAnchorId"/> names onto the end of the one
     /// <paramref name="firstAnchorId"/> names, its immediate previous sibling, with a separating
     /// space when neither side has one. The joined paragraph keeps the first paragraph's
-    /// properties except for its section boundary, which comes from the second paragraph.
+    /// properties except for its section boundary, which comes from the second paragraph. When the
+    /// first paragraph is empty, the joined paragraph keeps the second's properties, as in Word:
+    /// removing an empty line does not restyle the text after it. Its anchor is the first's either way.
     /// Under <see cref="TrackedChangeMode.RenderInline"/> the join is recorded as Word
     /// records it: the first paragraph's mark is deleted, both paragraphs stay until review (so
     /// both are in <see cref="EditResult.Modified"/>), and accepting gives the untracked result
@@ -1565,7 +1581,8 @@ public sealed partial class DocxSession
             {
                 // Word's tracked join: the first paragraph's mark is deleted, and both paragraphs
                 // stay until the deletion is accepted.
-                TrackMergedProperties(firstEl.Element(W.pPr), secondEl, stamp);
+                // (An empty first paragraph gives it no properties: accepting removes the empty line.)
+                if (!HoldsNothing(firstEl)) TrackMergedProperties(firstEl.Element(W.pPr), secondEl, stamp);
                 MarkParagraphMark(firstEl, W.del, stamp.Author, stamp.Date);
                 MirrorTextBox(firstEl, mirror);
                 InvalidateProjectionCache();
@@ -1585,8 +1602,19 @@ public sealed partial class DocxSession
 
             // The second mark survives the join, so its section boundary survives too.
             // Removing the first mark removes its boundary even if the second has none.
+            // An empty first paragraph leaves the second its other properties as well.
+            var keepsSecond = HoldsNothing(firstEl);
             firstEl.Element(W.pPr)?.Elements(W.sectPr).Remove();
-            if (secondEl.Element(W.pPr)?.Element(W.sectPr) is { } section)
+            if (keepsSecond)
+            {
+                firstEl.Elements(W.pPr).Remove();
+                if (secondEl.Element(W.pPr) is { } secondPPr)
+                {
+                    secondPPr.Remove();
+                    firstEl.AddFirst(secondPPr);
+                }
+            }
+            else if (secondEl.Element(W.pPr)?.Element(W.sectPr) is { } section)
             {
                 section.Remove();
                 var pPr = firstEl.Element(W.pPr);
@@ -1614,7 +1642,11 @@ public sealed partial class DocxSession
             return new EditResult
             {
                 Success = true,
-                Modified = new[] { firstTarget.Anchor },
+                // With the second's properties its kind can change (p → h, p → li).
+                Modified = new[]
+                {
+                    (keepsSecond ? AnchorForUnid(firstTarget.Unid, firstTarget.PartUri) : null) ?? firstTarget.Anchor,
+                },
                 Removed = new[] { secondTarget.Anchor },
                 Patch = PatchFor(firstTarget),
             };

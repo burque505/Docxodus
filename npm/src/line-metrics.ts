@@ -530,6 +530,47 @@ export function prepareMixedLineHeights(root: HTMLElement, checkpoint?: () => vo
   return prepared;
 }
 
+/**
+ * The extra leading, in pixels, an auto line-spacing multiple puts below the text of a laid-out paragraph's
+ * last line. Word puts that leading below the text (issue #908), and a page's last line needs
+ * only its text height: the leading may run past the bottom margin (issue #1571). Only text the
+ * converter's lift holds at the top of its line box qualifies; a run laid out with CSS's split
+ * leading would paint below its text height, and pictures, bottom borders and padding keep the
+ * full line. The smallest run bounds the leading below every run's text. Word centres a grid
+ * line's text instead, so half of that line's extra height lies below its text (#1551). Mixed text's
+ * line metrics carry their own lines, of which only a grid line's leading qualifies.
+ */
+export function trailingLeadingPx(paragraph: HTMLElement): number {
+  const view = paragraph.ownerDocument.defaultView!;
+  const style = view.getComputedStyle(paragraph);
+  const multiple = parseFloat(style.getPropertyValue("--docx-auto-line-spacing"));
+  const grid = parseFloat(style.getPropertyValue("--docx-line-grid")) > 0;
+  if (!(multiple > 1 || grid) || paragraph.querySelector("img, svg")
+    || parseFloat(style.paddingBottom) > 0 || parseFloat(style.borderBottomWidth) > 0) return 0;
+  const metric = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-line-metric]")).at(-1);
+  if (metric) return metric.dataset.docxLineMetric === "grid" && isMixedLineMetric(metric)
+    ? (Number(metric.dataset.docxLineGrid) - Number(metric.dataset.docxLineNatural)) / 2 : 0;
+  let leading = Infinity;
+  let checked: Element | null = null;
+  const walker = paragraph.ownerDocument.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (!/\S/.test(text.textContent ?? "")) continue;
+    let run = text.parentElement!;
+    while (run !== paragraph && run.parentElement !== paragraph) run = run.parentElement!;
+    if (run === checked) continue;
+    checked = run;
+    const runStyle = view.getComputedStyle(run);
+    const height = parseFloat(runStyle.lineHeight);
+    const native = grid ? parseFloat((run as HTMLElement).style.getPropertyValue("--docx-word-native-height")) : NaN;
+    const natural = native > 0 ? native : height / multiple;
+    // The lift is `top: (natural - height) / 2`, or none in a grid line; anything else leaves the text elsewhere.
+    if (!(native > 0 || multiple > 1) || runStyle.position !== "relative"
+      || !(Math.abs(parseFloat(runStyle.top) - (native > 0 ? 0 : (natural - height) / 2)) < 0.01)) return 0;
+    leading = Math.min(leading, native > 0 ? (height - natural) / 2 : height - natural);
+  }
+  return Number.isFinite(leading) ? leading : 0;
+}
+
 /** Only our empty zero-width metric boxes may bypass ordinary inline layout guards. */
 export function isMixedLineMetric(element: HTMLElement): boolean {
   if (!element.closest('[data-docx-mixed-lines]') || element.localName !== 'span'

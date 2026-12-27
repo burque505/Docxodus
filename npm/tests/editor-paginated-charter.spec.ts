@@ -34,10 +34,9 @@ const FOOTER_TAB_STOP_PX = 312;
 /**
  * Settled page count for this fixture in the paginated editor at the viewport below.
  *
- * The editor deliberately does NOT fragment paragraphs across pages (`fragmentParagraphs: false`
- * in `mountPaginated`): a fragment has one addressable head, and the editor's model is one
- * addressable node per anchor. Fragmentation is worth 1 page on this document, so it is not the
- * lever anyone reaching for a smaller number is looking for. Re-measure and update deliberately.
+ * The editor does not fragment a paragraph into an element per page (`fragmentParagraphs: false` in
+ * `mountPaginated`): its model is one addressable node per anchor. A paragraph runs on to the next
+ * page in place instead (`splitParagraphs`, page-split.ts). Re-measure and update deliberately.
  *
  * 51 since #955: a footnote's lines are its note paragraph's own height again, so each page's note
  * area reserves less and the body fits more (it was 53 while the notes carried the page font's strut).
@@ -54,8 +53,10 @@ const FOOTER_TAB_STOP_PX = 312;
  * 52 since #1565, measured: each line of a mixed paragraph takes its own text's height in any
  * alignment and around line breaks, and a list marker no longer sets every line of its item.
  * Desktop Word 2024 prints this file on 49 pages.
+ *
+ * 49 since paragraphs run on across pages (fork), measured: Word's count.
  */
-const PAGES = 52;
+const PAGES = 49;
 const FOOTNOTE_CITATIONS = 94;
 const SECTIONS = 4;
 /** Body-scope blocks the editor makes addressable. Header, footer and note blocks are not these. */

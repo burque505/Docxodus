@@ -7,7 +7,7 @@
 
 import { drawLineNumbers, hasLineNumbers, readSectionLineNumbers, setSectionLineNumbers, type SectionLineNumbers } from "./line-numbers.js";
 import { formatPageNumber, keepPageNumbersOnTheirLine, setFieldShownText } from "./page-number-format.js";
-import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk } from "./line-metrics.js";
+import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk, trailingLeadingPx } from "./line-metrics.js";
 import {
   DEFAULT_MARGIN,
   DEFAULT_PAGE_HEIGHT,
@@ -33,6 +33,21 @@ import {
 import { BalloonAppendix } from "./balloon-appendix.js";
 import type { MarkupTexts } from "./markup-texts.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
+import {
+  canSplitParagraph,
+  createPageSplitRest,
+  newPageSplitId,
+  notesInLines,
+  PAGE_SECTION_GROUP_ATTRIBUTE,
+  PAGE_SPLIT_ATTRIBUTE,
+  PAGE_SPLIT_NOTES_ATTRIBUTE,
+  PAGE_SPLIT_REST_ATTRIBUTE,
+  PAGE_TOP_SPACE_ATTRIBUTE,
+  pageBreakLine,
+  paragraphLines,
+  placePageSplits,
+  type ParagraphLines,
+} from "./page-split.js";
 import { startSpan, timed } from "./timing.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
@@ -150,6 +165,17 @@ export interface MeasuredBlock {
   isPageBreak: boolean;
   /** Whether the block's top margin is Word paragraph space-before; see `hasParagraphSpacing` */
   isWordParagraph?: boolean;
+  /** One page's lines of a paragraph split in place (`PaginationOptions.splitParagraphsInPlace`). */
+  pagePart?: {
+    /** The split's id. */
+    id: string;
+    /** The whole paragraph, its lines, and the line this part begins with. */
+    source: HTMLElement;
+    lines: ParagraphLines;
+    from: number;
+    /** The part ends at its page's foot: it does not split again. */
+    ends: boolean;
+  };
 }
 
 /**
@@ -402,6 +428,12 @@ export interface PaginationOptions {
    * entry points opt in explicitly.
    */
   fragmentParagraphs?: boolean;
+  /**
+   * Where `fragmentParagraphs` would split a body paragraph of plain text into an element per page, keep it one
+   * element with its later lines laid on the next page (page-split.ts): the editor's page view, where a paragraph
+   * is one editable element. Default false; without effect when `fragmentParagraphs` is set.
+   */
+  splitParagraphsInPlace?: boolean;
   /**
    * Put each line's glyphs on Word's baseline once the pages are laid out (issue #942), moving
    * them with relative positioning so no line box changes. Defaults to false for direct
@@ -1031,6 +1063,11 @@ export class PaginationEngine {
   private commentColumnWidthPt: number;
   private commentColumnGapPt: number;
   private fragmentParagraphs: boolean;
+  private splitParagraphsInPlace: boolean;
+  /** The lines of each paragraph split in place in this pass, by the split's id. */
+  private pageSplits = new Map<string, ParagraphLines>();
+  /** Whether the lines of the page being filled run beside nothing, and those at the top of the next one neither. */
+  private inPlaceSplitFits: (sectionIndex: number) => boolean = () => true;
   private alignBaselines: boolean;
   private deferFragmentIdentities: boolean;
   private bodyBudgetReductionsPt: Readonly<Record<number, number>>;
@@ -1152,6 +1189,7 @@ export class PaginationEngine {
       throw new RangeError("commentColumnGapPt must be a finite non-negative number");
     }
     this.fragmentParagraphs = options.fragmentParagraphs ?? false;
+    this.splitParagraphsInPlace = !this.fragmentParagraphs && (options.splitParagraphsInPlace ?? false);
     this.alignBaselines = options.alignBaselinesToWord ?? false;
     this.deferFragmentIdentities = options.deferFragmentIdentities ?? false;
     this.bodyBudgetReductionsPt = options.bodyBudgetReductionsPt ?? {};
@@ -1289,6 +1327,7 @@ export class PaginationEngine {
     this.commentReturnLinks = [];
     this.pendingFootnoteContinuation = null;
     this.markupBalloons = undefined;
+    this.pageSplits.clear();
     this.preparedRunningStories.clear();
     this.bodySectionDimensions.clear();
     const pages: PageInfo[] = [];
@@ -1561,6 +1600,9 @@ export class PaginationEngine {
       try { timed("pass:comment-overflow", () => this.appendCommentOverflow(pages)); }
       finally { this.fragmentParagraphs = bodyFragmentation; }
     }
+
+    // Every page stands where it will: the lines of a paragraph split in place can go to theirs.
+    if (this.pageSplits.size > 0) timed("pass:page-splits", () => placePageSplits(this.containerElement, this.pageSplits));
 
     // Hide staging after measurement
     this.stagingElement.style.display = "none";
@@ -3355,44 +3397,9 @@ export class PaginationEngine {
     return this.isWordParagraphElement(element) || this.isBorderGroup(element);
   }
 
-  /**
-   * The extra leading an auto line-spacing multiple puts below the text of a laid-out paragraph's
-   * last line. Word puts that leading below the text (issue #908), and a page's last line needs
-   * only its text height: the leading may run past the bottom margin (issue #1571). Only text the
-   * converter's lift holds at the top of its line box qualifies; a run laid out with CSS's split
-   * leading would paint below its text height, and pictures, bottom borders and padding keep the
-   * full line. The smallest run bounds the leading below every run's text. Word centres a grid
-   * line's text instead, so half of that line's extra height lies below its text (#1551). Mixed text's
-   * line metrics carry their own lines, of which only a grid line's leading qualifies.
-   */
+  /** The leading a laid-out paragraph's last line lets run past the page's foot (see `trailingLeadingPx`). */
   private lastLineTrailingLeadingPt(paragraph: HTMLElement): number {
-    const style = this.view.getComputedStyle(paragraph);
-    const multiple = parseFloat(style.getPropertyValue("--docx-auto-line-spacing"));
-    const grid = parseFloat(style.getPropertyValue("--docx-line-grid")) > 0;
-    if (!(multiple > 1 || grid) || !this.isWordParagraphElement(paragraph) || paragraph.querySelector("img, svg")
-      || parseFloat(style.paddingBottom) > 0 || parseFloat(style.borderBottomWidth) > 0) return 0;
-    const metric = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-line-metric]")).at(-1);
-    if (metric) return metric.dataset.docxLineMetric === "grid" && isMixedLineMetric(metric)
-      ? pxToPt((Number(metric.dataset.docxLineGrid) - Number(metric.dataset.docxLineNatural)) / 2) : 0;
-    let leading = Infinity;
-    let checked: Element | null = null;
-    const walker = this.document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
-    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      if (!/\S/.test(text.textContent ?? "")) continue;
-      let run = text.parentElement!;
-      while (run !== paragraph && run.parentElement !== paragraph) run = run.parentElement!;
-      if (run === checked) continue;
-      checked = run;
-      const runStyle = this.view.getComputedStyle(run);
-      const height = parseFloat(runStyle.lineHeight);
-      const native = grid ? parseFloat((run as HTMLElement).style.getPropertyValue("--docx-word-native-height")) : NaN;
-      const natural = native > 0 ? native : height / multiple;
-      // The lift is `top: (natural - height) / 2`, or none in a grid line; anything else leaves the text elsewhere.
-      if (!(native > 0 || multiple > 1) || runStyle.position !== "relative"
-        || !(Math.abs(parseFloat(runStyle.top) - (native > 0 ? 0 : (natural - height) / 2)) < 0.01)) return 0;
-      leading = Math.min(leading, native > 0 ? (height - natural) / 2 : height - natural);
-    }
-    return Number.isFinite(leading) ? pxToPt(leading) : 0;
+    return this.isWordParagraphElement(paragraph) ? pxToPt(trailingLeadingPx(paragraph)) : 0;
   }
 
   /**
@@ -3447,7 +3454,11 @@ export class PaginationEngine {
   ): HTMLElement {
     const clone = block.element.cloneNode(true) as HTMLElement;
     // A last line that fits only by its text height ends the block there; its leading runs past.
-    if (this.droppedLeadingPt(block, availablePt) > 0) {
+    if (block.pagePart) {
+      // (a paragraph split in place goes on past the page's foot; the room for its last lines is a box of its own)
+      if (clone.hasAttribute(PAGE_SPLIT_REST_ATTRIBUTE) && this.droppedLeadingPt(block, availablePt) > 0)
+        clone.style.height = `${ptToPx(this.fitHeightPt(block))}px`;
+    } else if (this.droppedLeadingPt(block, availablePt) > 0) {
       clone.style.setProperty("--docx-word-text-height", `${this.fitHeightPt(block)}pt`);
       clone.style.height = "var(--docx-word-text-height)";
     }
@@ -3459,6 +3470,8 @@ export class PaginationEngine {
       clone.style.maxHeight = "";
     }
     if (this.shouldSuppressPageTopSpacing(block, isFirstOnPage, pageInSection)) {
+      // (the lines of a split paragraph can come to stand above it: its space is back then)
+      if (this.splitParagraphsInPlace) clone.setAttribute(PAGE_TOP_SPACE_ATTRIBUTE, clone.style.getPropertyValue("margin-top"));
       clone.style.setProperty("margin-top", "0", "important");
     }
     return clone;
@@ -3483,6 +3496,7 @@ export class PaginationEngine {
       } else {
         if (!group || section.marginLeft !== groupLeft || section.contentWidth !== groupWidth) {
           group = this.document.createElement('div');
+          group.setAttribute(PAGE_SECTION_GROUP_ATTRIBUTE, '');
           group.style.width = `${section.contentWidth}pt`;
           group.style.marginLeft = `${section.marginLeft - dims.marginLeft}pt`;
           host.appendChild(group);
@@ -5131,6 +5145,110 @@ export class PaginationEngine {
   }
 
   /**
+   * Splits a body paragraph for a page view that keeps it one element (`splitParagraphsInPlace`), by the rules of
+   * `tryFragmentParagraph`: the first part is the whole paragraph, counted by the lines that stay on this page, the
+   * second an empty box that keeps the room of the others on the next. `placePageSplits` parts the lines at the end.
+   * Beside a picture or a frame, on either page, the paragraph stays whole.
+   */
+  private splitParagraphInPlace(
+    block: MeasuredBlock,
+    dims: PageDimensions,
+    availableHeightPt: number,
+    effectiveMarginTopPt: number,
+    notesStart: ((footnoteIds: string[], headHeightPt: number) => boolean) | undefined,
+    preceding: readonly HTMLElement[],
+    relaxKeepLines: boolean,
+    relaxKeepWithNext: boolean,
+    freshPage: boolean,
+    aboveNotes: boolean,
+  ): MeasuredBlock[] | null {
+    const part = block.pagePart;
+    if (part?.ends || block.isPageBreak || (block.pageBreakBefore && !freshPage)
+      || (block.keepWithNext && !relaxKeepWithNext)
+      || (block.keepLines && !relaxKeepLines && !block.relaxedKeepLines)
+      || block.frameExtentPt || block.flowHeightPt !== undefined || block.clearancePt
+      || this.hasFlowExclusion(preceding) || !this.inPlaceSplitFits(block.sectionIndex)) return null;
+    const source = part?.source ?? block.element;
+    // (a block measured beside its page's floats is a detached copy: lay it out in the staging context)
+    const host = source.isConnected ? null : this.document.createElement("div");
+    const paragraph = host ? source.cloneNode(true) as HTMLElement : source;
+    if (host) {
+      host.style.cssText = `position:absolute;visibility:hidden;left:-9999px;width:${dims.contentWidth}pt`;
+      this.appendSectionContent(host, [paragraph], dims);
+      this.stagingElement.appendChild(host);
+    }
+    try {
+      if (!part && !canSplitParagraph(paragraph)) return null;
+      const lines = part && !host ? part.lines : paragraphLines(paragraph);
+      if (!lines) return null;
+      if (host) for (let line = 1; line < lines.count; line++) lines.top(line);
+      const from = part?.from ?? 0;
+      const notes = notesInLines(paragraph, lines).filter(note => note.line >= from);
+      const widowControl = paragraph.dataset.widowControl !== "false" && this.hasVisibleText(paragraph.textContent ?? "");
+      const leadingPt = block.trailingLeadingPt ?? 0;
+      const idsBefore = (line: number) => notes.filter(note => note.line < line).map(note => note.id);
+      const heightTo = (line: number) => pxToPt(lines.top(line) - lines.top(from));
+      // As the flow judges the first part when it places it: with its notes it takes its whole last line.
+      const fits = (line: number): boolean => {
+        const ids = idsBefore(line), height = heightTo(line);
+        const wholeLine = ids.length > 0 && (paragraph.dataset.widowControl !== "false" || this.compatibilityMode >= 15);
+        const dropped = wholeLine || (aboveNotes && this.compatibilityMode >= 15) ? 0 : leadingPt;
+        return effectiveMarginTopPt + Math.max(0, height - dropped) <= availableHeightPt
+          && (!notesStart || notesStart(ids, height));
+      };
+      const line = pageBreakLine(lines, from, ptToPx(availableHeightPt - effectiveMarginTopPt) + 0.01, ptToPx(leadingPt), widowControl, fits);
+      if (line === null) return null;
+
+      const id = part?.id ?? newPageSplitId();
+      this.pageSplits.set(id, lines);
+      const rest = (start: number, heightPt: number, marginBottomPt: number, noteIds: string[]): HTMLElement =>
+        createPageSplitRest(this.document, {
+          id, of: source.dataset.anchor ?? null, from: start, height: ptToPx(heightPt), marginBottom: `${ptToPx(marginBottomPt)}px`,
+          section: String(block.sectionIndex), widowControl: paragraph.dataset.widowControl, notes: noteIds,
+        });
+      let head: HTMLElement;
+      if (part) head = rest(from, heightTo(line), 0, idsBefore(line));
+      else {
+        head = block.element.cloneNode(true) as HTMLElement;
+        head.dataset.paginationSection = String(block.sectionIndex);
+        head.setAttribute(PAGE_SPLIT_ATTRIBUTE, id);
+        head.setAttribute(PAGE_SPLIT_NOTES_ATTRIBUTE, idsBefore(line).join(" "));
+      }
+      const tailHeightPt = pxToPt(lines.height - lines.top(line));
+      const common = {
+        sectionIndex: block.sectionIndex,
+        trailingLeadingPt: leadingPt,
+        keepLines: false,
+        relaxedKeepLines: relaxKeepLines || block.relaxedKeepLines,
+        relaxedKeepWithNext: relaxKeepWithNext,
+        pageBreakBefore: false,
+        isPageBreak: false,
+      };
+      return [{
+        ...common,
+        element: head,
+        // (a hair less, so no rounding sends to the next page what was found to fit here)
+        heightPt: Math.max(0, heightTo(line) - 0.001),
+        marginTopPt: block.marginTopPt,
+        marginBottomPt: 0,
+        keepWithNext: false,
+        isWordParagraph: block.isWordParagraph,
+        pagePart: { id, source, lines, from, ends: true },
+      }, {
+        ...common,
+        element: rest(line, tailHeightPt, block.marginBottomPt, notes.filter(note => note.line >= line).map(note => note.id)),
+        heightPt: tailHeightPt,
+        marginTopPt: 0,
+        marginBottomPt: block.marginBottomPt,
+        keepWithNext: block.keepWithNext,
+        pagePart: { id, source, lines, from: line, ends: false },
+      }];
+    } finally {
+      host?.remove();
+    }
+  }
+
+  /**
    * Splits a simple paragraph at the largest DOM Range endpoint that fits the
    * currently available body space. The caller then processes the tail normally,
    * allowing it to fragment again on later pages when necessary.
@@ -5147,14 +5265,18 @@ export class PaginationEngine {
     aboveNotes = false,
   ): MeasuredBlock[] | null {
     if (availableHeightPt <= effectiveMarginTopPt) return null;
-    if (block.element.localName === "div" || block.element.dataset.paginationCommentGroup === "true") {
-      return this.tryFragmentParagraphGroup(block, dims, head => effectiveMarginTopPt
-        + this.measureElement(head, dims, block.sectionIndex).heightPt <= availableHeightPt);
-    }
     // Keep-next is relaxed only for an oversized body paragraph on an empty page. Note,
     // cell and textbox callers of the shared Range gate retain their own keep policies.
     const relaxKeepWithNext = block.relaxedKeepWithNext === true || (freshPage
       && this.extractFootnoteRefs(block.element).every(id => this.footnoteRegistry.has(id)));
+    if (this.splitParagraphsInPlace && (block.pagePart || this.isWordParagraphElement(block.element))) {
+      return this.splitParagraphInPlace(block, dims, availableHeightPt, effectiveMarginTopPt, notesStart, preceding,
+        relaxKeepLines, relaxKeepWithNext, freshPage, aboveNotes);
+    }
+    if (block.element.localName === "div" || block.element.dataset.paginationCommentGroup === "true") {
+      return this.tryFragmentParagraphGroup(block, dims, head => effectiveMarginTopPt
+        + this.measureElement(head, dims, block.sectionIndex).heightPt <= availableHeightPt);
+    }
 
     // Continuations are detached Range clones. Validate their computed layout
     // in the same staging context used for measurement before splitting again.
@@ -5471,8 +5593,11 @@ export class PaginationEngine {
    * Extracts footnote reference IDs from an element.
    */
   private extractFootnoteRefs(element: HTMLElement): string[] {
+    // (a part of a paragraph split in place says which notes its own lines cite)
+    const ownNotes = (part: HTMLElement): string[] => (part.getAttribute(PAGE_SPLIT_NOTES_ATTRIBUTE) ?? "").split(" ").filter(Boolean);
+    if (element.hasAttribute(PAGE_SPLIT_NOTES_ATTRIBUTE)) return ownNotes(element);
     const refs = element.querySelectorAll<HTMLElement>("[data-footnote-id]");
-    const ids: string[] = [];
+    const ids = [...new Set(Array.from(element.querySelectorAll<HTMLElement>(`[${PAGE_SPLIT_REST_ATTRIBUTE}]`)).flatMap(ownNotes))];
     for (const ref of Array.from(refs)) {
       const id = ref.dataset.footnoteId;
       if (id && !ids.includes(id)) {
@@ -6872,6 +6997,11 @@ export class PaginationEngine {
       const prefix = pagePrefix(preceding, owner, physical);
       if (!hasExclusions && prefix.length === 0) return chain;
       return chain.map(source => {
+        // (a part of a paragraph split in place is as tall as its lines, whatever its element is)
+        if (source.pagePart) {
+          prefix.push(source.element);
+          return source;
+        }
         const element = source.element.cloneNode(true) as HTMLElement;
         this.prepareShapeClearance(element, page);
         element.dataset.paginationPhysicalPage = String(physical);
@@ -6922,6 +7052,12 @@ export class PaginationEngine {
     // cannot start below the picture goes to the next page.
     let pageFloatFloorPt = 0;
     const floatOverhangPt = () => Math.max(0, pageFloatFloorPt - (effectiveContentHeight - remainingHeight));
+    this.inPlaceSplitFits = (owner) => {
+      if (floatOverhangPt() > 0) return false;
+      const page = pageInSection(owner, pageNumber + 1);
+      return this.headerFramePrefix(dimensionsFor(owner), owner, page,
+        displayedPageNumber(owner, page, pageNumber + 1), pageNumber + 1).length === 0;
+    };
     // Place a block's lines: the flow moves on by them, a picture floated lower is remembered.
     const consumeBlock = (block: MeasuredBlock, marginTopPt: number) => {
       if (block.flowHeightPt !== undefined) pageFloatFloorPt = Math.max(pageFloatFloorPt,
@@ -7215,6 +7351,8 @@ export class PaginationEngine {
     // the same chain on every page beside a carried note.
     const retriedKeepChains = new Set<MeasuredBlock>();
     const releasedKeepPredecessors = new Set<MeasuredBlock>();
+    // Whether a body paragraph breaks across pages: into an element per page, or in place.
+    const splitsBody = this.fragmentParagraphs || this.splitParagraphsInPlace;
 
     for (let i = 0; i < blocks.length; i++) {
       this.checkpoint();
@@ -7348,7 +7486,7 @@ export class PaginationEngine {
       if (!pageHasOccupiedSpace && block.keepWithNext && startsKeepChain) {
         const chain = this.getKeepWithNextChain(blocks, i);
         const last = chain[chain.length - 1];
-        if (chain.length > 1 && this.fragmentParagraphs && last.keepLines
+        if (chain.length > 1 && splitsBody && last.keepLines
           && this.isWordParagraphElement(last.element)
           && this.collectNewFootnoteIds(chain, currentFootnoteIds).length > 0) {
           retriedKeepChains.add(sourceBlock);
@@ -7383,7 +7521,7 @@ export class PaginationEngine {
           // Once a note cited here has ended, Word may defer a later whole note while
           // keeping its short, kept citing chain here. A carried tail alone, or a note
           // already running on from this page, does not permit that deferral.
-          const canDeferChainNote = this.fragmentParagraphs
+          const canDeferChainNote = splitsBody
             && keepChain[keepChain.length - 1].keepLines
             && this.isWordParagraphElement(keepChain[keepChain.length - 1].element)
             && newChainFootnoteIds.length > 0 && currentPageHasFootnoteReference
@@ -7409,7 +7547,7 @@ export class PaginationEngine {
               continue;
             }
             const last = keepChain[keepChain.length - 1];
-            const canRelaxChain = this.fragmentParagraphs && last.keepLines
+            const canRelaxChain = splitsBody && last.keepLines
               && this.isWordParagraphElement(last.element) && newChainFootnoteIds.length > 0;
             const precedingNoteIds = this.collectNewFootnoteIds(keepChain.slice(0, -1), currentFootnoteIds);
             const fragmentLast = (chain: MeasuredBlock[], measured: { flowHeight: number; frameBottom: number }, available: number, band: number,
@@ -7418,10 +7556,15 @@ export class PaginationEngine {
               const last = chain[chain.length - 1];
               if (measured.frameBottom > available) return null;
               const beforeLastHeight = measured.flowHeight - flowHeightOf(last);
-              return this.tryFragmentParagraph(last, dimensionsFor(last.sectionIndex), available - beforeLastHeight, 0,
+              // (the chain is judged again with the first part in it, by its whole last line)
+              const inPlace = this.splitParagraphsInPlace;
+              const fragments = this.tryFragmentParagraph(inPlace ? { ...last, trailingLeadingPt: 0 } : last,
+                dimensionsFor(last.sectionIndex), available - beforeLastHeight, 0,
                 (ids, headHeight) => chainNotesStart(Math.max(beforeLastHeight + headHeight, measured.frameBottom, floatFloorPt), band, payload, closed,
                   [...new Set([...precedingNoteIds, ...ids])].filter(id => !currentFootnoteIds.includes(id)), width),
                 [...preceding, ...chain.slice(0, -1).map(item => item.element)]);
+              if (inPlace && fragments) fragments[1].trailingLeadingPt = last.trailingLeadingPt;
+              return fragments;
             };
             const fragments = fragmentLast(keepChain, currentChain, currentAvailableHeight, remainingHeight, {
               footnoteIds: currentFootnoteIds,
@@ -7483,7 +7626,7 @@ export class PaginationEngine {
 
       // After a newly split note, body text resumes on the page where that note ends.
       // Keep-chain handling above records its retry before this page turn.
-      if (this.fragmentParagraphs && nextPageContinuation && currentContent.length > 0) {
+      if (splitsBody && nextPageContinuation && currentContent.length > 0) {
         finishPage(block.sectionIndex);
         i--;
         continue;
@@ -7677,7 +7820,7 @@ export class PaginationEngine {
           const table = this.blockTable(block.element);
           const turnHelps = noteBandWith(blockSpaceWithoutFootnotes) - currentFootnoteHeight
             < freshBlockPageBodyHeight * MAX_FOOTNOTE_AREA_RATIO;
-          if ((this.fragmentParagraphs || table) && turnHelps && !this.notesCanStartOnPage(newFootnoteIds,
+          if ((splitsBody || table) && turnHelps && !this.notesCanStartOnPage(newFootnoteIds,
             noteBandWith(blockSpaceWithoutFootnotes), noteWidth, notePayload,
             laterNotesClosed(), noteStartMemo)) {
             const fragments = this.tryFragmentParagraph(
@@ -7697,7 +7840,7 @@ export class PaginationEngine {
               i--;
               continue;
             }
-            const canMoveWhole = this.isWordParagraphElement(block.element) || (table
+            const canMoveWhole = this.isWordParagraphElement(block.element) || block.pagePart !== undefined || (table
               && this.notesCanStartOnPage(newFootnoteIds, freshBlockPageBodyHeight - freshBlockHeight,
               blockDimensions.contentWidth, { footnoteIds: [], continuation: null, partialFootnotes: [] }, false));
             // A preceding keep-with-next block belongs with the citation; the chain path owns it.

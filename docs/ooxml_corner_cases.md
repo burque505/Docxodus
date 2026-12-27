@@ -4420,7 +4420,7 @@ many of them longer than a third of a page, on 11pt Times New Roman body text.
 | Notes that begin on a later page than their citation | 1 of 94 | 23 | 0 |
 | Pages holding notes and no body text | 0 | 2 (pages 6, 7) | 0 |
 | Paginated view, total pages | 48 | 51 | 49 |
-| Paginated editor (never splits a paragraph), total pages | — | 53 | 54 |
+| Paginated editor (never split a paragraph then), total pages | — | 53 | 54 |
 
 Measured with #1130's 6pt spacing between notes in place. Without it these changes gave 48 pages,
 LibreOffice's count. LibreOffice lays out the same 6pt gaps, so they do not account for the
@@ -5383,7 +5383,7 @@ paragraph's properties the joined paragraph keeps:
 | Word | unmeasured |
 | LibreOffice | unmeasured |
 | Docxodus (`RevisionOps.MergeParagraphWithNext`) | P2's `w:pPr` (`right`), the surviving mark's |
-| Untracked `DocxSession.MergeParagraphs` | P1's formatting (`center`); P2's section boundary |
+| Untracked `DocxSession.MergeParagraphs` | P1's formatting (`center`); P2's section boundary; all of P2's when P1 is empty |
 
 The tracked merge does not depend on the answer. It writes P1's properties onto P2 as the editor's
 own `w:pPrChange`, and P1's mark formatting as the editor's `w:rPrChange` on P2's mark. The only
@@ -5410,9 +5410,29 @@ fold its own change into it, so one revision would record two edits, and a chang
 merge took back to its baseline would simply be gone. The one exception is the editor's own change
 that the merge takes back to its baseline, the Enter-then-Backspace case, which is resolved.
 
-Code: `DocxSession.MergeParagraphs`, `RefuseTrackedMerge`, `TrackMergedProperties`.
+An empty P1 is the exception to all of this. Joining a paragraph to the empty one before it takes the
+empty line away; the text keeps its own formatting. Measured in Word 16.0.20625, Backspace at P2's
+start and Delete in P1 alike:
+
+| P1 | P2 | Joined paragraph keeps |
+|---|---|---|
+| empty | text | P2's `w:pPr` |
+| text | text | P1's |
+| one no-break space | text | P1's (a no-break space is text) |
+| text | empty | P1's |
+| empty | empty | P2's |
+| empty, tracked, then accepted | text | P2's |
+
+`MergeParagraphs` does the same. It used to give P2 the empty paragraph's formatting: in a contract
+converted from HTML, a paragraph joined to the empty `HorizontalLine` paragraph above it took that
+paragraph's 6pt text and bottom rule. Under tracking an empty P1 records no property change on P2, so
+a pending property change on either paragraph no longer refuses the merge. P1's anchor survives, and
+its kind can change with P2's properties (`p` to `h` or `li`).
+
+Code: `DocxSession.MergeParagraphs`, `HoldsNothing`, `RefuseTrackedMerge`, `TrackMergedProperties`.
 Tests: `DocxSessionTrackedEditGapTests` (`TrackedMerge_*`, `TrackedSplitThenMerge_*`,
-`TrackedEnterAfterAHeadingThenBackspace_*`).
+`TrackedEnterAfterAHeadingThenBackspace_*`, `UntrackedMerge_IntoAnEmptyParagraph_*`),
+`DocxSessionMergeBoundaryTests`.
 
 ## Splitting a paragraph inside a field's result (issue #1313)
 

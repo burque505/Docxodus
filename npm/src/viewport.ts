@@ -49,6 +49,8 @@ export interface DocumentViewportOptions {
   fitToWidth?: boolean;
   /** Author-pinned zoom, applied on top of fit-to-width (which never magnifies past it). Default 1. */
   scale?: number;
+  /** Called after the zoom was applied: what was measured on screen before it no longer holds. */
+  onZoom?: () => void;
 }
 
 /** What page width leaves beside the page: about a scrollbar's width (see fitScaleNow). */
@@ -58,7 +60,8 @@ const PAGE_HEIGHT_SLACK_PX = 48;
 
 export class DocumentViewport {
   private host: HTMLElement;
-  private readonly options: Required<DocumentViewportOptions>;
+  private readonly options: Required<Omit<DocumentViewportOptions, "onZoom">>;
+  private readonly onZoom?: () => void;
   private root: HTMLElement | null = null;
   /** Natural page size in points — the widest section's PAGE box, which is what must fit, and
    *  the tallest page (for one page). */
@@ -81,6 +84,7 @@ export class DocumentViewport {
       fitToWidth: options.fitToWidth ?? true,
       scale: options.scale ?? 1,
     };
+    this.onZoom = options.onZoom;
   }
 
   /** Retarget the mounted document to an equivalent host after its DOM is adopted. */
@@ -177,6 +181,7 @@ export class DocumentViewport {
     this.applied = scale;
     applyZoom(this.root, scale, this.natural);
     this.publishSheetWidth(scale);
+    this.onZoom?.();
   }
 
   /** Publish the page's on-screen width so chrome docked OUTSIDE the zoomed sheet — the

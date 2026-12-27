@@ -23,6 +23,24 @@ import { drawLineNumbers, hasLineNumbers } from "./line-numbers.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
+import {
+  adoptPageSplitRests,
+  canSplitParagraph,
+  carryPageSplit,
+  hasPageSplits,
+  PAGE_SPLIT_ATTRIBUTE,
+  PAGE_SPLIT_OF_ATTRIBUTE,
+  PAGE_SPLIT_REST_ATTRIBUTE,
+  pageAt,
+  pageSplitKey,
+  pageSplitRestOn,
+  pageSplitRests,
+  pageSplitStart,
+  pagesWithSplits,
+  scrollPageSplit,
+  splitParagraphOf,
+  syncPageSplits,
+} from "./page-split.js";
 import { parseSectionDimensions } from "./page-geometry.js";
 import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
@@ -447,6 +465,12 @@ export interface DocxEditorOptions {
    */
   fit?: "width" | "page";
   /**
+   * In page view, let a paragraph that does not fit on its page run on to the next, as Word does: its later lines
+   * stand on the next page while it stays one editable block (page-split.ts). Default true. Off, every paragraph is
+   * whole on one page, and one longer than a page is cut off at its foot. See {@link DocxEditor.setSplitParagraphs}.
+   */
+  splitParagraphs?: boolean;
+  /**
    * Render docked Header/Footer editing bands around the body flow. Default FALSE — with it off
    * the editor's DOM is unchanged, so existing consumers are unaffected. When on, the body flow
    * is wrapped in a `.docx-body-flow` element that becomes the edit root, keeping band blocks out
@@ -588,8 +612,8 @@ export interface DocxEditorOpenAsyncOptions extends DocxEditorOptions {
 /** Options of {@link DocxEditor.mountPreview}. */
 /**
  * The pages {@link DocxEditor.pageMap} and {@link DocxEditor.updateFields} take page numbers from, laid out off
- * screen instead of read from the page view: `splitParagraphs` lets a paragraph run on to the next page, as Word
- * and a print of the document do (the page view never splits one); `trackedChanges` says whether the tracked
+ * screen instead of read from the page view: `splitParagraphs` lays the pages out as a print of the document does
+ * (a paragraph in one element per page, the baselines Word's); `trackedChanges` says whether the tracked
  * changes are drawn (absent: as the editor shows them).
  */
 export interface PageMapLayout {
@@ -606,6 +630,8 @@ export interface DocxEditorPreviewOptions {
   zoomLike?: DocxEditor | null;
   /** Page Width or One Page, when there is no `zoomLike` (see the editor's `fit` option). */
   fit?: "width" | "page";
+  /** As the editor's own `splitParagraphs` option. Default true. */
+  splitParagraphs?: boolean;
 }
 
 /**
@@ -3607,7 +3633,7 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   // A remount can detach the block between a caller's lookup and this call; addRange on a
   // detached node throws "the given range isn't in document".
   if (!sel || !el.isConnected) return;
-  el.focus();
+  const refocused = focusBlock(el);
   const range = document.createRange();
   // contentPositionIn clamps a past-end offset to the end of the last text node, and never
   // lands inside marker chrome or a field — the same rules every other offset helper uses.
@@ -3621,6 +3647,21 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   range.collapse(true);
   sel.removeAllRanges();
   sel.addRange(range);
+  if (refocused) scrollPageSplit(el, caretRect({ node: range.startContainer, offset: range.startOffset }), "nearest");
+}
+
+/** Focus a block, which brings it into view; one that runs on across pages can be taller than the view, so the caller
+ *  scrolls to the caret instead. True when the focus was elsewhere. */
+function focusBlock(el: HTMLElement): boolean {
+  const moves = el.ownerDocument.activeElement !== el;
+  el.focus({ preventScroll: el.hasAttribute(PAGE_SPLIT_ATTRIBUTE) });
+  return moves;
+}
+
+/** `scrollIntoView` for a block, or for the place `at` in it when it runs on across pages. */
+function scrollToBlock(el: HTMLElement, at: DomSelectionPoint | null, block: "nearest" | "center", smooth = false): void {
+  if (at && scrollPageSplit(el, caretRect(at), block, smooth)) return;
+  el.scrollIntoView({ block, ...(smooth ? { behavior: "smooth" as const } : {}) });
 }
 
 /** What Enter just before it moves into the new paragraph with the text after it, and what the caret goes before at the
@@ -3659,9 +3700,11 @@ function placeCaretAtStart(block: HTMLElement): void {
   if (!island || !parent || !selection || !block.isConnected || island.closest("ins")
     || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, island)) !== 0
     || livePictures(block).some(before) || liveFields(block).some(before)) return placeCaretAtOffset(block, 0);
-  block.focus();
+  const refocused = focusBlock(block);
   if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, island)))
     placeCaretAtOffset(block, 0);
+  if (refocused && selection.focusNode)
+    scrollPageSplit(block, caretRect({ node: selection.focusNode, offset: selection.focusOffset }), "nearest");
 }
 
 // ─── M5: formatting controls ────────────────────────────────────────────────
@@ -4056,11 +4099,12 @@ function unidOfAnchor(id: string): string | null {
 function selectRange(el: HTMLElement, start: number, length: number): void {
   const sel = typeof window !== "undefined" ? window.getSelection() : null;
   if (!sel || !el.isConnected) return;
-  el.focus();
+  const refocused = focusBlock(el);
   const range = contentRangeIn(el, start, length);
   if (!range) return;
   sel.removeAllRanges();
   sel.addRange(range);
+  if (refocused) scrollPageSplit(el, range.getClientRects()[0], "nearest");
 }
 
 // ─── Find painting ──────────────────────────────────────────────────────────
@@ -4376,6 +4420,7 @@ export class DocxEditor {
       columnWidth: options.columnWidth,
       fitToWidth: options.fitToWidth,
       scale: options.scale,
+      onZoom: () => this.queueSplitSync(),
     });
     // (before any mount: the pages are attached at the fitted zoom)
     if (options.fit === "width") this.viewport.fitPageWidth();
@@ -5029,6 +5074,7 @@ export class DocxEditor {
       scale: options.scale ?? 1,
       cssPrefix: "page-",
       fragmentParagraphs: false,
+      splitParagraphsInPlace: options.splitParagraphs ?? true,
       commentColumnPlacement: "margin",
       alignBaselinesToWord: false,
     });
@@ -5044,6 +5090,8 @@ export class DocxEditor {
       else viewport.setScale(like.requestedZoom);
     } else if (options.fit === "width") viewport.fitPageWidth();
     else if (options.fit === "page") viewport.fitOnePage();
+    // (at its zoom a line is not as tall, to the last fraction, as where the pages were laid out)
+    if (hasPageSplits(pageRoot)) syncPageSplits(pageRoot, null, { keepCaret: (move) => move(), near: () => true });
     return () => viewport.dispose();
   }
 
@@ -5062,6 +5110,7 @@ export class DocxEditor {
       columnWidth: options.columnWidth ?? "section",
       fitToWidth: options.fitToWidth ?? true,
       fit: options.fit,
+      splitParagraphs: options.splitParagraphs ?? true,
       headerFooter: options.headerFooter ?? false,
       blockDrag: options.blockDrag ?? false,
       trackedChanges: options.trackedChanges ?? TrackedChangeMode.Accept,
@@ -5534,6 +5583,16 @@ export class DocxEditor {
     this.commitTyping();
     this.options.paginated = value;
     this.remount();
+  }
+
+  /** Whether page view lets a paragraph run on across pages (the `splitParagraphs` option). A host that has to print
+   *  the page view's own pages turns it off for that: a printer's page takes nothing from the one before it. */
+  setSplitParagraphs(value: boolean): void {
+    this.assertOpen();
+    if (this.options.splitParagraphs === value) return;
+    if (this.options.paginated) this.commitTyping();
+    this.options.splitParagraphs = value;
+    if (this.options.paginated) this.remount();
   }
 
   /** The editor's current DOM (for inspection/tests). */
@@ -6496,11 +6555,13 @@ export class DocxEditor {
     target.className = "docx-body-flow";
     this.container.appendChild(target);
     // Fragmented paragraphs intentionally have only one addressable head and
-    // are therefore unsuitable for the editor's one-block editing model.
+    // are therefore unsuitable for the editor's one-block editing model: here a
+    // paragraph runs on across pages in place, as one block (page-split.ts).
     timed("mount:paginate", () => paginateHtml(fullHtml, target, {
       scale: this.options.scale,
       cssPrefix: "page-",
       fragmentParagraphs: false,
+      splitParagraphsInPlace: this.options.splitParagraphs,
       // The editor owns a separate comment gutter; keep its physical page substrate unchanged.
       commentColumnPlacement: "margin",
       // Moved glyph boxes would part from text typed into them.
@@ -6719,16 +6780,26 @@ export class DocxEditor {
   // ─── Page view: lay the pages out again when an edit overfills one ─────────
 
   private pageFitWatch: { observer: MutationObserver; timer: number; pointerDown: boolean;
-    onDown: () => void; onUp: () => void } | null = null;
+    onDown: () => void; onUp: () => void; schedule: () => void } | null = null;
   /** The overflow the last re-layout left (a block no page can hold): not laid out again for it. */
   private pageFitLeft: string | null = null;
+  /** What the last syncs of the paragraphs that run on across pages left to a re-layout: the first page, by index, one
+   *  could not settle, and the first it did not get to (-1: none). */
+  private splitUnsettled = -1;
+  private splitPending = -1;
+  private splitSyncFrame = 0;
+  /** Watches the paragraphs that run on across pages: any change of their height, whatever made it (formatting marks
+   *  shown, a font that came in), can move their lines to another page. */
+  private splitSizes: ResizeObserver | null = null;
+  private readonly watchedSplits = new Set<HTMLElement>();
 
   /**
    * Page view swaps an edited paragraph where it is and does not lay the pages out again, so
    * typing or Enter near a page's foot can push text past the page's text area, where it is cut
    * off. Watch the pages: once the edits pause, when a block that could start the next page
    * reaches past its page's text area, lay the whole document out again, keeping the caret and the
-   * scroll position. (An interim for laying out only the pages from the edit on.)
+   * scroll position. (An interim for laying out only the pages from the edit on.) The paragraphs that run on
+   * across pages, or now do, follow each edit at once, before it is painted (syncSplits).
    */
   private watchPageFit(pageRoot: HTMLElement): void {
     this.unwatchPageFit();
@@ -6740,10 +6811,13 @@ export class DocxEditor {
       onUp: () => { watch.pointerDown = false; },
       observer: new MutationObserver((records) => {
         // (the line-number layer and the gray field shading are drawn over the pages, not in them)
-        if (records.every((r) => (r.target.nodeType === 1 ? r.target as Element : r.target.parentElement)
-          ?.closest(".docx-line-numbers"))) return;
+        const targets = records.map((r) => r.target.nodeType === 1 ? r.target as Element : r.target.parentElement);
+        if (targets.every((el) => el?.closest(".docx-line-numbers"))) return;
+        const pages = new Set(targets.map((el) => el?.closest<HTMLElement>(".page-box")).filter((page) => !!page));
+        this.syncSplits(pageRoot, pages);
         schedule();
       }),
+      schedule: () => schedule(),
     };
     const schedule = (): void => {
       window.clearTimeout(watch.timer);
@@ -6758,12 +6832,120 @@ export class DocxEditor {
     window.addEventListener("pointerup", watch.onUp);
     watch.observer.observe(pageRoot, { childList: true, subtree: true, characterData: true });
     this.pageFitWatch = watch;
+    this.splitUnsettled = this.splitPending = -1;
+    if (typeof ResizeObserver !== "undefined") this.splitSizes = new ResizeObserver(() => this.queueSplitSync());
+    this.watchSplitSizes(pageRoot);
+    // (as for the break labels: the fonts can still be coming in, and asking restyles the document)
+    window.requestAnimationFrame(() => window.setTimeout(() => {
+      pageRoot.ownerDocument.fonts?.ready.then(() => { if (this.editRoot === pageRoot) this.queueSplitSync(); });
+    }, 0));
+  }
+
+  /**
+   * Keep the paragraphs that run on across pages in step with the text on `pages` (null: on every page), before the
+   * browser paints: see `syncPageSplits`. What it leaves waits for the re-layout after the typing pauses. `all`: also
+   * the pages out of sight.
+   */
+  private syncSplits(pageRoot: HTMLElement, pages: ReadonlySet<HTMLElement> | null, all = false): void {
+    if (!this.options.splitParagraphs || !this.options.paginated || this.closed || !pageRoot.isConnected) return;
+    const scroller = this.scroller();
+    const isPage = !scroller || scroller === document.scrollingElement;
+    const top = isPage ? 0 : scroller.getBoundingClientRect().top;
+    const height = isPage ? window.innerHeight : scroller.clientHeight;
+    // (a line that goes to the next page while it is typed takes the view along)
+    const caret = this.caretPoint();
+    const was = caret && pageRoot.contains(caret.node) && document.activeElement?.contains(caret.node) ? caretRect(caret) : null;
+    const { unsettled, pending, changed } = timed("refit:sync-splits", () => syncPageSplits(pageRoot, pages, {
+      keepCaret: (move) => this.movePageBlocks(move),
+      near: (page) => {
+        if (all) return true;
+        const r = page.getBoundingClientRect();
+        return r.bottom > top - height && r.top < top + 2 * height;
+      },
+    }));
+    const first = (a: number, b: number): number => a < 0 ? b : b < 0 ? a : Math.min(a, b);
+    this.splitUnsettled = first(this.splitUnsettled, unsettled);
+    this.splitPending = first(this.splitPending, pending);
+    if (!changed) return;
+    this.pageFitWatch?.observer.takeRecords();    // (its own changes are no edit)
+    this.watchSplitSizes(pageRoot);
+    this.gutter?.schedule();
+    if (was && caret!.node.isConnected && was.bottom > top && was.top < top + height
+      && caretRect(caret!)?.top !== was.top) this.revealPoint(caret!, 0);
+  }
+
+  /** Sync the pages' paragraphs that run on in the next frame: the zoom, a font or the marks shown changed, not the text. */
+  private queueSplitSync(): void {
+    if (this.splitSyncFrame || this.closed || !this.options.paginated || typeof window === "undefined") return;
+    this.splitSyncFrame = window.requestAnimationFrame(() => {
+      this.splitSyncFrame = 0;
+      const pageRoot = this.editRoot;
+      if (this.closed || !this.pageFitWatch || !pageRoot.isConnected) return;
+      const pages = pagesWithSplits(pageRoot);
+      if (pages.size === 0) return;
+      this.syncSplits(pageRoot, pages);
+      if (this.splitUnsettled >= 0 || this.splitPending >= 0) this.pageFitWatch.schedule();
+    });
+  }
+
+  private watchSplitSizes(pageRoot: HTMLElement): void {
+    if (!this.splitSizes) return;
+    const now = new Set(Array.from(pageRoot.querySelectorAll<HTMLElement>(`[${PAGE_SPLIT_ATTRIBUTE}]`)));
+    for (const el of this.watchedSplits) if (!now.has(el)) { this.splitSizes.unobserve(el); this.watchedSplits.delete(el); }
+    for (const el of now) if (!this.watchedSplits.has(el)) { this.splitSizes.observe(el); this.watchedSplits.add(el); }
+  }
+
+  /** Run `move`, which puts blocks on another page: the block with the caret keeps the focus and its selection, and
+   *  leaving its place is not leaving it (nothing is committed). */
+  private movePageBlocks(move: () => void): void {
+    const selection = window.getSelection();
+    const focused = document.activeElement as HTMLElement | null;
+    const ends = selection && selection.rangeCount > 0
+      ? { anchor: selection.anchorNode, anchorOffset: selection.anchorOffset, focus: selection.focusNode, focusOffset: selection.focusOffset } : null;
+    const replacing = this.replacing;
+    this.replacing = true;
+    try {
+      move();
+      if (focused && focused !== document.activeElement && focused.isConnected && this.container.contains(focused))
+        focused.focus({ preventScroll: true });
+      if (ends?.anchor?.isConnected && ends.focus?.isConnected
+        && (selection!.anchorNode !== ends.anchor || selection!.anchorOffset !== ends.anchorOffset
+          || selection!.focusNode !== ends.focus || selection!.focusOffset !== ends.focusOffset)) {
+        if (this.editableBlockOf(ends.anchor) === this.editableBlockOf(ends.focus))
+          selection!.setBaseAndExtent(ends.anchor, ends.anchorOffset, ends.focus, ends.focusOffset);
+        else setSelectionBetween({ node: ends.anchor, offset: ends.anchorOffset }, { node: ends.focus, offset: ends.focusOffset });
+      }
+    } finally { this.replacing = replacing; }
+  }
+
+  /** The page box `block` is on: for one that runs on across pages, the page its caret is on. */
+  private pageBoxOf(block: HTMLElement | null | undefined): HTMLElement | null {
+    if (!block?.hasAttribute(PAGE_SPLIT_ATTRIBUTE)) return block?.closest<HTMLElement>(".page-box") ?? null;
+    const sel = window.getSelection();
+    const caret = sel?.focusNode && block.contains(sel.focusNode) ? caretRect({ node: sel.focusNode, offset: sel.focusOffset }) : null;
+    return pageAt(block, caret ? (caret.top + caret.bottom) / 2 : block.getBoundingClientRect().top);
+  }
+
+  /** What the pages do not hold as they are now, as one key (see pageOverflow); null when they hold everything. */
+  private pageFitProblems(pageRoot: HTMLElement): string | null {
+    const over = DocxEditor.pageOverflow(pageRoot, this.options.splitParagraphs);
+    return this.splitUnsettled < 0 ? over : `${over ? `${over} ` : ""}${this.splitUnsettled}:split`;
+  }
+
+  /** After a layout of the pages: settle the paragraphs that run on across them, and remember what no layout can hold. */
+  private notePageFit(): void {
+    this.splitUnsettled = this.splitPending = -1;
+    this.syncSplits(this.editRoot, null, true);
+    this.pageFitLeft = this.pageFitProblems(this.editRoot);
   }
 
   private unwatchPageFit(): void {
     const watch = this.pageFitWatch;
     if (!watch) return;
     watch.observer.disconnect();
+    this.splitSizes?.disconnect();
+    this.splitSizes = null;
+    this.watchedSplits.clear();
     window.clearTimeout(watch.timer);
     this.container.removeEventListener("pointerdown", watch.onDown);
     window.removeEventListener("pointerup", watch.onUp);
@@ -6771,8 +6953,8 @@ export class DocxEditor {
   }
 
   /** Each block reaching past its page's text area that is not the first on that page (so the next
-   *  page could take it), as one key; null when every page holds its text. */
-  private static pageOverflow(pageRoot: HTMLElement): string | null {
+   *  page could take it), or that can run on to the next (`splits`), as one key; null when every page holds its text. */
+  private static pageOverflow(pageRoot: HTMLElement, splits: boolean): string | null {
     const over: string[] = [];
     const contents = Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-box .page-content"));
     contents.forEach((content, page) => {
@@ -6780,10 +6962,13 @@ export class DocxEditor {
       if (area.height === 0) return;
       for (const block of Array.from(content.querySelectorAll<HTMLElement>("[data-anchor]"))) {
         if (block.parentElement?.closest("[data-anchor]")) continue;    // (a cell's paragraph: its table counts)
+        if (block.hasAttribute(PAGE_SPLIT_ATTRIBUTE)) continue;    // (it runs on to the next page)
         const r = block.getBoundingClientRect();
-        if (r.height > 0 && r.bottom > area.bottom + 2 && r.top > area.top + 2)
+        if (r.height > 0 && r.bottom > area.bottom + 2 && (r.top > area.top + 2 || (splits && canSplitParagraph(block))))
           over.push(`${page}:${block.getAttribute("data-anchor") ?? ""}`);
       }
+      const rest = content.querySelector<HTMLElement>(`[${PAGE_SPLIT_REST_ATTRIBUTE}]`);
+      if (rest && rest.getBoundingClientRect().bottom > area.bottom + 2) over.push(`${page}:${rest.getAttribute(PAGE_SPLIT_OF_ATTRIBUTE)}+`);
     });
     return over.length > 0 ? over.join(" ") : null;
   }
@@ -6815,7 +7000,13 @@ export class DocxEditor {
 
   /** Lay the pages out again when an edit has overfilled one (see {@link watchPageFit}). */
   private refitPages(pageRoot: HTMLElement): void {
-    const overflow = DocxEditor.pageOverflow(pageRoot);
+    // The pages the syncs left, or did not get to, as they are now.
+    const left = [this.splitUnsettled, this.splitPending].filter((i) => i >= 0);
+    if (left.length > 0) {
+      this.splitUnsettled = this.splitPending = -1;
+      this.syncSplits(pageRoot, new Set(Array.from(pageRoot.querySelectorAll<HTMLElement>(":scope > .page-box")).slice(Math.min(...left))), true);
+    }
+    const overflow = this.pageFitProblems(pageRoot);
     if (!overflow || overflow === this.pageFitLeft) return;
     const keep = this.selectionDocumentRange();    // (commits typing in progress)
     const scroller = this.scroller();
@@ -6836,9 +7027,15 @@ export class DocxEditor {
     if (keep && hadFocus) {
       this.blockOfAnchor(keep.startAnchorId)?.focus({ preventScroll: true });
       this.placeCaretAt(keep);
-      this.activeBlock?.scrollIntoView({ block: "nearest" });
     }
-    this.pageFitLeft = DocxEditor.pageOverflow(this.editRoot);
+    this.notePageFit();
+    if (keep && hadFocus && this.activeBlock) scrollToBlock(this.activeBlock, this.caretPoint(), "nearest");
+  }
+
+  /** The selection's moving end, or null without one. */
+  private caretPoint(): DomSelectionPoint | null {
+    const sel = window.getSelection();
+    return sel?.focusNode ? { node: sel.focusNode, offset: sel.focusOffset } : null;
   }
 
   /**
@@ -6870,7 +7067,19 @@ export class DocxEditor {
     this.unitCache.useContext(key);
     if (this.unitCache.size === 0) return this.noSlice("nothing kept");
     const indexOf = new Map(units.map((u, i) => [unidOf(u.id), i]));
-    // A page's body units, first and last by plan index (null: one the plan does not have).
+    // A page that begins with the rest of a paragraph can be laid out from there on, but not when that paragraph alone
+    // fills it, or more: then the page the paragraph begins on is laid out too.
+    for (;;) {
+      const rest = pageSplitRestOn(boxes[p]!);
+      const paragraph = rest ? splitParagraphOf(pageRoot, rest) : null;
+      const from = paragraph ? boxes.indexOf(paragraph.closest<HTMLElement>(".page-box")!) : p;
+      if (!rest || from < 0 || from >= p) break;
+      const fits = rest.getBoundingClientRect().bottom <= rest.closest(".page-content")!.getBoundingClientRect().bottom + 2;
+      if (fits && boxes[p]!.querySelector(".page-content [data-anchor]")) break;
+      p = from;
+    }
+    // A page's body units, first and last by plan index (null: one the plan does not have). A page a paragraph begun
+    // before it fills whole has none of its own: `first` is past `last`, that paragraph.
     const span = (box: HTMLElement): { first: number; last: number } | null => {
       let first = Infinity, last = -1;
       for (const el of Array.from(box.querySelectorAll<HTMLElement>(".page-content [data-anchor]"))) {
@@ -6881,6 +7090,10 @@ export class DocxEditor {
         if (i === undefined) return null;
         first = Math.min(first, i);
         last = Math.max(last, i);
+      }
+      if (last < 0) {
+        const of = indexOf.get(pageSplitRestOn(box)?.getAttribute(PAGE_SPLIT_OF_ATTRIBUTE) ?? "");
+        if (of !== undefined) return { first: of + 1, last: of };
       }
       return last < 0 ? null : { first, last };
     };
@@ -6932,6 +7145,7 @@ export class DocxEditor {
     }
     // (the run's last page is its own: the section after it starts a new page)
     const totalPages = boxes.length;
+    const lead = pageSplitRestOn(boxes[p]!);
     const before = p > 0 ? boxes[p - 1]! : null;
     const slice = {
       startPage: Number(boxes[p]!.dataset.pageNumber ?? p + 1),
@@ -6989,9 +7203,14 @@ export class DocxEditor {
           scale: this.options.scale,
           cssPrefix: "page-",
           fragmentParagraphs: false,
+          splitParagraphsInPlace: this.options.splitParagraphs,
           commentColumnPlacement: "margin",
           alignBaselinesToWord: false,
-          prepareSource: (staging) => this.markStagedEditable(staging),
+          prepareSource: (staging) => {
+            this.markStagedEditable(staging);
+            // The room for the last lines of the paragraph begun on the page before stands above these units.
+            if (lead) staging.querySelector(`[data-section-index="${sectionIndex}"]`)?.prepend(lead.cloneNode(true));
+          },
           pageSlice: slice,
         }));
         const container = scratch.querySelector<HTMLElement>("#pagination-container, .page-container");
@@ -7001,13 +7220,14 @@ export class DocxEditor {
         throw err;
       }
       // The first new page from the last overfilled one on that ends where the old page of its
-      // number did. (Short of the section's end, the run's last page is not final: it may want
+      // number did, at the same line of a paragraph that runs on. (Short of the section's end, the run's last page is not final: it may want
       // blocks that follow it.)
       const spans = fresh.map((box) => span(box));
       const final = Math.min(toEnd ? spans.length : spans.length - 1, pages);
       let match = -1;
       for (let j = lastOverfilled - p; j < final; j++) {
-        if (spans[j] && spans[j]!.last === old[j]!.last) { match = j; break; }
+        if (spans[j] && spans[j]!.last === old[j]!.last
+          && pageSplitKey(fresh[j + 1]) === pageSplitKey(boxes[p + j + 1])) { match = j; break; }
       }
       if (match < 0 && toEnd) {
         // The run has more pages or fewer now: all of its new pages go in, and every later page
@@ -7032,7 +7252,9 @@ export class DocxEditor {
         scratch.remove();
         return this.noSlice("footnotes");
       }
+      const adopt = adoptPageSplitRests(pageRoot, boxes[p + match + 1], fresh[match + 1]);
       this.splicePages(pageRoot, boxes.slice(p, p + match + 1), fresh.slice(0, match + 1), units, indexOf);
+      adopt();
       scratch.remove();
       this.lastPageRebuild = { units: units.length, rendered, whole: false, pages: match + 1 };
       return true;
@@ -7057,7 +7279,7 @@ export class DocxEditor {
         .map((el) => el.getAttribute("data-anchor") ?? "");
       const text = (sel: string) => (box.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").trim();
       const d = box.dataset;
-      return [d.pageNumber, d.displayedPageNumber, d.sectionIndex, d.pageInSection,
+      return [d.pageNumber, d.displayedPageNumber, d.sectionIndex, d.pageInSection, pageSplitKey(box),
         anchors[0] ?? "-", anchors[anchors.length - 1] ?? "-", text(".page-header"), text(".page-footer")].join(" | ");
     });
   }
@@ -7416,6 +7638,7 @@ export class DocxEditor {
       }
       const lifted = this.options.paginated ? this.liftedDrawingsOf(oldEl) : [];
       oldEl.replaceWith(...newNodes);
+      if (first && this.options.paginated) carryPageSplit(oldEl, first);
       if (lifted.length > 0) this.reliftDrawings(lifted, newNodes);
       return true;
     } catch {
@@ -7915,7 +8138,10 @@ export class DocxEditor {
     prevId = this.syncBlock(prev, prevId);
     thisId = this.syncBlock(el, thisId);
     if (!prevId || !thisId) return;
-    const caret = (prev.textContent ?? "").length; // merge boundary
+    // The merge boundary, where the caret goes: the text the session holds (an empty paragraph shows a placeholder space
+    // that is no text of its own).
+    const caret = (this.sessionTextOf(prevId) ?? blockContentText(prev)).length;
+    const listItem = prevId.startsWith("li:"); // (an empty list item goes with the join: the list renumbers)
 
     const res = this.parseEdit(this.exports.DocxSessionBridge.MergeParagraphs(this.handle, prevId, thisId));
     if (!res.success) return;
@@ -7926,9 +8152,13 @@ export class DocxEditor {
     // border grouping — both need a whole-document re-render (caret at the merge boundary). So does a
     // tracked merge, which removes nothing: both paragraphs stay until the deleted paragraph mark
     // is accepted, so the second must not be dropped from the page.
-    if (this.affectsList(res) || wrappedInBorder || !res.removed?.length
+    if (this.affectsList(res) || listItem || wrappedInBorder || !res.removed?.length
       || this.spansPages(prev) || this.spansPages(el)) {
+      const inBand = this.isBandBlock(prev);
       this.refreshAfter(el, prevIdx, true);
+      // (joined, the paragraph runs on past the boundary)
+      const joined = this.editableList()[prevIdx];
+      if (res.removed?.length && !inBand && joined && this.anchorIdOf(joined) === merged.id) placeCaretAtOffset(joined, caret);
       this.options.onEdit?.({ anchorId: merged.id, unid: merged.unid });
       return;
     }
@@ -8931,7 +9161,7 @@ export class DocxEditor {
     }
     const fresh = this.swapBlock(el, unid, res.modified?.[0]);
     if (!fresh?.isConnected) return;
-    fresh.focus();
+    focusBlock(fresh);
     const after = fresh.ownerDocument.defaultView?.getSelection();
     if (after) collapseAtContentOffset(fresh, after, span.start + 1);
   }
@@ -9424,7 +9654,8 @@ export class DocxEditor {
     const live = block.isConnected ? block : this.editableBlockOf(point.node) ?? block;
     this.activeBlock = live;
     placeCaretAtOffset(live, offset);
-    (scrollTo ?? live).scrollIntoView({ block: scrollTo ? "start" : "nearest" });
+    if (scrollTo) scrollTo.scrollIntoView({ block: "start" });
+    else scrollToBlock(live, this.caretPoint(), "nearest");
   }
 
   /**
@@ -9441,6 +9672,14 @@ export class DocxEditor {
     if (this.options.paginated) {
       const seen = new Set<string>();
       for (const box of Array.from(root.querySelectorAll<HTMLElement>(".page-box:not([data-section-filler])"))) {
+        // (a paragraph that runs on from the page before in place: its first text here)
+        const rest = pageSplitRestOn(box);
+        const paragraph = rest ? splitParagraphOf(root, rest) : null;
+        const start = paragraph && body.includes(paragraph) ? pageSplitStart(paragraph, rest!) : null;
+        if (start) {
+          out.push({ point: start, box });
+          continue;
+        }
         const first = body.find((b) => box.contains(b));
         if (!first) continue;
         const unid = first.getAttribute("data-anchor") ?? "";
@@ -9649,7 +9888,7 @@ export class DocxEditor {
     // paragraph or line on the way does not pull the caret to its end for the rest of the run (issue #1940).
     const from = { node: sel.focusNode, offset: sel.focusOffset };
     const x = this.verticalColumn(from);
-    target.scrollIntoView({ block: "nearest" });
+    scrollToBlock(target, DocxEditor.blockEdge(target, !down), "nearest");
     const point = this.pointOnLineOf(target, from, down, x) ?? DocxEditor.blockEdge(target, !down);
     const offset = contentOffsetOf(target, point.node, point.offset);
     const unid = target.getAttribute("data-anchor");
@@ -9817,7 +10056,7 @@ export class DocxEditor {
       this.moveCaretTo(moved && this.editableBlockOf(moved.node) === block ? moved : DocxEditor.blockEdge(block, down));
       return true;
     }
-    next.scrollIntoView({ block: "nearest" });
+    scrollToBlock(next, DocxEditor.blockEdge(next, !down), "nearest");
     this.moveCaretTo(this.pointOnLineOf(next, ends.focus, down) ?? DocxEditor.blockEdge(next, !down));
     return true;
   }
@@ -10662,7 +10901,7 @@ export class DocxEditor {
       if (fresh && caret !== null) placeCaretPast(fresh, caret, islands);
     } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, islands);
     if (fresh && span) selectRange(fresh, span.start, span.length);
-    else if (caret === null) fresh?.focus();
+    else if (caret === null && fresh) focusBlock(fresh);
   }
 
   /**
@@ -11380,7 +11619,8 @@ export class DocxEditor {
       if (!fullId) return false;
       const res = this.parseEdit(bridge.SetTabStops(this.handle, fullId, json));
       if (!res.success) return false;
-      this.swapBlock(block, unid, res.modified?.[0])?.focus();
+      const fresh = this.swapBlock(block, unid, res.modified?.[0]);
+      if (fresh) focusBlock(fresh);
       return true;
     } finally {
       if (tx) bridge.CommitTransaction!(tx);
@@ -11536,7 +11776,7 @@ export class DocxEditor {
     if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
     const fresh = this.swapBlock(block, unid, res.modified?.[0]);
     if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    else if (fresh) focusBlock(fresh);
   }
 
   /** The effective character formatting where the selection starts (or at the caret): what a Font
@@ -11963,7 +12203,7 @@ export class DocxEditor {
     this.assertOpen();
     const code = "PAGE \\* MERGEFORMAT";
     const block = this.activeBlock;
-    const page = block?.closest<HTMLElement>(".page-box");
+    const page = this.pageBoxOf(block);
     const shown = page?.dataset.displayedPageNumber ?? page?.dataset.pageNumber ?? "1";
     const band = block && this.region ? this.region.bandOf(block) : null;
     const anchorId = block?.getAttribute("data-hf-anchor");
@@ -12247,7 +12487,6 @@ export class DocxEditor {
     }
     if (block) {
       this.activeBlock = block;
-      block.focus();
       if (restore) selectRange(block, restore.start, restore.length);
       else placeCaretAtOffset(block, caret ?? 0);
     }
@@ -12443,7 +12682,6 @@ export class DocxEditor {
     }
     if (block) {
       this.activeBlock = block;
-      block.focus();
       if (restore) selectRange(block, restore.start, restore.length);
       else placeCaretAtOffset(block, caret ?? 0);
     }
@@ -12537,7 +12775,6 @@ export class DocxEditor {
     const block = this.editableList()[index];
     if (block) {
       this.activeBlock = block;
-      block.focus();
       placeCaretAtOffset(block, blockContentText(block).length);
     }
     this.options.onEdit?.({ anchorId: current, unid: block?.getAttribute("data-anchor") ?? "" });
@@ -13155,7 +13392,7 @@ export class DocxEditor {
     const startBlock = this.blockOfAnchor(first.anchorId);
     const endBlock = this.blockOfAnchor(last.anchorId);
     if (!startBlock || !endBlock) return false;
-    startBlock.scrollIntoView({ block: "center" });
+    scrollToBlock(startBlock, contentPositionIn(startBlock, first.span.start), "center");
     if (startBlock === endBlock) {
       this.activeBlock = startBlock;
       selectRange(startBlock, first.span.start, last.span.start + last.span.length - first.span.start);
@@ -14096,7 +14333,7 @@ export class DocxEditor {
     this.remount();
     const el = unid ? this.container.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(unid)}"][contenteditable="true"]`) : null;
     if (!el) return;
-    el.scrollIntoView({ block: "nearest" });
+    scrollToBlock(el, DocxEditor.blockEdge(el, end), "nearest");
     this.activeBlock = el;
     const text = blockContentText(el);
     // An empty paragraph renders a placeholder space: selected, typing replaces it (a caret before
@@ -15263,6 +15500,8 @@ export class DocxEditor {
           else parts.set(source, [{ el, page }]);
         }
       }
+      // (the text before each piece of a paragraph in pieces)
+      const textBefore = new Map<HTMLElement, number>();
       for (const [source, list] of parts) {
         if (list.length < 2) continue;
         const unid = unids.get(source) ?? source.slice(source.lastIndexOf(":") + 1);
@@ -15270,7 +15509,17 @@ export class DocxEditor {
         let start = 0;
         for (let i = 0; i < list.length; i++) {
           if (i > 0 && start > 0) pages[`${unid}@${start}`] = list[i].page;
+          textBefore.set(list[i].el, start);
           start += blockContentText(list[i].el).length;
+        }
+      }
+      // A paragraph that runs on in place: the first text on each later page.
+      for (const el of Array.from(root.querySelectorAll<HTMLElement>(`[${PAGE_SPLIT_ATTRIBUTE}][data-anchor]`))) {
+        for (const rest of pageSplitRests(el)) {
+          const box = rest.closest<HTMLElement>(".page-box"), at = pageSplitStart(el, rest);
+          const page = box?.dataset.displayedPageNumber ?? box?.dataset.pageNumber;
+          const offset = at ? (textBefore.get(el) ?? 0) + contentOffsetOf(el, at.node, at.offset) : 0;
+          if (page && offset > 0) pages[`${el.getAttribute("data-anchor")}@${offset}`] = page;
         }
       }
     };
@@ -15293,6 +15542,7 @@ export class DocxEditor {
         scale: 1,
         cssPrefix: "page-",
         fragmentParagraphs: split,
+        splitParagraphsInPlace: !split && this.options.splitParagraphs,
         commentColumnPlacement: "margin",
         alignBaselinesToWord: split,
       });
@@ -15857,7 +16107,7 @@ export class DocxEditor {
     } else {
       selectRange(match.block, match.start, match.length);
     }
-    match.block.scrollIntoView({ block: "center", behavior: "smooth" });
+    scrollToBlock(match.block, contentPositionIn(match.block, match.start), "center", true);
   }
 
   /**
@@ -15894,7 +16144,7 @@ export class DocxEditor {
       sel?.removeAllRanges();
       sel?.addRange(activeRange);
     }
-    active.block.scrollIntoView({ block: "center", behavior: "smooth" });
+    scrollToBlock(active.block, contentPositionIn(active.block, active.start), "center", true);
   }
 
   /** Drop the find painting (closing the find bar, or committing a match to the caret). */
@@ -16536,7 +16786,7 @@ export class DocxEditor {
     if (!this.options.paginated) return null;
     const boxes = this.editRoot.querySelectorAll<HTMLElement>(".page-box:not([data-section-filler])");
     const total = boxes.length;
-    const box = this.activeBlock?.closest<HTMLElement>(".page-box");
+    const box = this.pageBoxOf(this.activeBlock);
     const page = box ? parseInt(box.dataset.pageNumber || "1", 10) : 1;
     return { page, total };
   }
@@ -16759,7 +17009,7 @@ export class DocxEditor {
   /** Put the caret in the header or footer (Word's "Go to Header / Go to Footer"). */
   goToHeaderFooter(which: BandWhich): boolean {
     this.assertOpen();
-    return this.region?.focusStory(which, this.activeBlock) ?? false;
+    return this.region?.focusStory(which, this.pageBoxOf(this.activeBlock) ?? this.activeBlock) ?? false;
   }
 
   /** Leave the header/footer and put the caret back in the body. */
@@ -18098,7 +18348,7 @@ export class DocxEditor {
     catch (err) { this.lastPageSliceSkip = `threw: ${err instanceof Error ? err.message : String(err)}`; }
     if (!sliced) return this.bail(`page view: ${shape}; slice: ${this.lastPageSliceSkip}`);
     this.verifySlice(pageRoot);
-    this.pageFitLeft = DocxEditor.pageOverflow(this.editRoot);
+    this.notePageFit();
     this.lastReconcileFallback = null;
     return true;
   }

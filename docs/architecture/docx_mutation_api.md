@@ -571,7 +571,7 @@ Each mutation reports which anchors it created, removed, or modified. This table
 | `DeleteBlock(fn)` / `DeleteBlock(en)` / `DeleteBlock(cmt)` | — | the definition anchor (and any cross-references it pointed at — those become "gone" but aren't separately addressed) | — | nearest stable ancestor in the body |
 | `InsertParagraph(p, pos, md)` | one anchor per new block | — | — | smallest enclosing common parent |
 | `SplitParagraph(p, offset)` | the **second** half | — | `p` (first half — convention) | enclosing parent |
-| `MergeParagraphs(a, b)`, untracked | — | `b` + descendants | `a` | `a` |
+| `MergeParagraphs(a, b)`, untracked | — | `b` + descendants | `a` (its kind can change when `a` was empty: the paragraph then keeps `b`'s properties) | `a` |
 | `MergeParagraphs(a, b)`, `RenderInline` | — | — (both stay until the deleted mark is accepted) | `a`, `b` (as re-projected: `b`'s kind can change) | `a` |
 | `ApplyFormat(p, span?, op)` | — | — | `p` | `p` |
 | `SetParagraphStyle(p, style)` | — | — | `p` (kind prefix may flip) | `p` |

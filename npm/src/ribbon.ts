@@ -85,6 +85,7 @@ import type { FormatOp, OutlineEntry, StyleDefinitionOp, StyleInfo } from "./typ
 import { Ruler, RULER_CSS } from "./ruler.js";
 import { TABLE_DIALOG_CSS, TABLE_DIALOG_HTML, TableDialog, type TableDialogResult, type TableDialogTab } from "./ribbon-table-dialog.js";
 import { PICTURE_DIALOG_CSS, PICTURE_DIALOG_HTML, PICTURE_MENU_HTML, PictureDialog, type PictureDialogResult, type PictureDialogTab } from "./ribbon-picture-dialog.js";
+import { partAt } from "./page-split.js";
 import { formatLength, parseLength } from "./ribbon-paragraph-dialog.js";
 import type { PageMapLayout, PictureInfo, PictureWrap, TextBoxInfo } from "./editor.js";
 import type { TextBoxFormat, TextBoxVerticalAnchor } from "./types.js";
@@ -3457,7 +3458,9 @@ class RibbonSurface implements RibbonEditor {
       this.focusRing.dataset.dxr = "focusring";
       this.element.appendChild(this.focusRing);
     }
-    const r = block.getBoundingClientRect();
+    // (of a paragraph that runs on across pages, the part with the caret)
+    const caret = doc.getSelection()?.rangeCount ? doc.getSelection()!.getRangeAt(0).getClientRects()[0] : undefined;
+    const r = partAt(block, caret ? (caret.top + caret.bottom) / 2 : block.getBoundingClientRect().top);
     const scale = block.offsetWidth > 0 ? r.width / block.offsetWidth : 1;
     // (the CSS outline's 2px offset and 2px width)
     const left = Math.min(r.left, r.left + hang * scale) - 4, top = r.top - 4;

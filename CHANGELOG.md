@@ -17,9 +17,11 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The ribbon's References tab puts each group's buttons in two rows, as Captions already did (fork, dAHKxodus): Table of contents, Footnotes and Footer fields now have one button in each row, so the tab is narrower and has room for more groups.
+- The editor's page view lets a paragraph run on to the next page, as Word does (fork, dAHKxodus). A paragraph that did not fit on its page moved whole to the next one, and one longer than a page was cut off at the page's foot, its remaining text neither shown nor reachable. Now the lines that fit stay and the others stand at the top of the next page (or pages), by the rules the printed pages follow: widow control, Keep lines together, Keep with next, and a footnote on the page that cites it. The paragraph stays one editable block: the caret, a selection, typing, Undo and Find go through the page boundary, and the lines move across it while typing. The page number shown is the caret's, Ctrl+Page Down goes to the first text on the next page, and line numbers and `pageMap()` (`"<unid>@<offset>"`) follow. Whole on one page as before: a paragraph with a picture or a text box in it, a bordered one, one beside a floating picture or a drop cap, one in a table cell or a text column. New option `splitParagraphs` (default true) and `setSplitParagraphs(value)`; `PaginationOptions.splitParagraphsInPlace` for `paginateHtml`.
 
 ### Fixed
 
+- Joining a paragraph to the empty one before it keeps the paragraph's own formatting, as in Word (fork, dAHKxodus): `DocxSession.MergeParagraphs`, Backspace at a paragraph's start and Delete in the empty one. The text took the empty paragraph's formatting, so a paragraph joined to an empty horizontal-line paragraph became small, with a rule under it. Under tracking the empty paragraph gives the next one no property change. The editor puts the caret at the join.
 - `TableOfAuthoritiesOptions.Hyperlinks` was documented as making each entry a hyperlink; in a `TOA` field its `\h` is Word's category heading. It is now the same option as `CategoryHeading`; the field written is unchanged. A quote in a `TOA` separator is written `\"`, as Word writes one, not turned into an apostrophe.
 
 ## [17.3.0] - 2026-12-20

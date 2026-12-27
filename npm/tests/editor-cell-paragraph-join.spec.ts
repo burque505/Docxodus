@@ -103,6 +103,36 @@ test('outside a table, Delete at a paragraph\'s end joins the next paragraph to 
   await expect.poll(texts).toEqual(['One', 'Two']);
 });
 
+test('Backspace at the start of a paragraph after an empty one takes the empty line away: its own formatting stays, the caret with it', async ({ page }) => {
+  await mount(page);
+  const blocks = page.locator(`${HOST} [data-anchor][contenteditable="true"]`);
+  await blocks.first().click();
+  await page.keyboard.type('Above');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Text');
+  // the empty one centered, the text right-aligned
+  const align = (index: number, value: string) => page.evaluate(({ index, value }) => {
+    const block = document.querySelectorAll<HTMLElement>('#cj-host [data-anchor][contenteditable="true"]')[index];
+    block.focus();
+    getSelection()!.collapse(block, 0);
+    (window as any).__ribbon.editor.setAlignment(value);
+  }, { index, value });
+  const state = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#cj-host [data-anchor][contenteditable="true"]'))
+    .map((b) => `${(b.textContent ?? '').replace(/\u00a0/g, ' ').trim()}|${getComputedStyle(b).textAlign}`));
+  await align(1, 'center');
+  await align(2, 'right');
+  await expect.poll(async () => (await state()).slice(1)).toEqual(['|center', 'Text|right']);
+  await blocks.nth(2).click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Backspace');
+  await expect.poll(async () => (await state()).slice(1)).toEqual(['Text|right']);
+  await page.keyboard.type('My ');
+  await expect.poll(async () => (await state()).slice(1)).toEqual(['My Text|right']);
+  for (let i = 0; i < 4 && (await state()).length < 3; i++) await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await state()).slice(1)).toEqual(['|center', 'Text|right']);
+});
+
 /** A document of four paragraphs: "Above", a lone tab, "Tail" and a tab, "Next". */
 function tabDocument(): Uint8Array {
   const body = '<w:p><w:r><w:t>Above</w:t></w:r></w:p>'
