@@ -3,7 +3,8 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
 // (dAHKxodus fork) Word's behaviour where upstream keeps the citation (#1924): a deletion that takes a note citation with
 // the text around it deletes the note, as Word does, in the same undo step; the notes left are numbered again. With
-// changes tracked the citation stays (the session would delete the note outright, untracked). Also: End goes past the
+// changes tracked the citation stays (the session would delete the note outright, untracked). A word deletion (Ctrl+Backspace,
+// Ctrl+Delete) stops at a citation and never takes it, however often it is pressed, tracked or not. Also: End goes past the
 // citations that end its line, and Ctrl+Z in the find bar's fields undoes in the document (one step after Replace all).
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -12,7 +13,7 @@ const citation = (id: number) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/>
 const note = (id: number, text: string) =>
   `<w:footnote w:id="${id}"><w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>${run(` ${text}`)}</w:p></w:footnote>`;
 
-function docx(body: string, notes: string): Uint8Array {
+function docx(body: string, notes: string, kind: 'footnote' | 'endnote' = 'footnote'): Uint8Array {
   const type = (part: string, kind: string) =>
     `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`;
   const rel = (id: string, kind: string, target: string) => `<Relationship Id="${id}" Type="${R_NS}/${kind}" Target="${target}"/>`;
@@ -20,16 +21,16 @@ function docx(body: string, notes: string): Uint8Array {
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
       + '<Default Extension="xml" ContentType="application/xml"/>' + type('document', 'document.main')
-      + type('styles', 'styles') + type('footnotes', 'footnotes') + '</Types>',
+      + type('styles', 'styles') + type(`${kind}s`, `${kind}s`) + '</Types>',
     '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rDoc', 'officeDocument', 'word/document.xml')}</Relationships>`,
     'word/_rels/document.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-      + rel('rStyles', 'styles', 'styles.xml') + rel('rNotes', 'footnotes', 'footnotes.xml') + '</Relationships>',
+      + rel('rStyles', 'styles', 'styles.xml') + rel('rNotes', `${kind}s`, `${kind}s.xml`) + '</Relationships>',
     'word/document.xml': `<w:document xmlns:w="${W_NS}"><w:body>${body}<w:sectPr/></w:body></w:document>`,
     'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
-    'word/footnotes.xml': `<w:footnotes xmlns:w="${W_NS}">`
-      + '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
-      + '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
-      + `${notes}</w:footnotes>`,
+    [`word/${kind}s.xml`]: `<w:${kind}s xmlns:w="${W_NS}">`
+      + `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}>`
+      + `<w:${kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`
+      + `${notes}</w:${kind}s>`,
   };
   return storedZip(Object.entries(parts).map(([name, value]) => ({ name, data: xml(value) })));
 }
@@ -77,18 +78,26 @@ function state(page: Page) {
       const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
       const saved = Object.keys(session.project().anchorIndex).filter((id) => /^(p|li):body:/.test(id)).map((id) =>
         Array.from(new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml').getElementsByTagNameNS(W, '*'))
-          .map((el) => el.localName === 't' ? el.textContent : el.localName === 'tab' ? '\t'
-            : el.localName === 'footnoteReference' ? `[${el.getAttributeNS(W, 'id')}]` : '').join(''));
+          .map((el) => el.localName === 't' ? el.textContent : el.localName === 'tab' ? '\t' : el.localName === 'br' ? '|'
+            : /^(foot|end)noteReference$/.test(el.localName) ? `[${el.getAttributeNS(W, 'id')}]` : '').join(''));
       return {
         saved,
-        notes: JSON.parse(w.Docxodus.DocxSessionBridge.ListNotes(w.editor.sessionHandle, false)).length,
-        shown: Array.from(document.querySelectorAll('[data-anchor] a.footnote-ref')).map((a) => a.textContent),
+        notes: [false, true].map((endnotes) =>
+          JSON.parse(w.Docxodus.DocxSessionBridge.ListNotes(w.editor.sessionHandle, endnotes)).length).reduce((a, b) => a + b),
+        shown: Array.from(document.querySelectorAll('[data-anchor] :is(a.footnote-ref, a.endnote-ref)')).map((a) => a.textContent),
         failures: w.failures.length,
       };
     } finally {
       session.close();
     }
   });
+}
+
+/** `state` once the focused paragraph has been left, and so committed, and the page has settled. */
+async function blurredState(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+  return state(page);
 }
 
 test('a selection holding a note citation, deleted, deletes the note; the next note is numbered 1; Ctrl+Z brings it back', async ({ page }) => {
@@ -110,8 +119,136 @@ test('with changes tracked, the citation stays', async ({ page }) => {
   await open(page, twoNotes(), { trackedChanges: 1, revisionAuthor: 'Reviewer' });
   await select(page, 'Lead', 'Lead Vis', 'Lead '.length, 'it tail', 'it'.length);
   await page.keyboard.press('Delete');
+  expect(await blurredState(page)).toMatchObject({ notes: 2, shown: ['1', '2'], failures: 0 });
+});
+
+// Measured in Word 16 (DeleteBackWord and DeleteWord, which Ctrl+Backspace and Ctrl+Delete are bound to): the key takes the
+// text up to the note's number and stops there; pressed again it takes nothing. (Word also takes the space before a word
+// Ctrl+Delete leaves nothing of; the editor leaves it, as it does away from a citation.) `caret` is a text and an offset
+// into the text node holding it; `typed`, what X typed next leaves. The caret stands beside the number then, but for
+// `away`, where another press would go on from the number.
+const cited = (before: string, after: string) => `${run(before)}${citation(1)}${after ? run(after) : ''}`;
+const wordDeletions: { name: string; lead: string; caret: [string, number]; key: string; presses: number; saved: string; typed: string; away?: boolean }[] = [
+  { name: 'Ctrl+Backspace after the rest of the word the number is in', lead: cited('Lead Vis', 'it tail'), caret: ['it tail', 2],
+    key: 'Control+Backspace', presses: 1, saved: 'Lead Vis[1] tail', typed: 'Lead Vis[1]X tail' },
+  { name: 'Ctrl+Delete before the word the number is in', lead: cited('Lead Vis', 'it tail'), caret: ['Lead Vis', 5],
+    key: 'Control+Delete', presses: 1, saved: 'Lead [1]it tail', typed: 'Lead X[1]it tail' },
+  { name: 'Ctrl+Delete before a word the number follows', lead: cited('Lead Visit', ' tail'), caret: ['Lead Visit', 5],
+    key: 'Control+Delete', presses: 1, saved: 'Lead [1] tail', typed: 'Lead X[1] tail' },
+  { name: 'Ctrl+Backspace before the number', lead: cited('Lead Visit', ' tail'), caret: ['Lead Visit', 10],
+    key: 'Control+Backspace', presses: 1, saved: 'Lead [1] tail', typed: 'Lead X[1] tail', away: true },
+  { name: 'Ctrl+Backspace at the start of the word after the number and a space', lead: cited('Lead Visit', ' tail'), caret: [' tail', 1],
+    key: 'Control+Backspace', presses: 1, saved: 'Lead Visit[1]tail', typed: 'Lead Visit[1]Xtail' },
+  { name: 'Ctrl+Backspace at the start of the sentence after the number', lead: cited('Lead visit.', ' Then more'), caret: [' Then', 1],
+    key: 'Control+Backspace', presses: 1, saved: 'Lead visit.[1]Then more', typed: 'Lead visit.[1]XThen more' },
+  { name: 'Ctrl+Backspace over the last word after the number, then the space', lead: cited('Lead Visit', ' tail'), caret: [' tail', 5],
+    key: 'Control+Backspace', presses: 2, saved: 'Lead Visit[1]', typed: 'Lead Visit[1]X' },
+  { name: 'Ctrl+Backspace over the whole text after the number', lead: cited('Lead Visit', 'tail'), caret: ['tail', 4],
+    key: 'Control+Backspace', presses: 1, saved: 'Lead Visit[1]', typed: 'Lead Visit[1]X' },
+  { name: 'Ctrl+Delete at the start of a paragraph of one word and its number', lead: cited('Lead', ''), caret: ['Lead', 0],
+    key: 'Control+Delete', presses: 1, saved: '[1]', typed: 'X[1]' },
+  { name: 'Ctrl+Backspace over a word of two runs after the number', lead: `${cited('Lead Visit', ' ta')}<w:r><w:rPr><w:b/></w:rPr><w:t>il</w:t></w:r>`,
+    caret: ['il', 2], key: 'Control+Backspace', presses: 2, saved: 'Lead Visit[1]', typed: 'Lead Visit[1]X' },
+  { name: 'Ctrl+Delete after a line break, before a word the number follows', lead: `${run('Lead')}<w:r><w:br/></w:r>${cited('Visit', ' tail')}`,
+    caret: ['Visit', 0], key: 'Control+Delete', presses: 1, saved: 'Lead|[1] tail', typed: 'Lead|X[1] tail' },
+  { name: 'Ctrl+Backspace after a word that follows a line break and the number', lead: `${run('Lead')}<w:r><w:br/></w:r>${citation(1)}${run('Visit tail')}`,
+    caret: ['Visit tail', 5], key: 'Control+Backspace', presses: 1, saved: 'Lead|[1] tail', typed: 'Lead|[1]X tail' },
+  { name: 'Ctrl+Backspace after a word between two numbers', lead: `${run('Lead')}${citation(1)}${run('Visit')}${citation(3)}${run(' tail')}`,
+    caret: ['Visit', 5], key: 'Control+Backspace', presses: 1, saved: 'Lead[1][3] tail', typed: 'Lead[1]X[3] tail' },
+];
+for (const [view, options] of [['flow view', {}], ['page view', { paginated: true }],
+  ['tracked', { trackedChanges: 1, revisionAuthor: 'Reviewer' }]] as const) {
+  for (const { name, lead, caret, key, presses, saved, typed, away } of wordDeletions) {
+    const numbers = lead.includes(citation(3)) ? ['1', '2', '3'] : ['1', '2'];
+    const document = () => docx(`<w:p>${lead}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`,
+      note(1, 'First note.') + note(2, 'Second note.') + (numbers.length > 2 ? note(3, 'Third note.') : ''));
+    test(`${name} stops at the number (${view})`, async ({ page }) => {
+      await open(page, document(), options);
+      await page.waitForFunction((text) => (window as any).block(text) !== undefined, caret[0]);
+      await select(page, caret[0], caret[0], caret[1]);
+      // Pressed twice more than it takes, it takes nothing more.
+      for (let i = 0; i < presses + (away ? 0 : 2); i++) await page.keyboard.press(key);
+      await page.keyboard.type('X');
+      await page.keyboard.press('Backspace');
+      expect(await blurredState(page)).toEqual({ saved: [saved, 'Next[2]'], notes: numbers.length, shown: numbers, failures: 0 });
+    });
+    test(`${name}: text typed next goes on the caret's side of the number (${view})`, async ({ page }) => {
+      await open(page, document(), options);
+      await page.waitForFunction((text) => (window as any).block(text) !== undefined, caret[0]);
+      await select(page, caret[0], caret[0], caret[1]);
+      for (let i = 0; i < presses; i++) await page.keyboard.press(key);
+      await page.keyboard.type('X');
+      expect(await blurredState(page)).toEqual({ saved: [typed, 'Next[2]'], notes: numbers.length, shown: numbers, failures: 0 });
+    });
+  }
+}
+
+// Whatever stands beside the number stays too. The browser's own deletion of `te` below took the tab or the merged link after
+// it, and the rest of the paragraph.
+const instruction = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const fieldChar = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const field = (code: string, result: string) => fieldChar('begin') + code + fieldChar('separate') + result + fieldChar('end');
+const mergedLink = (shown: string) => field(instruction(' HYPERLINK "') + field(instruction(' MERGEFIELD Url '), run('#merged')) + instruction('" '), shown);
+const link = (shown: string) => `<w:hyperlink w:anchor="there">${shown}</w:hyperlink>`;
+const neighbours: [string, string][] = [['another number', citation(3)], ['a field', field(instruction(' REF there '), run('7'))],
+  ['a link', link(run('Link'))], ['a link with a merged address', mergedLink(run('Here'))], ['a tab', tab], ['a line break', '<w:r><w:br/></w:r>']];
+for (const [view, options] of [['flow view', {}], ['page view', { paginated: true }]] as const) {
+  for (const [name, x] of neighbours) {
+    test(`a word deletion that stops at the number leaves ${name} beside it (${view})`, async ({ page }) => {
+      for (const [lead, at, key, taken] of [
+        [`${run('Lead Visit')}${citation(1)}${x}${run(' tail')}`, ['Lead Visit', 5], 'Control+Delete', 'Visit'],
+        [`${run('head ')}${x}${citation(1)}${run('Visit')}${run(' tail')}`, ['Visit', 5], 'Control+Backspace', 'Visit'],
+        [`${run('Lead ')}${link(run('Ga') + citation(1) + run('te'))}${x}${run(' tail')}`, ['te', 2], 'Control+Backspace', 'te'],
+        [`${run('Lead ')}${mergedLink(run('Ga') + citation(1) + run('te'))}${x}${run(' tail')}`, ['te', 2], 'Control+Backspace', 'te'],
+        [`${run('head ')}${x}${link(run('Ga') + citation(1) + run('te'))}${run(' tail')}`, ['te', 2], 'Control+Backspace', 'te'],
+      ] as [string, [string, number], string, string][]) {
+        const notes = name === 'another number' ? 3 : 2;
+        await open(page, docx(`<w:p>${lead}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`,
+          note(1, 'First note.') + note(2, 'Second note.') + (notes > 2 ? note(3, 'Third note.') : '')), options);
+        await page.waitForFunction((text) => (window as any).block(text) !== undefined, at[0]);
+        const before = await state(page);
+        await select(page, at[0], at[0], at[1]);
+        await page.keyboard.press(key);
+        expect(await blurredState(page)).toEqual({ ...before, saved: [before.saved[0].replace(taken, ''), 'Next[2]'], notes, failures: 0 });
+      }
+    });
+  }
+}
+
+test('Ctrl+Z after a word deletion that stopped at the number brings the text back', async ({ page }) => {
+  await open(page, twoNotes());
+  await select(page, 'Lead', 'it tail', 2);
+  await page.keyboard.press('Control+Backspace');
+  expect((await blurredState(page)).saved).toEqual(['Lead Vis[1] tail', 'Next[2]']);
+  await page.evaluate(() => (window as any).editor.undo());
+  await expect.poll(() => state(page)).toEqual({ saved: ['Lead Vis[1]it tail', 'Next[2]'], notes: 2, shown: ['1', '2'], failures: 0 });
+});
+
+test('a word deletion stops at an endnote\'s number too; a selection holding it deletes the note', async ({ page }) => {
+  const reference = (id: number) => citation(id).replace('footnoteReference', 'endnoteReference');
+  const endnote = (id: number, text: string) => note(id, text).replace(/footnote/g, 'endnote');
+  await open(page, docx(`<w:p>${run('Lead Visit')}${reference(1)}${run(' tail')}</w:p><w:p>${run('Next')}${reference(2)}</w:p>`,
+    endnote(1, 'First note.') + endnote(2, 'Second note.'), 'endnote'));
+  expect(await state(page)).toMatchObject({ saved: ['Lead Visit[1] tail', 'Next[2]'], notes: 2 });
+  await select(page, 'Lead', 'Lead Visit', 5);
+  await page.keyboard.press('Control+Delete');
+  await page.keyboard.press('Control+Delete');
+  expect(await blurredState(page)).toMatchObject({ saved: ['Lead [1] tail', 'Next[2]'], notes: 2, failures: 0 });
+  expect(await page.locator('[data-anchor] a.endnote-ref').count()).toBe(2);
+  await select(page, 'Lead', 'Lead ', 0, ' tail', 1);
+  await page.keyboard.press('Delete');
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  expect((await state(page)).notes).toBe(2);
+  await expect.poll(() => state(page)).toMatchObject({ saved: ['tail', 'Next[2]'], notes: 1 });
+});
+
+test('with changes tracked, a word deletion stops at a number before a shown deletion it does not reach', async ({ page }) => {
+  // `gone` is a tracked deletion just before the number: the browser's word runs into it, the key's does not.
+  const gone = '<w:del w:id="90" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>gone</w:delText></w:r></w:del>';
+  await open(page, docx(`<w:p>${run('Lead ')}${gone}${citation(1)}${run(' tail')}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`,
+    note(1, 'First note.') + note(2, 'Second note.')), { trackedChanges: 1, revisionAuthor: 'Reviewer' });
+  await select(page, 'Lead', ' tail', 1);
+  await page.keyboard.press('Control+Backspace');
+  expect(await blurredState(page)).toEqual({ saved: ['Lead [1]tail', 'Next[2]'], notes: 2, shown: ['1', '2'], failures: 0 });
 });
 
 test('End after a tab goes past the note citation that ends the line', async ({ page }) => {

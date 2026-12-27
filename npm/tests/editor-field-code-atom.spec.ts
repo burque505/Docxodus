@@ -665,6 +665,21 @@ async function selectTexts(page: Page, from: readonly [string, number], to: read
   }, { from, to });
 }
 
+/** Delete a link's display text on both sides of the note citation it holds, the words `before` and `after` it, leaving
+ *  the citation. (dAHKxodus fork) Without changes tracked each word goes by itself, by a word deletion, which stops at the
+ *  citation: a deleted selection holding it deletes the note too, as in Word (fork-word-notes.spec.ts). */
+async function deleteTextBesideCitation(page: Page, before: string, after: string, tracked: boolean) {
+  if (tracked) {
+    await selectTexts(page, [before, 0], [after, after.length]);
+    await page.keyboard.press('Backspace');
+    return;
+  }
+  await selectTexts(page, [after, after.length], [after, after.length]);
+  await page.keyboard.press('Control+Backspace');
+  await selectTexts(page, [before, 0], [before, 0]);
+  await page.keyboard.press('Control+Delete');
+}
+
 test.describe('a link built from a merged address keeps its address', () => {
   for (const tracked of [false, true]) {
     const suffix = tracked ? ' (tracked)' : '';
@@ -788,7 +803,11 @@ test.describe('a link built from a merged address keeps its address', () => {
         const pieces = () => page.evaluate(() => Array.from((window as any).block().querySelectorAll('a[href]:not(.footnote-ref)'),
           (a: HTMLElement) => [a.getAttribute('href'), a.querySelectorAll('[data-field="code"]').length]));
         expect(await pieces()).toEqual([['#merged', 1], ['#merged', 0]]);
-        await page.evaluate(({ from, to }) => {
+        // (dAHKxodus fork) Without changes tracked, a selection holding the citation would delete the note: see
+        // `deleteTextBesideCitation`.
+        const across = from < 3 && to > 3 && !tracked;
+        if (across) await deleteTextBesideCitation(page, 'Vis', 'it', tracked);
+        else await page.evaluate(({ from, to }) => {
           const block: HTMLElement = (window as any).block();
           block.focus();
           const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -801,7 +820,7 @@ test.describe('a link built from a merged address keeps its address', () => {
           window.getSelection()!.removeAllRanges();
           window.getSelection()!.addRange(range);
         }, { from, to });
-        await page.keyboard.press('Backspace');
+        if (!across) await page.keyboard.press('Backspace');
         expect(await saved(page)).toEqual({ text, failures: [] });
         expect(await fieldCount(page)).toBe(2);
         // The citation stays in the field's result: its run holds no text the edit takes.
@@ -820,6 +839,22 @@ test.describe('a link built from a merged address keeps its address', () => {
               text: links.map((a) => a.textContent ?? '').join('').replace(/[\u200e\u200f]/g, '') };
           } finally { s.close(); }
         })).toEqual({ hrefs: ['#merged'], text: shown });
+      });
+    }
+
+    // (dAHKxodus fork) A word deletion stops at the citation, as Word's does, and pressed again takes nothing.
+    for (const [key, at, text] of [
+      ['Control+Backspace', ['it', 2], 'Lead #mergedVis tail'],
+      ['Control+Delete', ['Vis', 0], 'Lead #mergedit tail'],
+    ] as const) {
+      test(`${key} in the display text of a link stops at the note citation in it${suffix}`, async ({ page }) => {
+        await open(page, mergedLink, tracked, 'apart', 'Lead #mergedVis'.length);
+        await selectTexts(page, at, at);
+        await page.keyboard.press(key);
+        await page.keyboard.press(key);
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await fieldCount(page)).toBe(2);
+        expect((await savedLinkParagraph(page)).cited).toEqual([true]);
       });
     }
 
@@ -914,6 +949,8 @@ test.describe('a link built from a merged address keeps its address', () => {
       ['a link right after it whose address starts the same', twoPartLink + otherPath, ['Lead #host-pathVis'.length],
         async () => {}, '1. Lead #host-path#host-otherhere tailX'],
     ] as const) {
+      // (dAHKxodus fork) Without changes tracked, a selection taking two citations deletes both notes, as in Word.
+      if (!tracked && how.startsWith('a selection')) continue;
       test(`text typed in a list item after all of the display text of a link with a note citation is deleted, ${how}${suffix}`,
         async ({ page }) => {
           await open(page, fieldXml, tracked, 'apart', [...notes]);
@@ -926,8 +963,7 @@ test.describe('a link built from a merged address keeps its address', () => {
             w.item = w.block();
             w.citations = w.item.querySelectorAll('a.footnote-ref, a.endnote-ref').length;
           });
-          await selectTexts(page, ['Vis', 0], ['it', 2]);
-          await page.keyboard.press('Backspace');
+          await deleteTextBesideCitation(page, 'Vis', 'it', tracked);
           await act(page);
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -954,8 +990,7 @@ test.describe('a link built from a merged address keeps its address', () => {
         });
         await selectTexts(page, ['Lead', 0], ['Lead', 5]);
         await page.keyboard.press('Delete');
-        await selectTexts(page, ['Vis', 0], ['it', 2]);
-        await page.keyboard.press('Backspace');
+        await deleteTextBesideCitation(page, 'Vis', 'it', tracked);
         expect(await page.evaluate(() => !(window as any).block().querySelector('a[href] [data-field="code"] ~ [data-field="code"]')))
           .toBe(true);
         await selectTexts(page, ['here', 0], ['here', 4]);
@@ -1406,10 +1441,8 @@ test.describe('a link built from a merged address keeps its address', () => {
     test(`text typed after the citation of the first of two links left showing only their note citations${suffix}`,
       async ({ page }) => {
         await open(page, mergedLink + harbor, tracked, 'apart', ['Lead #mergedVis'.length, 'Lead #mergedVisit#harborGa'.length]);
-        await selectTexts(page, ['Vis', 0], ['it', 2]);
-        await page.keyboard.press('Backspace');
-        await selectTexts(page, ['Ga', 0], ['te', 2]);
-        await page.keyboard.press('Backspace');
+        await deleteTextBesideCitation(page, 'Vis', 'it', tracked);
+        await deleteTextBesideCitation(page, 'Ga', 'te', tracked);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         await page.evaluate(() => {
           const block: HTMLElement = (window as any).block();
@@ -1437,8 +1470,7 @@ test.describe('a link built from a merged address keeps its address', () => {
         : 'at the start of the display text of a link right after one left showing only its note citation';
       test(`${key} ${how}${suffix}`, async ({ page }) => {
         await open(page, harbor + mergedLink, tracked, 'apart', 'Lead #harborGa'.length);
-        await selectTexts(page, ['Ga', 0], ['te', 2]);
-        await page.keyboard.press('Backspace');
+        await deleteTextBesideCitation(page, 'Ga', 'te', tracked);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         if (where === 'display text') await selectTexts(page, ['Visit', 0], ['Visit', 0]);
         else {

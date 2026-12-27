@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- In the editor, Ctrl+Backspace and Ctrl+Delete stop at a footnote's or endnote's number and never take it, as in Word (fork, dAHKxodus). The browser counts the number as part of the word it follows, or as a word of its own before a space, so Ctrl+Delete at the start of a cited word, or Ctrl+Backspace at the start of the word after a citation, took the number, and since the fork deletes a note with its number, the note's text too. Now the key takes the text up to the number, and pressed again takes nothing, with changes tracked or not. Deleting a selection that holds the number still deletes the note, as Word does.
 - Joining a paragraph to the empty one before it keeps the paragraph's own formatting, as in Word (fork, dAHKxodus): `DocxSession.MergeParagraphs`, Backspace at a paragraph's start and Delete in the empty one. The text took the empty paragraph's formatting, so a paragraph joined to an empty horizontal-line paragraph became small, with a rule under it. Under tracking the empty paragraph gives the next one no property change. The editor puts the caret at the join.
 - `TableOfAuthoritiesOptions.Hyperlinks` was documented as making each entry a hyperlink; in a `TOA` field its `\h` is Word's category heading. It is now the same option as `CategoryHeading`; the field written is unchanged. A quote in a `TOA` separator is written `\"`, as Word writes one, not turned into an apostrophe.
 

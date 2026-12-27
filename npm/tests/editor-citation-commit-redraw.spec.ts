@@ -8,6 +8,9 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 // numbers citations by pairing the page's with the session's notes in order, every later citation showed the number and
 // the link of the note before its own (issue #1940). Separately, a list item drawn again on its own in a package with no
 // styles part was numbered as if it were its list's second item.
+//
+// (dAHKxodus fork) A word deletion stops at a note citation, as Word's does, so here the citation never leaves the page:
+// Ctrl+Backspace takes the part of the word after it, and what follows must work as it does after any other edit.
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const citation = (id: number) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
@@ -99,7 +102,7 @@ async function caret(page: Page, text: string, nodeText: string, offset: number)
   await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
 }
 
-/** Ctrl+Backspace after `Visit`, the word that holds the first note's citation. */
+/** Ctrl+Backspace after `Visit`, the word that holds the first note's citation: `Vis` and the citation stay (fork). */
 async function deleteCitedWord(page: Page) {
   await caret(page, 'Lead', 'it tail', 'it'.length);
   await page.keyboard.press('Control+Backspace');
@@ -185,7 +188,7 @@ test('page view: after a word deletion holding a citation in a paragraph with a 
     return w.editor.replaceMatch(w.editor.find('Next')[0], 'Then', { focus: false });
   });
   expect({ replaced, saved: await savedTexts(page), failures: await page.evaluate(() => (window as any).failures.length) })
-    .toEqual({ replaced: true, saved: ['Lead [1] tail|More', 'Then[2]'], failures: 0 });
+    .toEqual({ replaced: true, saved: ['Lead Vis[1] tail|More', 'Then[2]'], failures: 0 });
 });
 
 test('page view: after a word deletion holding a citation in a paragraph with a page break, replaceAll replaces in the other paragraphs', async ({ page }) => {
@@ -225,7 +228,7 @@ test('page view: after a word deletion holding a citation in a paragraph with a 
   await page.keyboard.type('Z');
   const saved = { header: await savedTexts(page, 'hdr'), body: await savedTexts(page), notes: await savedTexts(page, 'fn') };
   expect({ replaced, leadCitations, ...saved }).toEqual({ replaced: true, leadCitations: 1, header: ['Final copy'],
-    body: ['Lead Z[1] tail|More', 'Next[2]'], notes: [' First note.', ' Second note.'] });
+    body: ['Lead Vis[1]Z tail|More', 'Next[2]'], notes: [' First note.', ' Second note.'] });
 });
 
 for (const [name, body] of [['in the header', 'Next'], ['in the body and the header', 'Draft next']] as const) {
@@ -242,7 +245,7 @@ for (const [name, body] of [['in the header', 'Next'], ['in the body and the hea
     const saved = { header: await savedTexts(page, 'hdr'), body: await savedTexts(page), notes: await savedTexts(page, 'fn') };
     expect({ count, leadCitations, ...saved }).toEqual({
       count: body === 'Next' ? 2 : 3, leadCitations: 1, header: ['Final and Final'],
-      body: ['Lead [1] tail|More', `${body.replace('Draft', 'Final')}[2]`], notes: [' First note.', ' Second note.'],
+      body: ['Lead Vis[1] tail|More', `${body.replace('Draft', 'Final')}[2]`], notes: [' First note.', ' Second note.'],
     });
   });
 }
@@ -280,7 +283,7 @@ test('after a word deletion holding a citation, Ctrl+Y with nothing to redo keep
   await deleteCitedWord(page);
   await page.keyboard.press('Control+y');
   await page.keyboard.type('Z');
-  expect(await savedTexts(page)).toEqual(['Lead Z[1] tail', 'Next[2]']);
+  expect(await savedTexts(page)).toEqual(['Lead Vis[1]Z tail', 'Next[2]']);
 });
 
 test('after a word deletion holding a citation, a replacement elsewhere that takes the focus selects it: text typed next replaces it', async ({ page }) => {
@@ -291,7 +294,7 @@ test('after a word deletion holding a citation, a replacement elsewhere that tak
     w.editor.replaceMatch(w.editor.find('Next')[0], 'Then', { focus: true });
   });
   await page.keyboard.type('Q');
-  expect(await savedTexts(page)).toEqual(['Lead [1] tail', 'Q[2]']);
+  expect(await savedTexts(page)).toEqual(['Lead Vis[1] tail', 'Q[2]']);
 });
 
 for (const paginated of [false, true]) {
@@ -300,6 +303,8 @@ for (const paginated of [false, true]) {
     // active block, or Ctrl+Z commits it instead of the typing over the replacement and takes back an older edit. In page
     // view, where the paragraph runs onto the next page, drawing it again redraws the page and the replacement with it,
     // which keeps its selection, so typing replaces it (review findings on the fix for #1940).
+    // (dAHKxodus fork) With the citation kept nothing is drawn again after the replacement: in page view the caret then
+    // stays in the paragraph it was in, as after any other edit, and typing goes there.
     const more = paginated ? pageBreak + run('More') : '';
     await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${more}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`),
       paginated);
@@ -309,7 +314,7 @@ for (const paginated of [false, true]) {
     const typed = await page.evaluate(() => (window as any).block('Q')?.textContent);
     await page.keyboard.press('Control+z');
     expect({ typed, saved: await savedTexts(page) })
-      .toEqual({ typed: 'Q2', saved: [paginated ? 'Lead [1] tail|More' : 'Lead [1] tail', 'Then[2]'] });
+      .toEqual({ typed: paginated ? expect.stringContaining('Lead') : 'Q2', saved: [paginated ? 'Lead Vis[1] tail|More' : 'Lead Vis[1] tail', 'Then[2]'] });
   });
 }
 
@@ -328,7 +333,7 @@ test('page view: after a word deletion holding a citation, a host that takes the
     w.editor.replaceAll('Next', 'Then');
     return document.activeElement?.id;
   });
-  expect({ focus, saved: await savedTexts(page) }).toEqual({ focus: 'host-input', saved: ['Lead [1] tail|More', 'Then[2]'] });
+  expect({ focus, saved: await savedTexts(page) }).toEqual({ focus: 'host-input', saved: ['Lead Vis[1] tail|More', 'Then[2]'] });
 });
 
 /** Type `text` into the empty paragraph, committing it in place with Ctrl+Y (`commit`) so the page keeps it as typed,
@@ -378,7 +383,7 @@ test('page view: replaceAll in typed text committed in place, after the page was
   await typeIntoEmptyThenDeleteCitedWord(page, 'foo bar baz', true);
   const count = await page.evaluate(() => (window as any).editor.replaceAll('baz', 'QUX', { focus: false }));
   expect({ count, saved: await savedTexts(page) })
-    .toEqual({ count: 2, saved: ['Lead [1] tail|More', 'foo bar QUX', 'Next[2] QUX end'] });
+    .toEqual({ count: 2, saved: ['Lead Vis[1] tail|More', 'foo bar QUX', 'Next[2] QUX end'] });
 });
 
 for (const headerOpen of [false, true]) {

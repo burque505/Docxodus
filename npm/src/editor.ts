@@ -1474,7 +1474,7 @@ function isGeneratedChrome(node: Node | null | undefined): boolean {
  * (the session already holds it as deleted, so that would only drop it from view); as in Word, a
  * character Backspace or Delete steps over it and removes the live character beyond it instead,
  * where that is safe (see `deleteLiveCharacterBeyond`). A word or line deletion that reaches one
- * is refused.
+ * is refused; one that stops at a note citation before it does not reach it (`shortOfCitation`).
  */
 function guardChromeDeletion(block: HTMLElement, ev: InputEvent): void {
   if (!ev.inputType.startsWith("delete")) return;
@@ -1484,9 +1484,7 @@ function guardChromeDeletion(block: HTMLElement, ev: InputEvent): void {
   if (selection && !selection.isCollapsed) return;
   const targets = typeof ev.getTargetRanges === "function" ? ev.getTargetRanges() : [];
   for (const target of targets) {
-    const range = block.ownerDocument.createRange();
-    range.setStart(target.startContainer, target.startOffset);
-    range.setEnd(target.endContainer, target.endOffset);
+    const range = shortOfCitation(block, ev) ?? liveRange(block, target);
     const reached = Array.from(islands).filter((island) => range.intersectsNode(island));
     if (reached.length > 0) {
       ev.preventDefault();
@@ -1496,6 +1494,58 @@ function guardChromeDeletion(block: HTMLElement, ev: InputEvent): void {
       return;
     }
   }
+}
+
+/** The range `target`, what the browser would take for a deletion, names in `block`'s document. */
+function liveRange(block: HTMLElement, target: StaticRange): Range {
+  const range = block.ownerDocument.createRange();
+  range.setStart(target.startContainer, target.startOffset);
+  range.setEnd(target.endContainer, target.endOffset);
+  return range;
+}
+
+/**
+ * (dAHKxodus fork) What a word or line deletion at the collapsed caret takes when the browser's would run over a note
+ * citation: what lies between the caret and the first citation on its way, which can be nothing; null when it meets
+ * none. Word's Ctrl+Backspace and Ctrl+Delete stop at a note's number and never take it, however often they are pressed.
+ * To the browser the number is part of the word it follows, or a word of its own before the space after it, so Ctrl+Delete
+ * at the start of a cited word, or Ctrl+Backspace at the start of the word after a citation, took the citation, and the
+ * note went with it (`citationsTakenOut`). A deleted selection holding a citation does delete the note, as in Word. A
+ * citation in a shown deletion is part of that deletion (see `guardChromeDeletion`).
+ */
+function shortOfCitation(block: HTMLElement, ev: InputEvent): Range | null {
+  const direction = /^delete(?:Word|SoftLine|HardLine)(Backward|Forward)$/.exec(ev.inputType)?.[1];
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const target = direction && typeof ev.getTargetRanges === "function" ? ev.getTargetRanges()[0] : undefined;
+  if (!target || !selection?.isCollapsed || !selection.rangeCount) return null;
+  const backward = direction === "Backward";
+  const caret = selection.getRangeAt(0), reach = liveRange(block, target);
+  const met = Array.from(block.querySelectorAll<HTMLElement>(NOTE_CITATION_SELECTOR)).filter((citation) =>
+    reach.intersectsNode(citation) && (caret.comparePoint(citation, 0) < 0) === backward
+      && !citation.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR));
+  const citation = backward ? met[met.length - 1] : met[0];
+  if (!citation) return null;
+  const short = caret.cloneRange();
+  if (backward) short.setStartAfter(citation);
+  else short.setEndBefore(citation);
+  return short;
+}
+
+/** (dAHKxodus fork) Have a word or line deletion that would run over a note citation stop at it (`shortOfCitation`). With
+ *  nothing before it that shows, the key does nothing, as right beside the citation (`deleteAdjacentFieldAtom`). What does
+ *  show goes by script, as an atom's box does: beside a citation in a link's text, the browser's own deletion of the text
+ *  after it took the tab or the link that followed, and the rest of the paragraph, too. */
+function stopAtCitation(block: HTMLElement, ev: InputEvent): void {
+  const short = ev.defaultPrevented ? null : shortOfCitation(block, ev);
+  if (!short) return;
+  ev.preventDefault();
+  if (!showsAnything(short.cloneContents())) return;
+  // Forward, the caret can be left between a line break and the citation, where it needs holding (`restoreCaretHolder`).
+  if (ev.inputType.endsWith("Forward")) deletionStarts.set(block, contentOffsetOf(block, short.startContainer, short.startOffset));
+  else deletionStarts.delete(block);
+  short.deleteContents();
+  collapseTo(block, short);
+  block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
 /**
@@ -2816,7 +2866,8 @@ function citationIdsIn(el: HTMLElement): string[] {
 const committedCitationIds = new WeakMap<HTMLElement, string[]>();
 
 /** (dAHKxodus fork) The notes whose citations an edit since `el`'s last commit took off the page: a selection holding a
- *  citation, deleted, deletes its note, as Word does (the session would keep the citation, and the page draw it again). */
+ *  citation, deleted, deletes its note, as Word does (the session would keep the citation, and the page draw it again).
+ *  A word deletion takes none: it stops at a citation, as Word's does (`stopAtCitation`). */
 function citationsTakenOut(el: HTMLElement): string[] {
   const left = citationIdsIn(el);
   return (committedCitationIds.get(el) ?? []).filter((id) => {
@@ -7592,6 +7643,7 @@ export class DocxEditor {
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       deleteAdjacentFieldAtom(el, ev as InputEvent);
+      stopAtCitation(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
       noteDeletionStart(el, ev as InputEvent);
     });

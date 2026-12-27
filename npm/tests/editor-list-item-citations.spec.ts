@@ -7,6 +7,8 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 // citations by pairing the page's boxes with the session's notes in order, so from then on every later citation showed
 // the number of the note before its own and linked to that note (issue #1924). A list item that lost a citation is now
 // drawn again too.
+// (dAHKxodus fork) The fork goes by Word instead: a word deletion stops at the citation, and a deleted selection holding it
+// deletes its note, the notes left numbered again. Either way the later citations keep showing their own notes.
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const citation = (id: number) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
@@ -106,31 +108,32 @@ async function afterTyping(page: Page) {
   });
 }
 
-// Each deletion and the first paragraph it leaves. Ctrl+Delete is the browser's own word deletion: on Windows Chromium's
-// takes the spaces after the word too, as Word does there; elsewhere it stops at the word's end.
-const deletions: [string, (page: Page) => Promise<void>, string][] = [
+// Each deletion, the first paragraph it leaves, and whether its note stays. (dAHKxodus fork) As in Word, a word deletion
+// stops at the citation, and a deleted selection holding the citation deletes the note; upstream takes the whole word and
+// shows the citation again.
+const deletions: [string, (page: Page) => Promise<void>, string, boolean][] = [
   ['Ctrl+Backspace after the word', async (page) => {
     await select(page, 'Lead', 'it tail', 'it'.length);
     await page.keyboard.press('Control+Backspace');
-  }, 'Lead [1] tail'],
+  }, 'Lead Vis[1] tail', true],
   ['a selection over the word, deleted', async (page) => {
     await select(page, 'Lead', 'Lead Vis', 'Lead '.length, 'it tail', 'it'.length);
     await page.keyboard.press('Delete');
-  }, 'Lead [1] tail'],
+  }, 'Lead  tail', false],
   ['Ctrl+Delete before the word', async (page) => {
     await select(page, 'Lead', 'Lead Vis', 'Lead '.length);
     await page.keyboard.press('Control+Delete');
-  }, process.platform === 'win32' ? 'Lead [1]tail' : 'Lead [1] tail'],
+  }, 'Lead [1]it tail', true],
 ];
 
 for (const listItem of [true, false]) {
-  for (const [name, remove, lead] of deletions) {
+  for (const [name, remove, lead, kept] of deletions) {
     test(`${listItem ? 'in a list item' : 'control: in a paragraph'}, ${name} holding a note citation keeps the notes numbered`, async ({ page }) => {
       await open(page, listItem);
       await remove(page);
       expect(await afterTyping(page)).toEqual({
-        leadCitations: 1,
-        nextCitation: { shows: '2', links: '#fn-2' },
+        leadCitations: kept ? 1 : 0,
+        nextCitation: { shows: kept ? '2' : '1', links: '#fn-2' },
         saved: [lead, 'NextX[2]'],
         failures: 0,
       });
