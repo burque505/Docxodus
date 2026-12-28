@@ -202,6 +202,8 @@ const LIST_FORMATS: readonly ListFormat[] = [
   "upperRomanParenthesis",
 ];
 const SECTION_STARTS = ["nextPage", "continuous", "evenPage", "oddPage", "nextColumn"] as const;
+/** Why a table command did nothing. */
+const CELLS_REFUSED = "the cells cannot be changed this way: there must be a table at the caret, its cells in line, and no changes tracked";
 const PAGE_SETUP_TWIPS = [
   "marginTopTwips", "marginBottomTwips", "marginLeftTwips", "marginRightTwips", "pageWidthTwips", "pageHeightTwips",
 ] as const;
@@ -758,8 +760,8 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   },
 
   // ── table ──
-  insertRow: { group: "table", description: "Insert a table row.", args: { where: "above|below" }, run: (e, a) => e.insertTableRow(a.oneOf("where", ["above", "below"] as const)) },
-  insertColumn: { group: "table", description: "Insert a table column.", args: { where: "left|right" }, run: (e, a) => e.insertTableColumn(a.oneOf("where", ["left", "right"] as const)) },
+  insertRow: { group: "table", description: "Insert a table row, or as many as there are rows selected.", args: { where: "above|below" }, run: (e, a) => e.insertTableRow(a.oneOf("where", ["above", "below"] as const)) },
+  insertColumn: { group: "table", description: "Insert a table column, or as many as there are columns selected.", args: { where: "left|right" }, run: (e, a) => e.insertTableColumn(a.oneOf("where", ["left", "right"] as const)) },
   wrapTableRow: {
     group: "table",
     description: "Add a row above the caret's row with before in its first cell and one below it with after, as one undo step; body goes in the caret's cell when it is empty.",
@@ -772,11 +774,31 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     args: { before: "string", after: "string", "body?": "string" },
     run: (e, a) => must(e.wrapTableColumn(a.string("before"), a.string("after"), a.optString("body") ?? ""), "wrapTableColumn", "the caret is not in a table"),
   },
-  deleteRow: { group: "table", description: "Delete the table row at the caret.", args: {}, run: (e) => e.deleteTableRow() },
-  deleteColumn: { group: "table", description: "Delete the table column at the caret.", args: {}, run: (e) => e.deleteTableColumn() },
+  deleteRow: { group: "table", description: "Delete the table row at the caret, or the rows selected.", args: {}, run: (e) => e.deleteTableRow() },
+  deleteColumn: { group: "table", description: "Delete the table column at the caret, or the columns selected.", args: {}, run: (e) => e.deleteTableColumn() },
+  insertCells: {
+    group: "table", description: "Insert as many cells as are selected (or one at the caret) before them, moving those right or down: Word's Insert Cells.",
+    args: { shift: "right|down" },
+    run: (e, a) => must(e.insertCells(a.oneOf("shift", ["right", "down"] as const)), "insertCells", CELLS_REFUSED),
+  },
+  deleteCells: {
+    group: "table", description: "Delete the cells selected (or the caret's), moving the rest of the row left or the cells below up: Word's Delete Cells.",
+    args: { shift: "left|up" },
+    run: (e, a) => must(e.deleteCells(a.oneOf("shift", ["left", "up"] as const)), "deleteCells", CELLS_REFUSED),
+  },
   mergeCells: {
-    group: "table", description: "Merge the cell at the caret with its neighbors (rows down, columns right).",
-    args: { rows: "number", columns: "number" }, run: (e, a) => e.mergeCells(a.number("rows"), a.number("columns")),
+    group: "table", description: "Merge the cells selected; or, given rows and columns, the cell at the caret with its neighbors (rows down, columns right).",
+    args: { "rows?": "number", "columns?": "number" },
+    run: (e, a) => {
+      const rows = a.optNumber("rows"), columns = a.optNumber("columns");
+      if (rows === undefined && columns === undefined) must(e.mergeCells(), "mergeCells", CELLS_REFUSED);
+      else e.mergeCells(rows, columns);
+    },
+  },
+  splitCells: {
+    group: "table", description: "Split the cell at the caret into rows by columns: Word's Split Cells. Several cells selected are merged first, or each is split with merge false.",
+    args: { rows: "number", columns: "number", "merge?": "boolean" },
+    run: (e, a) => must(e.splitCells(a.number("rows"), a.number("columns"), a.optBool("merge") ?? true), "splitCells", CELLS_REFUSED),
   },
   unmergeCells: { group: "table", description: "Split a merged cell back up.", args: {}, run: (e) => e.unmergeCells() },
   tableBorders: {
@@ -787,6 +809,18 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     group: "table", description: "Shade the cell, row, column or table (#RRGGBB; \"\" removes it).",
     args: { fill: "string", "scope?": "cell|row|column|table" },
     run: (e, a) => e.setCellShading(a.string("fill"), a.optOneOf("scope", ["cell", "row", "column", "table"] as const) ?? "cell"),
+  },
+  textDirection: {
+    group: "table", description: "Turn the text of the cells selected (or the caret's): across, down the cell (clockwise) or up it.",
+    args: { direction: "horizontal|down|up" },
+    run: (e, a) => must(e.setCellTextDirection(a.oneOf("direction", ["horizontal", "down", "up"] as const)), "textDirection", CELLS_REFUSED),
+  },
+  distributeRows: { group: "table", description: "Give the rows selected (or all the table's) one height.", args: {}, run: (e) => must(e.distributeTableRows(), "distributeRows", CELLS_REFUSED) },
+  distributeColumns: { group: "table", description: "Give the columns selected (or all the table's) one width.", args: {}, run: (e) => must(e.distributeTableColumns(), "distributeColumns", CELLS_REFUSED) },
+  autoFit: {
+    group: "table", description: "Word's AutoFit: columns as wide as their contents, the table as wide as the window (the page's text), or fixed column widths.",
+    args: { fit: "contents|window|fixed" },
+    run: (e, a) => must(e.autoFitTable(a.oneOf("fit", ["contents", "window", "fixed"] as const)), "autoFit", CELLS_REFUSED),
   },
   repeatHeaderRow: { group: "table", description: "Repeat the first row on every page (or not).", args: { on: "boolean" }, run: (e, a) => e.setRepeatHeaderRow(a.bool("on")) },
   deleteTable: { group: "table", description: "Delete the table at the caret.", args: {}, run: (e) => e.deleteTable() },

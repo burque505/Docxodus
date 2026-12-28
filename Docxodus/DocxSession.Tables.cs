@@ -468,8 +468,30 @@ public sealed partial class DocxSession
             Internal.RevisionOps.RenumberCopiedRevisions(clone, NextRevisionId);
             tc.Add(clone);
         }
-        tc.Add(new XElement(W.p));
+        tc.Add(NewParagraphLike(referenceCell));
         return tc;
+    }
+
+    /// <summary>An empty paragraph formatted like the last one of <paramref name="cell"/> (its style,
+    /// alignment, list and paragraph-mark formatting), as Word gives a new cell; without tracked
+    /// changes or a section break.</summary>
+    private static XElement NewParagraphLike(XElement cell)
+    {
+        var paragraph = new XElement(W.p);
+        if (cell.Elements(W.p).LastOrDefault()?.Element(W.pPr) is { } pPr)
+        {
+            var clone = new XElement(pPr);
+            clone.Elements().Where(e => e.Name == W.sectPr || e.Name == W.pPrChange).Remove();
+            if (clone.Element(W.rPr) is { } mark)
+            {
+                mark.Elements().Where(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom
+                    || e.Name == W.moveTo || e.Name == W.rPrChange).Remove();
+                if (!mark.HasElements) mark.Remove();
+            }
+            if (clone.HasElements) paragraph.Add(clone);
+        }
+        UnidHelper.AssignToSelfAndDescendants(paragraph);
+        return paragraph;
     }
 
     /// <summary>Insert a row before/after the row containing <paramref name="cellAnchorId"/>. The new
@@ -1086,16 +1108,7 @@ public sealed partial class DocxSession
         // A continuation cell stands for the whole run: walk up to the restart, then down through
         // every column-aligned continuation.
         var rows = tbl!.Elements(W.tr).ToList();
-        int r0 = rows.IndexOf(tr!), r1 = r0;
-        if (vMerge is not null)
-        {
-            while (r0 > 0 && VMergeRestart(AlignedCell(rows[r0], shape)!) == false
-                   && AlignedCell(rows[r0 - 1], shape) is { } up && VMergeRestart(up) is not null)
-                r0--;
-            while (r1 + 1 < rows.Count
-                   && AlignedCell(rows[r1 + 1], shape) is { } down && VMergeRestart(down) == false)
-                r1++;
-        }
+        var (r0, r1) = VerticalRun(rows, rows.IndexOf(tr!), shape);
 
         var before = CaptureTableMetadata(tbl);
         _history.RecordPreOp(TakeSnapshot());
@@ -1199,30 +1212,15 @@ public sealed partial class DocxSession
         if (ResolveCell(cellAnchorId, out _, out _, out _, out var tbl, out var target) is { } err)
             return err;
 
-        var before = Internal.TableGridModel.BuildMetadata(tbl!, AnchorForElement);
-        var grid = tbl!.Element(W.tblGrid);
-        int colCount = GridColumnCount(tbl);
+        int colCount = GridColumnCount(tbl!);
         if (widthsTwips is null || widthsTwips.Count != colCount || widthsTwips.Any(w => w <= 0))
             return EditResult.Fail(EditErrorCode.InvalidTableStyling,
                 $"widths must list one positive twip value per column ({colCount}); got {widthsTwips?.Count ?? 0}",
                 cellAnchorId);
 
-        var tracked = _trackedChanges == TrackedChangeMode.RenderInline;
-        var tableProperties = tbl.Element(W.tblPr);
-        var cellProperties = tbl.Descendants(W.tc).Select(cell => cell.Element(W.tcPr)).ToList();
-        if (RefuseNestedTrackedPropertyChange(
-                new[] { (grid, W.tblGridChange), (tableProperties, W.tblPrChange) }
-                    .Concat(cellProperties.Select(properties => (properties, W.tcPrChange))),
-                cellAnchorId) is { } pending)
-            return pending;
-        var oldGrid = tracked ? new XElement(grid ?? new XElement(W.tblGrid)) : null;
-        var oldTableProperties = tracked ? new XElement(tableProperties ?? new XElement(W.tblPr)) : null;
-        var oldCellProperties = tracked ? tbl.Descendants(W.tc).ToDictionary(cell => cell,
-            cell => new XElement(cell.Element(W.tcPr) ?? new XElement(W.tcPr))) : null;
-
-        _history.RecordPreOp(TakeSnapshot());
-        try
+        return ChangeTableWidths(tbl!, target!, cellAnchorId, () =>
         {
+            var grid = tbl!.Element(W.tblGrid);
             if (grid is null)
             {
                 grid = new XElement(W.tblGrid);
@@ -1258,19 +1256,45 @@ public sealed partial class DocxSession
             SetChildInOrder(tblPr,
                 new XElement(W.tblLayout, new XAttribute(W.type, "fixed")),
                 TblPrChildOrder);
+        });
+    }
+
+    /// <summary>Run <paramref name="change"/> on a table's grid, properties and cell widths as one undo
+    /// step; with changes tracked, record a property change on each of them that then differs.</summary>
+    private EditResult ChangeTableWidths(XElement tbl, AnchorTarget target, string cellAnchorId, Action change)
+    {
+        var before = Internal.TableGridModel.BuildMetadata(tbl, AnchorForElement);
+        var grid = tbl.Element(W.tblGrid);
+        var tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        var tableProperties = tbl.Element(W.tblPr);
+        var cellProperties = tbl.Descendants(W.tc).Select(cell => cell.Element(W.tcPr)).ToList();
+        if (RefuseNestedTrackedPropertyChange(
+                new[] { (grid, W.tblGridChange), (tableProperties, W.tblPrChange) }
+                    .Concat(cellProperties.Select(properties => (properties, W.tcPrChange))),
+                cellAnchorId) is { } pending)
+            return pending;
+        var oldGrid = tracked ? new XElement(grid ?? new XElement(W.tblGrid)) : null;
+        var oldTableProperties = tracked ? new XElement(tableProperties ?? new XElement(W.tblPr)) : null;
+        var oldCellProperties = tracked ? tbl.Descendants(W.tc).ToDictionary(cell => cell,
+            cell => new XElement(cell.Element(W.tcPr) ?? new XElement(W.tcPr))) : null;
+
+        _history.RecordPreOp(TakeSnapshot());
+        try
+        {
+            change();
 
             if (tracked)
             {
                 var author = _revisionAuthor ?? "docxodus";
                 var date = NextTrackedFormatRevisionDate();
-                TrackPropertyMutation(grid, oldGrid!, W.tblGridChange, author, date);
-                TrackPropertyMutation(tblPr, oldTableProperties!, W.tblPrChange, author, date);
+                TrackPropertyMutation(tbl.Element(W.tblGrid)!, oldGrid!, W.tblGridChange, author, date);
+                TrackPropertyMutation(GetOrCreateTblPr(tbl), oldTableProperties!, W.tblPrChange, author, date);
                 foreach (var pair in oldCellProperties!)
                     TrackPropertyMutation(GetOrCreateTcPr(pair.Key), pair.Value,
                         W.tcPrChange, author, date, W.cellIns, W.cellDel, W.cellMerge);
             }
 
-            return TableStyleResult(target!, CompleteTableMapping(before, tbl));
+            return TableStyleResult(target, CompleteTableMapping(before, tbl));
         }
         catch (Exception ex)
         {

@@ -1034,7 +1034,7 @@ export const RIBBON_HTML = `
     <span class="dxr-status" data-dxr="status" role="status" aria-live="polite">Booting WASM&#8230;</span>
   </div>
 
-  <div class="dxr-tabs" role="tablist">
+  <div class="dxr-tabs" role="tablist" data-docx-keep-cells>
     <button type="button" class="dxr-tab dxr-filetab" data-dxr="filebutton" aria-haspopup="menu" aria-expanded="false" title="File (Alt+F)">File</button>
     <button type="button" class="dxr-tab" role="tab" data-tab="home" aria-selected="true">Home</button>
     <button type="button" class="dxr-tab" role="tab" data-tab="insert" aria-selected="false">Insert</button>
@@ -1580,7 +1580,7 @@ export const RIBBON_HTML = `
     <!-- TABLE (contextual) ──────────────────────────────────────────────────
          Row/column editing lives here rather than in a floating toolbar: a docked
          contextual tab cannot overlap the cell you are editing. -->
-    <div class="dxr-panel" data-panel="table">
+    <div class="dxr-panel" data-panel="table" data-docx-keep-cells>
       <div class="dxr-group">
         <span class="dxr-glabel">Table</span>
         <div class="dxr-row">
@@ -1607,8 +1607,8 @@ export const RIBBON_HTML = `
       <div class="dxr-group">
         <span class="dxr-glabel">Merge</span>
         <div class="dxr-row">
-          <button type="button" data-tt="mergeRight" title="Merge this cell with the one to its right">Merge right</button>
-          <button type="button" data-tt="mergeDown" title="Merge this cell with the one below">Merge down</button>
+          <button type="button" data-tt="mergeRight" title="Merge this cell with the one to its right, or the cells selected">Merge right</button>
+          <button type="button" data-tt="mergeDown" title="Merge this cell with the one below, or the cells selected">Merge down</button>
           <button type="button" data-tt="unmerge" title="Split a merged cell back into its cells">Split</button>
         </div>
       </div>
@@ -2186,6 +2186,7 @@ export const RIBBON_OP_TEXTS = [
   "show markup", "paste HTML", "paste text", "find", "move caret", "delete paragraph",
   "select picture", "select text box", "text box format", "zoom", "outline view", "outline level",
   "move in outline", "expand", "collapse", "show level", "first line only", "show formatting",
+  "insert cells", "delete cells", "split cells", "text direction", "distribute rows", "distribute columns", "AutoFit",
 ] as const;
 
 /**
@@ -2207,6 +2208,8 @@ export const EXEC_OP_TEXTS: Readonly<Record<string, (typeof RIBBON_OP_TEXTS)[num
   pageNumbering: "page format", clearPageNumbering: "continue page numbering",
   goToHeaderFooter: "go to header or footer", closeHeaderFooter: "header/footer close", headerFooterOption: "header and footer options",
   insertRow: "insert row", insertColumn: "insert column", wrapTableRow: "insert row", wrapTableColumn: "insert column", deleteRow: "delRow", deleteColumn: "delCol",
+  insertCells: "insert cells", deleteCells: "delete cells", splitCells: "split cells", textDirection: "text direction",
+  distributeRows: "distribute rows", distributeColumns: "distribute columns", autoFit: "AutoFit",
   mergeCells: "merge cells", unmergeCells: "unmerge", tableBorders: "borders", deleteTable: "delTable",
   selectCells: "select cells", applyTableProperties: "table properties", cellAlignment: "cell alignment", rowOptions: "row options",
   trackChanges: "track changes", acceptAllChanges: "revision acceptall", rejectAllChanges: "revision rejectall",

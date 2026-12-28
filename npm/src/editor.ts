@@ -100,6 +100,7 @@ import type {
   SectionStart,
   StyleInfo,
   TableBorderSpec,
+  TableMetadataResult,
   TablePropertiesOp,
   TablePropertiesInfo,
   TableRowOptions,
@@ -136,6 +137,9 @@ import {
   CELL_SELECTED_CLASS, CELL_SELECTING_ATTR, TableGrid, TableHandle, cellHolds, commonTableCells, ensureCellSelectionStyles, ownCell,
   sameCell, type CellRect,
 } from "./cell-selection.js";
+import {
+  TableModel, drawnColumnWidths, evenRowHeight, fittedColumnWidths, type SplitCellsState, type TableArea, type TableMenuState,
+} from "./table-model.js";
 
 /** The subset of WASM bridge exports the editor needs (as exposed on `window.Docxodus`). */
 export interface DocxEditorExports {
@@ -372,6 +376,14 @@ export interface DocxEditorExports {
     /** Table cell structure and appearance (optional). */
     MergeCells?: (handle: number, cellAnchor: string, rowSpan: number, colSpan: number, content: string) => string;
     UnmergeCells?: (handle: number, cellAnchor: string) => string;
+    /** Single cells, their borders and text direction, AutoFit (optional: a dAHKxodus fork engine). */
+    GetTableMetadata?: (handle: number, tableAnchor: string) => string;
+    InsertCells?: (handle: number, cellAnchorsJson: string, shift: string) => string;
+    DeleteCells?: (handle: number, cellAnchorsJson: string, shift: string) => string;
+    SplitCell?: (handle: number, cellAnchor: string, rows: number, columns: number) => string;
+    SetCellBorders?: (handle: number, cellAnchorsJson: string, specJson: string) => string;
+    SetCellTextDirection?: (handle: number, cellAnchorsJson: string, direction: string) => string;
+    AutoFitTable?: (handle: number, cellAnchor: string, fit: string, widthsJson: string) => string;
     SetTableBorders?: (handle: number, cellAnchor: string, specJson: string) => string;
     SetCellShading?: (handle: number, cellAnchor: string, fill: string, scope: string) => string;
     SetRepeatHeaderRow?: (handle: number, cellAnchor: string, repeat: boolean) => string;
@@ -1346,6 +1358,8 @@ interface CrossBlockDragSelection {
   anchor: DomSelectionPoint;
   origin: HTMLElement;
   crossedBlockBoundary: boolean;
+  /** Begun beside a cell's text, where the browser selects nothing itself: selected here from the start. */
+  own?: boolean;
   focus: DomSelectionPoint | null;
   frame: number | null;
 }
@@ -4950,11 +4964,22 @@ export class DocxEditor {
     if (this.closed || !this.options.editable) return;
     if (this.textBoxMouseDown(event)) return;
     if (this.pictureMouseDown(event)) return;
+    if (event.button === 2) {
+      // A right click on the cells selected keeps them (and the caret, hidden in one of them) for its
+      // menu; anywhere else it ends the selection, as a click does.
+      const at = event.target instanceof Element ? event.target : null;
+      if (this.cellSel && at && this.cellSel.cells.some((cell) => cell.contains(at))) event.preventDefault();
+      else this.clearCellSelection();
+      return;
+    }
     if (event.button !== 0) return;
+    // The parts of the chrome marked so (the ribbon's Table tab and its dialogs) work on the cells
+    // selected: a click there leaves them.
+    if (this.cellSel && event.target instanceof Element && event.target.closest("[data-docx-keep-cells]")) return;
     // (a click ends a cell selection; Shift+click in the same table takes it to that cell)
     if (this.cellSel && !event.shiftKey) this.clearCellSelection();
     if (this.cellSel && event.shiftKey) {
-      const point = caretPointFromClient(document, event.clientX, event.clientY);
+      const point = this.mousePoint(event);
       const block = point ? this.editableBlockOf(point.node) : null;
       const cell = block ? ownCell(block, this.cellSel.grid.table) : null;
       if (cell) {
@@ -4969,7 +4994,18 @@ export class DocxEditor {
     if (this.followLink(event)) return;
     if (this.extendSelectionByClick(event)) { this.clearDragSelection(); return; }
     const target = event.target instanceof Node ? event.target : null;
-    const origin = this.editableBlockOf(target);
+    // Where a table cell has no text (a tall row), the caret goes to the nearest place in its text; the
+    // browser would put it nowhere.
+    const beside = this.pointInCell(event);
+    const origin = this.editableBlockOf(beside ? beside.node : target);
+    if (beside && origin) {
+      event.preventDefault();
+      origin.focus({ preventScroll: true });
+      setSelectionBetween(beside, beside);
+      this.clearDragSelection();
+      this.dragSelection = { anchor: beside, origin, crossedBlockBoundary: false, own: true, focus: null, frame: null };
+      return;
+    }
     // A list item's number is no place for the caret, and text typed after a click on it went nowhere: the caret goes to
     // the start of the item's text instead (issue #1928).
     if (origin && target instanceof Element && target.closest("[data-list-marker]")) {
@@ -4989,6 +5025,33 @@ export class DocxEditor {
       frame: null,
     };
   };
+
+  /** The caret point a mouse event stands for: the text's under it, or in the empty part of a table
+   *  cell the nearest in that cell. */
+  private mousePoint(event: MouseEvent): DomSelectionPoint | null {
+    return this.pointInCell(event) ?? caretPointFromClient(document, event.clientX, event.clientY);
+  }
+
+  /** Over the empty part of a table cell (below, above or beside its paragraphs): the nearest place in
+   *  its nearest paragraph, as Word takes it. Null anywhere else. */
+  private pointInCell(event: MouseEvent): DomSelectionPoint | null {
+    const target = event.target instanceof Element ? event.target : null;
+    const cell = target?.closest<HTMLTableCellElement>("td, th");
+    if (!target || !cell || !this.container.contains(cell) || this.editableBlockOf(target)) return null;
+    let nearest: { block: HTMLElement; box: DOMRect; gap: number } | null = null;
+    // (the cell, or an element that wraps its paragraphs: not a picture or another thing in it)
+    for (const block of Array.from(target.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))) {
+      if (block.closest("td, th") !== cell) continue;
+      const box = block.getBoundingClientRect();
+      const gap = Math.hypot(Math.max(box.left - event.clientX, 0, event.clientX - box.right), Math.max(box.top - event.clientY, 0, event.clientY - box.bottom));
+      if (!nearest || gap < nearest.gap) nearest = { block, box, gap };
+    }
+    if (!nearest) return null;
+    const { block, box } = nearest;
+    const within = (at: number, from: number, to: number): number => Math.max(from + 1, Math.min(at, to - 1));
+    const point = caretPointFromClient(document, within(event.clientX, box.left, box.right), within(event.clientY, box.top, box.bottom));
+    return point && this.editableBlockOf(point.node) === block && !isInMarker(point.node) ? point : DocxEditor.blockEdge(block, false);
+  }
 
   /**
    * Apply the latest cross-block endpoint after the browser finishes its native mousemove
@@ -5034,12 +5097,15 @@ export class DocxEditor {
       this.clearDragSelection();
       return;
     }
-    const focus = caretPointFromClient(document, event.clientX, event.clientY);
+    const focus = this.mousePoint(event);
     if (!focus || isInMarker(focus.node)) return;
     const focusBlock = this.editableBlockOf(focus.node);
     if (!focusBlock || this.ownerRoot(focusBlock) !== this.ownerRoot(drag.origin)) return;
     if (focusBlock !== drag.origin) drag.crossedBlockBoundary = true;
-    if (!drag.crossedBlockBoundary) return;
+    if (!drag.crossedBlockBoundary) {
+      if (drag.own) this.queueDragSelection(drag, focus);
+      return;
+    }
     event.preventDefault();
     // From one cell into another of the same table: whole cells from then on.
     const common = commonTableCells(drag.origin, focusBlock);
@@ -5064,8 +5130,10 @@ export class DocxEditor {
       event.preventDefault();    // (the cell selection stays as the drag left it, the caret where it began)
       const sel = this.container.ownerDocument.defaultView?.getSelection();
       if (sel && drag.anchor.node.isConnected) sel.collapse(drag.anchor.node, drag.anchor.offset);
-    } else if (drag.crossedBlockBoundary) {
-      const focus = caretPointFromClient(document, event.clientX, event.clientY);
+    } else if (!drag.crossedBlockBoundary) {
+      if (drag.own && drag.focus) setSelectionBetween(drag.anchor, drag.focus);
+    } else {
+      const focus = this.mousePoint(event);
       const focusBlock = focus ? this.editableBlockOf(focus.node) : null;
       if (focus && focusBlock && this.ownerRoot(focusBlock) === this.ownerRoot(drag.origin)) {
         event.preventDefault();
@@ -9788,13 +9856,14 @@ export class DocxEditor {
   deleteSelectedCells(): boolean {
     const sel = this.cellSel;
     if (this.closed || !this.options.editable || !sel || !sel.anchor.isConnected) return false;
-    const { rect, grid } = sel;
-    if (rect.c0 !== 0 || rect.c1 !== grid.columns - 1) return this.clearSelectedCells();
+    const area = this.selectedArea();
+    if (!area || !area.model.isWholeRows(area.area)) return this.clearSelectedCells();
+    const { model, area: { r0, r1 } } = area;
     const bridge = this.exports.DocxSessionBridge;
-    const table = grid.table;
+    const table = sel.grid.table;
     const firstBlock = Array.from(sel.cells[0].querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))[0];
     let index = firstBlock ? this.editableList().indexOf(firstBlock) : -1;
-    const whole = rect.r0 === 0 && rect.r1 === grid.rows - 1;
+    const whole = r0 === 0 && r1 === model.rows - 1;
     // (typing not yet committed goes in first)
     const active = this.activeBlock;
     const activeId = active?.isConnected ? this.anchorIdOf(active) : undefined;
@@ -9807,18 +9876,36 @@ export class DocxEditor {
         return;
       }
       // (each row by a cell of its own, the last first)
-      const ids: string[] = [];
-      for (let r = rect.r1; r >= rect.r0; r--) {
-        const cell = table.rows[r]?.cells[0] as HTMLElement | undefined;
-        const id = cell ? this.anchorIdOf(cell) : undefined;
-        if (!id) throw new Error("a row has no cell of its own");
-        ids.push(id);
-      }
-      for (const id of ids) step(bridge.DeleteTableRow(this.handle, id));
+      for (let r = r1; r >= r0; r--) step(bridge.DeleteTableRow(this.handle, model.ofRow(r) ?? ""));
     });
     if (ok && whole) index = Math.max(0, index - 1);
     this.afterCellEdit(ok, index, 0);
     return ok;
+  }
+
+  /** The document's table around the cells selected (or the caret's cell), and the rows and columns
+   *  they take in it: the page may show only a part of the table. Null outside a table. */
+  private selectedArea(): { model: TableModel; area: TableArea; ids: string[]; selected: boolean; table: HTMLTableElement } | null {
+    const sel = this.cellSel?.anchor.isConnected ? this.cellSel : null;
+    const own = sel ? null : this.activeBlock?.closest<HTMLTableCellElement>("td, th") ?? null;
+    const cells = sel ? sel.cells : own ? [own] : [];
+    const table = cells[0]?.closest<HTMLTableElement>("table");
+    const ids = [...new Set(cells.map((cell) => this.anchorIdOf(cell)).filter((id): id is string => !!id))];
+    const model = table ? this.tableModel(table) : null;
+    const area = model?.areaOf(ids) ?? null;
+    return table && model && area ? { model, area, ids, selected: !!sel, table } : null;
+  }
+
+  private tableModel(table: HTMLElement): TableModel | null {
+    const bridge = this.exports.DocxSessionBridge;
+    const id = this.anchorIdOf(table);
+    if (!id || typeof bridge.GetTableMetadata !== "function") return null;
+    try {
+      const result = JSON.parse(bridge.GetTableMetadata(this.handle, id)) as TableMetadataResult;
+      return result.metadata ? new TableModel(result.metadata) : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -10420,11 +10507,12 @@ export class DocxEditor {
     const ends = this.selectionEnds();
     const anchorBlock = ends ? this.editableBlockOf(ends.anchor.node) : null;
     if (!ends || !anchorBlock) return false;
-    const point = caretPointFromClient(document, event.clientX, event.clientY);
+    const point = this.mousePoint(event);
     const target = point ? this.editableBlockOf(point.node) : null;
     if (!point || !target || this.ownerRoot(target) !== this.ownerRoot(anchorBlock)) return false;
     // Within the anchor's own block, and the selection all in it, the browser extends natively.
-    if (target === anchorBlock && this.editableBlockOf(ends.focus.node) === anchorBlock) return false;
+    if (target === anchorBlock && this.editableBlockOf(ends.focus.node) === anchorBlock
+      && this.editableBlockOf(event.target instanceof Node ? event.target : null)) return false;
     event.preventDefault();
     this.selectBetween(ends.anchor, point);
     return true;
@@ -11371,28 +11459,128 @@ export class DocxEditor {
     this.refreshAfter(block, idx, false);
   }
 
-  /** Insert a row above/below the active cell's row. No-op outside a table. */
+  /**
+   * Run a table command on the cells selected (or the caret's cell) as one undo step and render it.
+   * `run` returns the cells to have selected afterwards; without a list, a cell selection stays on
+   * the cells it was on, and `"none"` leaves the caret alone. False outside a table, or when the
+   * engine refused a part (the document is then as it was).
+   */
+  private tableCommand(run: (at: {
+    ids: string[]; area: TableArea; model: TableModel; selected: boolean; table: HTMLTableElement;
+    step: (json: string) => EditResultLite;
+  }) => string[] | "none" | void): boolean {
+    const at = this.selectedArea();
+    const block = this.activeBlock;
+    if (this.closed || !this.options.editable || !at || !block?.isConnected) return false;
+    // The caret goes where the first of the cells was.
+    const first = at.selected ? this.cellSel!.cells[0].querySelector<HTMLElement>('[data-anchor][contenteditable="true"]') ?? block : block;
+    const idx = this.blockIndex(first);
+    const paragraphId = this.anchorIdOf(block);
+    if (!paragraphId || !this.syncBlock(block, paragraphId)) return false; // flush uncommitted cell text first
+    const after: { pick: string[] | "none" | void } = { pick: undefined };
+    if (!this.cellEdit((step) => { after.pick = run({ ...at, step }); })) return false;
+    this.clearCellSelection();
+    this.refreshAfter(this.activeBlock ?? block, idx, false);
+    if (at.selected && after.pick !== "none") this.selectCellsOf(after.pick || at.ids);
+    return true;
+  }
+
+  /** Select the cells with these anchors, as the rectangle that holds them (those of one page). */
+  private selectCellsOf(ids: readonly string[]): boolean {
+    const wanted = new Set(ids);
+    const cells = Array.from(this.container.querySelectorAll<HTMLTableCellElement>("td[data-anchor], th[data-anchor]"))
+      .filter((cell) => wanted.has(this.anchorIdOf(cell) ?? ""));
+    const table = cells[0]?.closest<HTMLTableElement>("table");
+    if (!table) return false;
+    const grid = new TableGrid(table);
+    let rect: CellRect | null = null;
+    for (const cell of cells) {
+      const g = grid.of(cell);
+      if (!g) continue;
+      const r1 = g.row + g.rowSpan - 1, c1 = g.col + g.colSpan - 1;
+      rect = rect
+        ? { r0: Math.min(rect.r0, g.row), c0: Math.min(rect.c0, g.col), r1: Math.max(rect.r1, r1), c1: Math.max(rect.c1, c1) }
+        : { r0: g.row, c0: g.col, r1, c1 };
+    }
+    return !!rect && this.selectCellRect(grid, rect);
+  }
+
+  /** The cells an edit made, for the selection after it. */
+  private static createdCells(results: readonly EditResultLite[]): string[] {
+    return results.flatMap((result) => (result.created ?? []).filter((a) => a.kind === "tc").map((a) => a.id));
+  }
+
+  /** Insert rows above/below: one at the caret, or as many as are selected (they are then selected).
+   *  No-op outside a table. */
   insertTableRow(where: "above" | "below"): void {
-    this.tableEdit((a) =>
-      this.exports.DocxSessionBridge.InsertTableRow(this.handle, a, where === "above" ? "before" : "after"),
-    );
+    const bridge = this.exports.DocxSessionBridge;
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      const above = where === "above";
+      const id = selected ? model.ofRow(above ? area.r0 : area.r1) ?? ids[0] : ids[0];
+      const made: EditResultLite[] = [];
+      for (let n = selected ? area.r1 - area.r0 + 1 : 1; n > 0; n--)
+        made.push(step(bridge.InsertTableRow(this.handle, id, above ? "before" : "after")));
+      return DocxEditor.createdCells(made);
+    });
   }
 
-  /** Insert a column left/right of the active cell's column. No-op outside a table. */
+  /** Insert columns left/right: one at the caret, or as many as are selected (they are then selected).
+   *  No-op outside a table. */
   insertTableColumn(where: "left" | "right"): void {
-    this.tableEdit((a) =>
-      this.exports.DocxSessionBridge.InsertTableColumn(this.handle, a, where === "left" ? "before" : "after"),
-    );
+    const bridge = this.exports.DocxSessionBridge;
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      const left = where === "left";
+      const id = (selected ? left ? model.startingAt(area.c0) : model.endingAt(area.c1) : undefined) ?? ids[0];
+      const made: EditResultLite[] = [];
+      for (let n = selected ? model.cellsAcross(area) : 1; n > 0; n--)
+        made.push(step(bridge.InsertTableColumn(this.handle, id, left ? "before" : "after")));
+      return DocxEditor.createdCells(made);
+    });
   }
 
-  /** Delete the active cell's row (deleting the last row removes the table). No-op outside a table. */
+  /** Delete the caret's row, or the rows selected (deleting the last row removes the table). No-op
+   *  outside a table. */
   deleteTableRow(): void {
-    this.tableEdit((a) => this.exports.DocxSessionBridge.DeleteTableRow(this.handle, a));
+    const bridge = this.exports.DocxSessionBridge;
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      if (!selected) step(bridge.DeleteTableRow(this.handle, ids[0]));
+      else for (let r = area.r1; r >= area.r0; r--) step(bridge.DeleteTableRow(this.handle, model.ofRow(r) ?? ""));
+      return "none";
+    });
   }
 
-  /** Delete the active cell's column (deleting the last column removes the table). No-op outside a table. */
+  /** Delete the caret's column (all of a merged cell's), or the columns selected (deleting the last
+   *  column removes the table). No-op outside a table. */
   deleteTableColumn(): void {
-    this.tableEdit((a) => this.exports.DocxSessionBridge.DeleteTableColumn(this.handle, a));
+    const bridge = this.exports.DocxSessionBridge;
+    this.tableCommand(({ area, model, table, step }) => {
+      // (always the first of them: the next one then stands in its place)
+      for (let n = area.c1 - area.c0 + 1, now: TableModel | null = model; n > 0 && now; n--) {
+        step(bridge.DeleteTableColumn(this.handle, now.startingAt(area.c0) ?? ""));
+        now = n > 1 ? this.tableModel(table) : null;
+      }
+      return "none";
+    });
+  }
+
+  /** Insert as many cells as are selected (or one at the caret) before them, moving those right with
+   *  the rest of the row, or down with the cells under them: Word's Insert Cells. */
+  insertCells(shift: "right" | "down"): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.InsertCells !== "function") return false;
+    return this.tableCommand(({ ids, step }) =>
+      DocxEditor.createdCells([step(bridge.InsertCells!(this.handle, JSON.stringify(ids), shift))]));
+  }
+
+  /** Delete the cells selected (or the caret's) with their text, moving the rest of the row left, or
+   *  the cells under them up: Word's Delete Cells. */
+  deleteCells(shift: "left" | "up"): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.DeleteCells !== "function") return false;
+    return this.tableCommand(({ ids, step }) => {
+      step(bridge.DeleteCells!(this.handle, JSON.stringify(ids), shift));
+      return "none";
+    });
   }
 
   /**
@@ -15929,39 +16117,191 @@ export class DocxEditor {
 
   // ─── Table group (extended) ──────────────────────────────────────────
 
-  /** Merge the active cell with `rowSpan`×`colSpan` neighbours (down and right). */
-  mergeCells(rowSpan: number, colSpan: number): void {
+  /** Merge the cells selected; with `rowSpan` and `colSpan`, the caret's cell with that many
+   *  neighbours (down and right). */
+  mergeCells(rowSpan?: number, colSpan?: number): boolean {
     const bridge = this.exports.DocxSessionBridge;
-    if (typeof bridge.MergeCells !== "function") return;
-    this.tableEdit((a) => bridge.MergeCells!(this.handle, a, rowSpan, colSpan, ""));
+    if (typeof bridge.MergeCells !== "function") return false;
+    return this.tableCommand(({ ids, area, model, step }) => {
+      if (rowSpan !== undefined || colSpan !== undefined) {
+        step(bridge.MergeCells!(this.handle, ids[0], rowSpan ?? 1, colSpan ?? 1, ""));
+        return undefined;
+      }
+      return [this.mergeArea(model, area, step)];
+    });
   }
 
-  /** Split a merged cell back into its grid cells. */
+  /** Merge the cells of an area; the anchor of the cell they become. */
+  private mergeArea(model: TableModel, area: TableArea, step: (json: string) => EditResultLite): string {
+    const across = model.inRow(area, area.r0);
+    const id = across[0]?.anchor.id ?? "";
+    step(this.exports.DocxSessionBridge.MergeCells!(this.handle, id, area.r1 - area.r0 + 1, across.length, ""));
+    return id;
+  }
+
+  /** Split the merged cell at the caret (or those selected) back into its grid cells. */
   unmergeCells(): void {
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.UnmergeCells !== "function") return;
-    this.tableEdit((a) => bridge.UnmergeCells!(this.handle, a));
+    this.tableCommand(({ ids, model, step }) => {
+      const merged = ids.filter((id) => { const c = model.cell(id); return !!c && (c.rowSpan !== 1 || c.columnSpan > 1); });
+      // (none is: the engine says so)
+      return [...ids, ...DocxEditor.createdCells((merged.length ? merged : ids.slice(0, 1))
+        .map((id) => step(bridge.UnmergeCells!(this.handle, id))))];
+    });
   }
 
-  /** Set (or with `style: "none"` remove) the borders of the active cell's table. */
+  /** What Word's Split Cells opens with for the cells selected or the caret's cell; null outside a table. */
+  splitCellsState(): SplitCellsState | null {
+    const at = this.selectedArea();
+    if (!at) return null;
+    const { ids, model, area } = at;
+    const rows = area.r1 - area.r0 + 1, span = model.cell(ids[0])?.columnSpan ?? 1;
+    return {
+      cells: ids.length, rows,
+      columns: ids.length > 1 ? model.cellsAcross(area) : rows > 1 ? span : Math.max(2, span),
+      rowSpans: ids.map((id) => Math.max(1, model.cell(id)?.rowSpan ?? 1)),
+    };
+  }
+
+  /**
+   * Split the caret's cell into `rows` by `columns` cells: Word's Split Cells. Several cells selected
+   * are merged first and the one cell split (Word's default), or with `merge: false` each is split.
+   */
+  splitCells(rows: number, columns: number, merge = true): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.SplitCell !== "function" || typeof bridge.MergeCells !== "function") return false;
+    return this.tableCommand(({ ids, area, model, step }) => {
+      const cells = merge && ids.length > 1 ? [this.mergeArea(model, area, step)] : ids;
+      // (merged to be one cell again: nothing left to split)
+      if (rows === 1 && columns === 1 && merge && ids.length > 1) return cells;
+      return [...cells, ...DocxEditor.createdCells(cells.map((id) => step(bridge.SplitCell!(this.handle, id, rows, columns))))];
+    });
+  }
+
+  /** Set (or with `style: "none"` remove) borders: those of the cells selected, or of the whole table
+   *  when none (or all of them) are. */
   setTableBorders(spec: TableBorderSpec): void {
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.SetTableBorders !== "function") return;
-    this.tableEdit((a) => bridge.SetTableBorders!(this.handle, a, JSON.stringify(spec)));
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      const own = typeof bridge.SetCellBorders === "function";
+      if (own && selected && !model.isWhole(area)) {
+        step(bridge.SetCellBorders!(this.handle, JSON.stringify(ids), JSON.stringify(spec)));
+        return;
+      }
+      step(bridge.SetTableBorders!(this.handle, ids[0], JSON.stringify(spec)));
+      // (cells with borders of their own would not show the table's)
+      if (own) step(bridge.SetCellBorders!(this.handle, JSON.stringify(model.allIds()), JSON.stringify({ scope: spec.scope ?? "all", style: "inherit" })));
+    });
   }
 
-  /** Shade the active cell (or its row/column/table) with a hex fill; `""` clears. */
+  /** Shade the cells selected or the caret's (or its row/column/table) with a hex fill; `""` clears. */
   setCellShading(fill: string, scope: "cell" | "row" | "column" | "table" = "cell"): void {
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.SetCellShading !== "function") return;
-    this.tableEdit((a) => bridge.SetCellShading!(this.handle, a, fill.replace(/^#/, ""), scope));
+    this.tableCommand(({ ids, step }) => {
+      for (const id of scope === "table" ? ids.slice(0, 1) : ids)
+        step(bridge.SetCellShading!(this.handle, id, fill.replace(/^#/, ""), scope));
+    });
   }
 
-  /** Repeat the active cell's row at the top of every page the table spans. */
+  /** Repeat the caret's row (or the rows selected) at the top of every page the table spans. */
   setRepeatHeaderRow(repeat: boolean): void {
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.SetRepeatHeaderRow !== "function") return;
-    this.tableEdit((a) => bridge.SetRepeatHeaderRow!(this.handle, a, repeat));
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      if (!selected) step(bridge.SetRepeatHeaderRow!(this.handle, ids[0], repeat));
+      else for (let r = area.r0; r <= area.r1; r++) step(bridge.SetRepeatHeaderRow!(this.handle, model.ofRow(r) ?? "", repeat));
+    });
+  }
+
+  /** Turn the text of the cells selected (or the caret's): Word's Text Direction. */
+  setCellTextDirection(direction: "horizontal" | "down" | "up"): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.SetCellTextDirection !== "function") return false;
+    return this.tableCommand(({ ids, step }) => { step(bridge.SetCellTextDirection!(this.handle, JSON.stringify(ids), direction)); });
+  }
+
+  /** Word's Distribute Columns: the columns selected (or all of them) share their width equally. */
+  distributeTableColumns(): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    const info = this.tableProperties();
+    if (!info || typeof bridge.SetColumnWidths !== "function") return false;
+    return this.tableCommand(({ ids, area, model, selected, table, step }) => {
+      const widths = this.columnWidthsOf(table, info);
+      const from = selected ? area.c0 : 0, to = selected ? area.c1 : model.columns - 1;
+      const count = to - from + 1, total = widths.slice(from, to + 1).reduce((sum, w) => sum + w, 0);
+      for (let c = from; c <= to; c++) widths[c] = Math.max(1, c === to ? total - Math.floor(total / count) * (count - 1) : Math.floor(total / count));
+      step(bridge.SetColumnWidths!(this.handle, ids[0], JSON.stringify(widths)));
+    });
+  }
+
+  /** Word's Distribute Rows: the rows selected (or all of them) get one height, their average or what
+   *  the tallest one's text needs. */
+  distributeTableRows(): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    if (typeof bridge.SetTableRowOptions !== "function") return false;
+    return this.tableCommand(({ area, model, selected, step }) => {
+      const from = selected ? area.r0 : 0, to = selected ? area.r1 : model.rows - 1;
+      const pieces = model.meta.rows.slice(from, to + 1).map((row) =>
+        Array.from(this.container.querySelectorAll<HTMLTableRowElement>(`tr[data-anchor="${CSS.escape(row.anchor.unid)}"]`)));
+      const height = evenRowHeight(pieces);
+      if (height === null) throw new Error("the rows are not laid out");
+      for (let r = from; r <= to; r++)
+        step(bridge.SetTableRowOptions!(this.handle, model.ofRow(r) ?? "", null, null, height, "atLeast"));
+    });
+  }
+
+  /** Word's AutoFit: columns as wide as their text (`contents`), a table as wide as the page's text
+   *  (`window`), or widths that text does not change (`fixed`). */
+  autoFitTable(fit: "contents" | "window" | "fixed"): boolean {
+    const bridge = this.exports.DocxSessionBridge;
+    const info = this.tableProperties();
+    const table = this.selectedArea()?.table;
+    if (!info || !table || typeof bridge.AutoFitTable !== "function") return false;
+    return this.tableCommand(({ ids, step }) => {
+      // (as Word does, the document states the widths the columns come out at)
+      const pieces = Array.from(this.container.querySelectorAll<HTMLTableElement>("table"))
+        .filter((t) => this.anchorIdOf(t) === info.tableAnchorId);
+      const widths = fit === "fixed" ? this.columnWidthsOf(table, info)
+        : fittedColumnWidths(pieces, fit, this.columnWidthsOf(table, info));
+      step(bridge.AutoFitTable!(this.handle, ids[0], fit, widths ? JSON.stringify(widths) : ""));
+    });
+  }
+
+  /** The table's column widths, twips: as stated for a table of fixed widths, else as drawn. */
+  private columnWidthsOf(table: HTMLTableElement, info: TablePropertiesInfo): number[] {
+    const stated = info.columnWidthsTwips.slice();
+    return (info.layout === "fixed" && stated.every((w) => w > 0) ? null : drawnColumnWidths(table, stated)) ?? stated;
+  }
+
+  /**
+   * What a right-click menu needs to know at `target` (the element clicked): the cells it is about,
+   * which are those selected when the click was on one of them, else the clicked cell, where the caret
+   * goes. Null outside an editable table.
+   */
+  tableMenu(target: Element | null): TableMenuState | null {
+    if (this.closed || !this.options.editable) return null;
+    const cell = target?.closest<HTMLTableCellElement>("td, th") ?? null;
+    if (!cell || !this.container.contains(cell) || !this.anchorIdOf(cell)) return null;
+    if (!this.cellSel?.cells.includes(cell)) {
+      const block = this.activeBlock?.isConnected && this.activeBlock.closest("td, th") === cell ? this.activeBlock : this.cellBlock(cell);
+      if (!block) return null;
+      this.clearCellSelection();
+      if (block !== this.activeBlock) { this.activeBlock = block; block.focus({ preventScroll: true }); placeCaretAtOffset(block, 0); }
+    }
+    const at = this.selectedArea();
+    const info = this.tablePropertiesOf(cell);
+    if (!at || !info) return null;
+    const direction = cell.querySelector(":scope > [data-docx-cell-direction]")?.getAttribute("data-docx-cell-direction");
+    return {
+      cells: at.ids.length, selected: at.selected, tableRows: at.model.rows, tableColumns: at.model.columns,
+      align: info.verticalAlignment === "center" || info.verticalAlignment === "bottom" ? info.verticalAlignment : "top",
+      direction: direction === "down" || direction === "up" ? direction : "horizontal",
+      headerRow: info.repeatHeader, atTop: at.area.r0 === 0,
+      tracking: this.options.trackedChanges === TrackedChangeMode.RenderInline,
+    };
   }
 
   /** The Table Properties dialog's values for the table, row and cell the caret is in, or null. */
@@ -16026,42 +16366,39 @@ export class DocxEditor {
     if (typeof bridge.SetTableProperties !== "function" || typeof bridge.SetCellProperties !== "function"
       || typeof bridge.SetTableRowOptions !== "function" || typeof bridge.SetColumnWidths !== "function") return;
     const info = changes.columnWidthTwips !== undefined ? this.tableProperties() : null;
-    this.tableEdit((a) => {
-      const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
-      let last = JSON.stringify({ success: true });
-      let ok = true;
-      const step = (json: string): void => {
-        if (!ok) return;
-        last = json;
-        try { ok = (JSON.parse(json) as { success?: boolean }).success === true; } catch { ok = false; }
-      };
+    this.tableCommand(({ ids, area, model, selected, step }) => {
+      const a = ids[0];
       if (changes.columnWidthTwips !== undefined && info && changes.columnWidthTwips > 0) {
         const widths = info.columnWidthsTwips.slice();
-        const span = widths.slice(info.columnIndex, info.columnIndex + info.columnSpan);
-        const total = span.reduce((sum, w) => sum + w, 0) || span.length;
-        let given = 0;
-        span.forEach((w, i) => {
-          const share = i === span.length - 1
-            ? changes.columnWidthTwips! - given
-            : Math.round((changes.columnWidthTwips! * (total === span.length ? 1 : w)) / total);
-          widths[info.columnIndex + i] = Math.max(1, share);
-          given += share;
-        });
+        const give = (from: number, count: number): void => {
+          const span = widths.slice(from, from + count);
+          const total = span.reduce((sum, w) => sum + w, 0) || span.length;
+          let given = 0;
+          span.forEach((w, i) => {
+            const share = i === span.length - 1
+              ? changes.columnWidthTwips! - given
+              : Math.round((changes.columnWidthTwips! * (total === span.length ? 1 : w)) / total);
+            widths[from + i] = Math.max(1, share);
+            given += share;
+          });
+        };
+        // (each column selected; at the caret, a merged cell's columns share the width)
+        const across = selected ? model.inRow(area, area.r0) : [];
+        if (across.length > 1) for (const cell of across) give(cell.columnIndex, cell.columnSpan);
+        else give(info.columnIndex, info.columnSpan);
         step(bridge.SetColumnWidths!(this.handle, a, JSON.stringify(widths)));
       }
       if (changes.row) {
         const r = changes.row;
-        step(bridge.SetTableRowOptions!(this.handle, a, r.repeatHeader ?? null, r.allowBreakAcrossPages ?? null,
-          r.heightTwips ?? null, r.heightRule ?? "atLeast"));
+        const rows = selected ? Array.from({ length: area.r1 - area.r0 + 1 }, (_, i) => model.ofRow(area.r0 + i) ?? "") : [a];
+        for (const id of rows)
+          step(bridge.SetTableRowOptions!(this.handle, id, r.repeatHeader ?? null, r.allowBreakAcrossPages ?? null,
+            r.heightTwips ?? null, r.heightRule ?? "atLeast"));
       }
-      if (changes.cell) step(bridge.SetCellProperties!(this.handle, a, JSON.stringify(changes.cell), changes.cellScope ?? "cell"));
+      if (changes.cell) for (const id of changes.cellScope === "table" ? [a] : ids)
+        step(bridge.SetCellProperties!(this.handle, id, JSON.stringify(changes.cell), changes.cellScope ?? "cell"));
       // The table's own properties last: SetColumnWidths sizes the table to its columns' sum.
       if (changes.table) step(bridge.SetTableProperties!(this.handle, a, JSON.stringify(changes.table)));
-      if (tx) {
-        if (ok) bridge.CommitTransaction!(tx);
-        else bridge.RollbackTransaction?.(tx);
-      }
-      return last;
     });
   }
 

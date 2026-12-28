@@ -83,6 +83,7 @@ import { NAV_PANE_CSS, NavPane, type NavPaneCommand } from "./ribbon-navpane.js"
 import { STYLES_PANE_CSS, StylesPane, styleDisplayName, type StylesPaneCommand, type StylesPaneFilter } from "./ribbon-stylespane.js";
 import type { FormatOp, OutlineEntry, StyleDefinitionOp, StyleInfo } from "./types.js";
 import { Ruler, RULER_CSS } from "./ruler.js";
+import { SPLIT_CELLS_DIALOG_CSS, SPLIT_CELLS_DIALOG_HTML, SplitCellsDialog } from "./ribbon-split-cells-dialog.js";
 import { TABLE_DIALOG_CSS, TABLE_DIALOG_HTML, TableDialog, type TableDialogResult, type TableDialogTab } from "./ribbon-table-dialog.js";
 import { PICTURE_DIALOG_CSS, PICTURE_DIALOG_HTML, PICTURE_MENU_HTML, PictureDialog, type PictureDialogResult, type PictureDialogTab } from "./ribbon-picture-dialog.js";
 import { partAt } from "./page-split.js";
@@ -506,6 +507,8 @@ export interface RibbonEditor {
   /** Open the Table Properties dialog (Table, Row, Column, Cell, Alt Text) on the caret's table;
    *  false when the caret is not in a table. */
   openTableDialog(tab?: "table" | "row" | "column" | "cell" | "alt"): boolean;
+  /** Open the Split Cells dialog on the cells selected or the caret's cell; false outside a table. */
+  openSplitCellsDialog(): boolean;
   /** The levels new lists start from (see the `listDefaults` option). */
   setListDefaults(levels: ListLevelSpec[]): void;
   /** Headline Case's word lists (see the `headlineCaseLists` option); null for the built-in ones. */
@@ -555,7 +558,7 @@ const CONTROL_NAMES = [
   "comment", "commentdelete", "commentprev", "commentnext", "commentresolve", "showcomments",
   "commentcount", "trackchanges", "markup", "author", "revcount",
   "viewpage", "viewweb", "viewoutline", "ollevel", "olshow", "olformat", "olfirst", "zoom", "zoomfit", "zoomonepage", "showrail", "showhint", "showruler", "ruler", "tabsdialog",
-  "shadebtn", "shadebar", "shade", "repeatheader", "tblheight", "tblwidth", "tblprops", "tabledialog", "linenumbers", "linenumbersdialog",
+  "shadebtn", "shadebar", "shade", "repeatheader", "tblheight", "tblwidth", "tblprops", "tabledialog", "splitcellsdialog", "linenumbers", "linenumbersdialog",
   "hfFirst", "hfEven", "hfstory",
   "findbar", "findtext", "findprev", "findnext", "findcount", "findcase", "findoptions", "findspecial",
   "findoptmenu", "findspecialmenu", "replacegroup",
@@ -584,7 +587,7 @@ function ensureStyles(doc: Document): void {
   existing?.remove();
   const style = doc.createElement("style");
   style.setAttribute(RIBBON_STYLE_ATTR, RIBBON_STYLE_VERSION);
-  style.textContent = RIBBON_CSS + PARAGRAPH_DIALOG_CSS + LIST_DIALOG_CSS + COLUMNS_DIALOG_CSS + PICTURE_DIALOG_CSS + TABLE_DIALOG_CSS + LINE_NUMBERS_DIALOG_CSS + TABS_DIALOG_CSS + FONT_DIALOG_CSS + STYLE_DIALOG_CSS + COPY_STYLES_DIALOG_CSS + BOOKMARK_DIALOG_CSS + MERGE_FIELDS_PANE_CSS + ADDRESS_DIALOG_CSS + RULE_DIALOG_CSS + ENVELOPE_DIALOG_CSS + LABELS_DIALOG_CSS + MERGE_PREVIEW_CSS + CROSSREF_DIALOG_CSS + CAPTION_DIALOG_CSS + NAV_PANE_CSS + STYLES_PANE_CSS + RULER_CSS;
+  style.textContent = RIBBON_CSS + PARAGRAPH_DIALOG_CSS + LIST_DIALOG_CSS + COLUMNS_DIALOG_CSS + PICTURE_DIALOG_CSS + TABLE_DIALOG_CSS + SPLIT_CELLS_DIALOG_CSS + LINE_NUMBERS_DIALOG_CSS + TABS_DIALOG_CSS + FONT_DIALOG_CSS + STYLE_DIALOG_CSS + COPY_STYLES_DIALOG_CSS + BOOKMARK_DIALOG_CSS + MERGE_FIELDS_PANE_CSS + ADDRESS_DIALOG_CSS + RULE_DIALOG_CSS + ENVELOPE_DIALOG_CSS + LABELS_DIALOG_CSS + MERGE_PREVIEW_CSS + CROSSREF_DIALOG_CSS + CAPTION_DIALOG_CSS + NAV_PANE_CSS + STYLES_PANE_CSS + RULER_CSS;
   (doc.head ?? doc.documentElement).appendChild(style);
 }
 
@@ -690,6 +693,7 @@ class RibbonSurface implements RibbonEditor {
   private columnsRange: Range | null = null;
   private pictureDialog!: PictureDialog;
   private tableDialog!: TableDialog;
+  private splitCellsDialog!: SplitCellsDialog;
   private lineNumbersDialog!: LineNumbersDialog;
   private tabsDialog!: TabsDialog;
   private ruler!: Ruler;
@@ -724,6 +728,8 @@ class RibbonSurface implements RibbonEditor {
   private listDefaults: ListLevelSpec[] | undefined;
   private headlineCaseLists: HeadlineCaseLists | undefined;
   private showMarks = false;
+  // (what mergeButton last did, for the command it reports)
+  private mergeCommand: RibbonCommand | undefined;
   // (whether the last break insertBreakAt tried was refused: read by breakCommand)
   private breakRefused = false;
   // The chrome's text in the host's language (setLabels), and the English each text had.
@@ -767,7 +773,7 @@ class RibbonSurface implements RibbonEditor {
     root.className = "dxr";
     root.dataset.state = "idle";
     root.dataset.frame = this.options.frame ?? "flush";
-    root.innerHTML = RIBBON_HTML + PARAGRAPH_DIALOG_HTML + LIST_DIALOG_HTML + COLUMNS_DIALOG_HTML + PICTURE_DIALOG_HTML + PICTURE_MENU_HTML + TABLE_DIALOG_HTML + LINE_NUMBERS_DIALOG_HTML + TABS_DIALOG_HTML + FONT_DIALOG_HTML + STYLE_DIALOG_HTML + COPY_STYLES_DIALOG_HTML + BOOKMARK_DIALOG_HTML + ADDRESS_DIALOG_HTML + RULE_DIALOG_HTML + ENVELOPE_DIALOG_HTML + LABELS_DIALOG_HTML + CROSSREF_DIALOG_HTML + CAPTION_DIALOG_HTML;
+    root.innerHTML = RIBBON_HTML + PARAGRAPH_DIALOG_HTML + LIST_DIALOG_HTML + COLUMNS_DIALOG_HTML + PICTURE_DIALOG_HTML + PICTURE_MENU_HTML + TABLE_DIALOG_HTML + SPLIT_CELLS_DIALOG_HTML + LINE_NUMBERS_DIALOG_HTML + TABS_DIALOG_HTML + FONT_DIALOG_HTML + STYLE_DIALOG_HTML + COPY_STYLES_DIALOG_HTML + BOOKMARK_DIALOG_HTML + ADDRESS_DIALOG_HTML + RULE_DIALOG_HTML + ENVELOPE_DIALOG_HTML + LABELS_DIALOG_HTML + CROSSREF_DIALOG_HTML + CAPTION_DIALOG_HTML;
     for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-dxr]"))) {
       el.id = this.idPrefix + el.dataset.dxr;
     }
@@ -2244,6 +2250,21 @@ class RibbonSurface implements RibbonEditor {
     return this.tableDialog.show(tab as TableDialogTab);
   }
 
+  openSplitCellsDialog(): boolean {
+    if (!this.live || this.splitCellsDialog.open || this.tableDialog.open || this.pictureDialog.open || this.columnsDialog.open
+      || this.listDialog.open || this.paragraphDialog.open) return false;
+    this.closePopovers();
+    return this.splitCellsDialog.show();
+  }
+
+  /** Merge right and Merge down: with several cells selected, those are merged. */
+  private mergeButton(rows: number, columns: number): void {
+    const several = (this.live!.cellSelection()?.cells ?? 1) > 1;
+    this.mergeCommand = several ? cmd("mergeCells") : cmd("mergeCells", { rows, columns });
+    if (several) this.live!.mergeCells();
+    else this.live!.mergeCells(rows, columns);
+  }
+
   private applyTableDialog(result: TableDialogResult): void {
     const args: Record<string, unknown> = {};
     if (result.table) args.table = { ...result.table };
@@ -2258,6 +2279,11 @@ class RibbonSurface implements RibbonEditor {
       read: () => this.live?.tableProperties() ?? null,
       apply: (result) => this.applyTableDialog(result),
     }, this.options.measurementUnit ?? "in");
+    this.splitCellsDialog = new SplitCellsDialog(this.require<HTMLDialogElement>("splitcellsdialog"), {
+      read: () => this.live?.splitCellsState() ?? null,
+      apply: (rows, columns, merge) =>
+        this.run("split cells", () => this.live!.splitCells(rows, columns, merge), cmd("splitCells", { rows, columns, merge })),
+    });
     this.require("tblprops").addEventListener("click", () => this.openTableDialog("table"));
     for (const name of ["tblheight", "tblwidth"] as const) {
       const input = this.require<HTMLInputElement>(name);
@@ -3723,15 +3749,15 @@ class RibbonSurface implements RibbonEditor {
       this.live!.toggleList(b.dataset.list as "bullet" | "decimal"), (b) => cmd("list", { kind: b.dataset.list! }));
     delegate<HTMLElement>("button[data-pagebreak]", () => "page break", () =>
       this.insertBreakAt("page"), () => () => this.breakCommand("page"));
-    const tableCommands: Record<string, RibbonCommand> = {
+    const tableCommands: Record<string, CommandOf> = {
       rowAbove: cmd("insertRow", { where: "above" }),
       rowBelow: cmd("insertRow", { where: "below" }),
       colLeft: cmd("insertColumn", { where: "left" }),
       colRight: cmd("insertColumn", { where: "right" }),
       delRow: cmd("deleteRow"),
       delCol: cmd("deleteColumn"),
-      mergeRight: cmd("mergeCells", { rows: 1, columns: 2 }),
-      mergeDown: cmd("mergeCells", { rows: 2, columns: 1 }),
+      mergeRight: () => this.mergeCommand,
+      mergeDown: () => this.mergeCommand,
       unmerge: cmd("unmergeCells"),
       borders: cmd("tableBorders", { spec: { scope: "all", style: "single", size: 4 } }),
       noborders: cmd("tableBorders", { spec: { scope: "all", style: "none" } }),
@@ -3749,8 +3775,8 @@ class RibbonSurface implements RibbonEditor {
         colRight: () => this.live!.insertTableColumn("right"),
         delRow: () => this.live!.deleteTableRow(),
         delCol: () => this.live!.deleteTableColumn(),
-        mergeRight: () => this.live!.mergeCells(1, 2),
-        mergeDown: () => this.live!.mergeCells(2, 1),
+        mergeRight: () => this.mergeButton(1, 2),
+        mergeDown: () => this.mergeButton(2, 1),
         unmerge: () => this.live!.unmergeCells(),
         borders: () => this.live!.setTableBorders({ scope: "all", style: "single", size: 4 }),
         noborders: () => this.live!.setTableBorders({ scope: "all", style: "none" }),

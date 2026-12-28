@@ -19,7 +19,7 @@ export const TABLE_DIALOG_CSS = `
 `;
 
 export const TABLE_DIALOG_HTML = `
-<dialog class="dxr-dialog dxr-tbldialog" data-dxr="tabledialog">
+<dialog class="dxr-dialog dxr-tbldialog" data-dxr="tabledialog" data-docx-keep-cells>
   <form method="dialog" novalidate>
     <h2 data-td-title>Table Properties</h2>
     <div role="tablist">

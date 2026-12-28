@@ -284,7 +284,10 @@ du -sh "$WASM_DIST"
 # #1957/#1974 above) keeps the fork's own budget with those 48 KiB on top: 6124 + 48 KiB.
 # 2026-12-23 (dAHKxodus fork): the table of authorities (TA/TOA fields) on top: a rebuild with no engine change
 # measured 6,320,862 bytes, 734 over 6172 KiB (the spread between builds noted above); 4 KiB more.
-WIRE_BUDGET_BYTES=$((6176 * 1024))
+# 2026-12-28 (dAHKxodus fork): the table cell operations (InsertCells, DeleteCells, SplitCell, SetCellBorders,
+# SetCellTextDirection, AutoFitTable) and turned cell text measured 6,328,965 bytes, 4,741 over 6176 KiB; 16 KiB
+# more covers them and the spread between builds. Assembly roots, dependencies and the AOT profile are unchanged.
+WIRE_BUDGET_BYTES=$((6192 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

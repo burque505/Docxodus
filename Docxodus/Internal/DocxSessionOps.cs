@@ -1659,6 +1659,67 @@ internal static class DocxSessionOps
         MutationPreconditions? preconditions = null) =>
         Mutate(handle, preconditions, cellAnchorId, s => s.UnmergeCells(cellAnchorId));
 
+    // ─── Single cells, text direction, AutoFit (fork, dAHKxodus) ────────
+
+    /// <summary><paramref name="cellAnchorIdsJson"/> is a JSON array of cell anchors in one table;
+    /// <paramref name="shift"/> is "right" (default) | "down".</summary>
+    public static string InsertCells(int handle, string cellAnchorIdsJson, string? shift,
+        MutationPreconditions? preconditions = null)
+    {
+        var ids = DocxSessionJson.ParseStringArray(cellAnchorIdsJson);
+        var way = DocxSessionJson.ParseToken(shift, "cell shift", TableCellShift.Horizontal,
+            ("right", TableCellShift.Horizontal), ("down", TableCellShift.Vertical));
+        return Mutate(handle, preconditions, ids.FirstOrDefault() ?? "", s => s.InsertCells(ids, way));
+    }
+
+    /// <summary><paramref name="cellAnchorIdsJson"/> is a JSON array of cell anchors in one table;
+    /// <paramref name="shift"/> is "left" (default) | "up".</summary>
+    public static string DeleteCells(int handle, string cellAnchorIdsJson, string? shift,
+        MutationPreconditions? preconditions = null)
+    {
+        var ids = DocxSessionJson.ParseStringArray(cellAnchorIdsJson);
+        var way = DocxSessionJson.ParseToken(shift, "cell shift", TableCellShift.Horizontal,
+            ("left", TableCellShift.Horizontal), ("up", TableCellShift.Vertical));
+        return Mutate(handle, preconditions, ids.FirstOrDefault() ?? "", s => s.DeleteCells(ids, way));
+    }
+
+    public static string SplitCell(int handle, string cellAnchorId, int rows, int columns,
+        MutationPreconditions? preconditions = null) =>
+        Mutate(handle, preconditions, cellAnchorId, s => s.SplitCell(cellAnchorId, rows, columns));
+
+    /// <summary><paramref name="cellAnchorIdsJson"/> is a JSON array of cell anchors in one table;
+    /// <paramref name="direction"/> is "horizontal" (default) | "down" | "up".</summary>
+    public static string SetCellTextDirection(int handle, string cellAnchorIdsJson, string? direction,
+        MutationPreconditions? preconditions = null)
+    {
+        var ids = DocxSessionJson.ParseStringArray(cellAnchorIdsJson);
+        var turned = DocxSessionJson.ParseToken(direction, "text direction", TableTextDirection.Horizontal,
+            ("horizontal", TableTextDirection.Horizontal), ("down", TableTextDirection.Down), ("up", TableTextDirection.Up));
+        return Mutate(handle, preconditions, ids.FirstOrDefault() ?? "", s => s.SetCellTextDirection(ids, turned));
+    }
+
+    /// <summary><paramref name="cellAnchorIdsJson"/> is a JSON array of cell anchors in one table;
+    /// <paramref name="specJson"/> a TableBorderSpec object, its style also "inherit"; "" uses the
+    /// defaults.</summary>
+    public static string SetCellBorders(int handle, string cellAnchorIdsJson, string specJson,
+        MutationPreconditions? preconditions = null)
+    {
+        var ids = DocxSessionJson.ParseStringArray(cellAnchorIdsJson);
+        var spec = DocxSessionJson.ParseTableBorderSpec(specJson);
+        return Mutate(handle, preconditions, ids.FirstOrDefault() ?? "", s => s.SetCellBorders(ids, spec));
+    }
+
+    /// <summary><paramref name="fit"/> is "contents" (default) | "window" | "fixed";
+    /// <paramref name="widthsJson"/> a JSON array of the columns' widths in twips then, or "".</summary>
+    public static string AutoFitTable(int handle, string cellAnchorId, string? fit, string? widthsJson,
+        MutationPreconditions? preconditions = null)
+    {
+        var way = DocxSessionJson.ParseToken(fit, "table fit", TableAutoFit.Contents,
+            ("contents", TableAutoFit.Contents), ("window", TableAutoFit.Window), ("fixed", TableAutoFit.Fixed));
+        var widths = string.IsNullOrEmpty(widthsJson) ? null : DocxSessionJson.ParseIntArray(widthsJson);
+        return Mutate(handle, preconditions, cellAnchorId, s => s.AutoFitTable(cellAnchorId, way, widths));
+    }
+
     // ─── Table styling (issue #315 Stage A) ─────────────────────────────
 
     /// <summary><paramref name="widthsJson"/> is a JSON array of per-column twip widths

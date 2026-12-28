@@ -1932,6 +1932,13 @@ export interface DocxodusWasmExports {
     DeleteTableColumn: (handle: number, cellAnchor: string) => string;
     MergeCells: (handle: number, cellAnchor: string, rowSpan: number, colSpan: number, content: string) => string;
     UnmergeCells: (handle: number, cellAnchor: string) => string;
+    /** Single cells (dAHKxodus fork; absent on older WASM bundles): `shift` "right"|"down", "left"|"up". */
+    InsertCells?: (handle: number, cellAnchorsJson: string, shift: string) => string;
+    DeleteCells?: (handle: number, cellAnchorsJson: string, shift: string) => string;
+    SplitCell?: (handle: number, cellAnchor: string, rows: number, columns: number) => string;
+    SetCellBorders?: (handle: number, cellAnchorsJson: string, specJson: string) => string;
+    SetCellTextDirection?: (handle: number, cellAnchorsJson: string, direction: string) => string;
+    AutoFitTable?: (handle: number, cellAnchor: string, fit: string, widthsJson: string) => string;
     SetColumnWidths: (handle: number, cellAnchor: string, widthsJson: string) => string;
     SetTableStyle: (handle: number, anchorId: string, styleId: string) => string;
     SetTableBorders: (handle: number, cellAnchor: string, specJson: string) => string;

@@ -1029,6 +1029,53 @@ export class DocxSession {
     return JSON.parse(this.wasm.UnmergeCells(this.handle, cellAnchorId)) as EditResult;
   }
 
+  /** Insert as many cells as are named before them, moving those `"right"` with the rest of their
+   *  rows or `"down"` with the cells under them (Word's *Insert Cells*). Not with changes tracked. */
+  insertCells(cellAnchorIds: readonly string[], shift: "right" | "down"): EditResult {
+    return JSON.parse(this.tableCells("InsertCells")(this.handle, JSON.stringify(cellAnchorIds), shift)) as EditResult;
+  }
+
+  /** Delete cells with their text, moving the rest of their rows `"left"` or the cells under them
+   *  `"up"` (Word's *Delete Cells*). Not with changes tracked. */
+  deleteCells(cellAnchorIds: readonly string[], shift: "left" | "up"): EditResult {
+    return JSON.parse(this.tableCells("DeleteCells")(this.handle, JSON.stringify(cellAnchorIds), shift)) as EditResult;
+  }
+
+  /** Split a cell into `rows` × `columns` cells (Word's *Split Cells*); one merged over several rows
+   *  only into a number of rows that divides them. Not with changes tracked. */
+  splitCell(cellAnchorId: string, rows: number, columns: number): EditResult {
+    return JSON.parse(this.tableCells("SplitCell")(this.handle, cellAnchorId, rows, columns)) as EditResult;
+  }
+
+  /** The borders of single cells: `scope` as for {@link setTableBorders}, around and inside the cells
+   *  named; `style` `"none"` draws none, `"inherit"` goes back to the table's own. */
+  setCellBorders(cellAnchorIds: readonly string[], spec?: TableBorderSpec): EditResult {
+    return JSON.parse(
+      this.tableCells("SetCellBorders")(this.handle, JSON.stringify(cellAnchorIds), spec ? JSON.stringify(spec) : ""),
+    ) as EditResult;
+  }
+
+  /** Turn the text of cells: `"down"` reads top to bottom, `"up"` bottom to top (Word's *Text Direction*). */
+  setCellTextDirection(cellAnchorIds: readonly string[], direction: "horizontal" | "down" | "up"): EditResult {
+    return JSON.parse(this.tableCells("SetCellTextDirection")(this.handle, JSON.stringify(cellAnchorIds), direction)) as EditResult;
+  }
+
+  /** Word's *AutoFit*: columns sized by their contents, the table as wide as the text, or fixed
+   *  widths. `widthsTwips`, one a column, are the widths the document then states. */
+  autoFitTable(cellAnchorId: string, fit: "contents" | "window" | "fixed", widthsTwips?: readonly number[]): EditResult {
+    return JSON.parse(
+      this.tableCells("AutoFitTable")(this.handle, cellAnchorId, fit, widthsTwips ? JSON.stringify(widthsTwips) : ""),
+    ) as EditResult;
+  }
+
+  private tableCells<K extends "InsertCells" | "DeleteCells" | "SplitCell" | "SetCellBorders" | "SetCellTextDirection" | "AutoFitTable">(
+    name: K,
+  ): NonNullable<DocxodusWasmExports["DocxSessionBridge"][K]> {
+    const op = this.wasm[name];
+    if (typeof op !== "function") throw new Error(`This engine build has no ${name}.`);
+    return op as NonNullable<DocxodusWasmExports["DocxSessionBridge"][K]>;
+  }
+
   /**
    * Table styling, addressed by a canonical `tc` anchor — the post-insert counterpart of
    * {@link insertTable}'s options (issue #315 Stage A). `setColumnWidths` retunes `w:tblGrid` +

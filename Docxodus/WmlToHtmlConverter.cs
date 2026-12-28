@@ -7266,6 +7266,16 @@ namespace Docxodus
                 style["padding-" + side.LocalName] = string.Format(NumberFormatInfo.InvariantInfo, "{0:0.####}pt",
                     CellMarginTwips(element, side) / 20m);
 
+            object? content = CreateBorderDivs(wordDoc, settings, element.Elements());
+            if (TurnedText(tcPr) is { } turned)
+            {
+                content = TurnedCellContent(content, turned, style["vertical-align"]);
+                style["position"] = "relative";
+                // Turned text does not make its row higher. A row that states no height is one line high.
+                if (element.Ancestors(W.tr).FirstOrDefault()?.Element(W.trPr)?.Element(W.trHeight) == null)
+                    style["height"] = "14pt";
+            }
+
             var cell = new XElement(Xhtml.td,
                 rowSpan,
                 colSpan,
@@ -7273,7 +7283,7 @@ namespace Docxodus
                     ? new XAttribute("data-anchor", (string)element.Attribute(PtOpenXml.Unid)!)
                     : null,
                 SourceAnchorIdentityAttribute(settings, element),
-                CreateBorderDivs(wordDoc, settings, element.Elements()));
+                content);
             RecordExactCellBorderMetadata(element, cell, style);
             cell.AddAnnotation(style);
 
@@ -7357,6 +7367,52 @@ namespace Docxodus
             return cell;
         }
 
+        /// <summary>The way a cell's text is turned (<c>w:textDirection</c>), in either conformance
+        /// class: "down" reads downward, its first line at the right; "up" reads upward, its first line
+        /// at the left. Null for text that runs left to right.</summary>
+        private static string? TurnedText(XElement? tcPr) =>
+            (string?)tcPr?.Element(W.textDirection)?.Attribute(W.val) switch
+            {
+                "tbRl" or "tbRlV" or "rl" or "rlV" => "down",
+                "btLr" or "lr" => "up",
+                _ => null,
+            };
+
+        /// <summary>
+        /// A cell's content turned as Word draws it. The text wraps at the cell's height, whatever that
+        /// is, breaks a word longer than it, never makes the row higher, and is cut off at the cell's
+        /// edge; the vertical alignment places its lines from their first side to their last. So the
+        /// content lies over the cell without taking part in the table's layout, in a box as long as
+        /// the cell is high and as high as the cell is wide, turned around its corner. Inside, it is
+        /// laid out like any other text.
+        /// </summary>
+        private static XElement TurnedCellContent(object? content, string direction, string verticalAlign)
+        {
+            var text = new XElement(Xhtml.div, content);
+            var textStyle = new Dictionary<string, string>
+            {
+                ["width"] = "100cqh",
+                ["height"] = "100cqw",
+                ["transform-origin"] = "0 0",
+                ["transform"] = direction == "up" ? "translateY(100cqh) rotate(-90deg)" : "translateX(100cqw) rotate(90deg)",
+                ["overflow-wrap"] = "anywhere",
+            };
+            if (verticalAlign is "middle" or "bottom")
+                textStyle["align-content"] = verticalAlign == "middle" ? "safe center" : "safe end";
+            text.AddAnnotation(textStyle);
+            var box = new XElement(Xhtml.div, new XAttribute("data-docx-cell-direction", direction), text);
+            box.AddAnnotation(new Dictionary<string, string>
+            {
+                ["position"] = "absolute",
+                ["inset"] = "0",
+                ["box-sizing"] = "border-box",
+                ["padding"] = "inherit",
+                ["overflow"] = "hidden",
+                ["container-type"] = "size",
+            });
+            return box;
+        }
+
         /// <summary>A cell's declared horizontal border width on <paramref name="side"/>, which a
         /// minimum row height does not include.</summary>
         private static decimal DeclaredBorderInPoints(XElement cell, XName side)
@@ -7391,8 +7447,10 @@ namespace Docxodus
             var contentHeightInPoints = rowHeightInPoints
                 - styles.Select(st => LaidOutCellBorderInPoints(st, "top")).DefaultIfEmpty(0m).Max() / 2m
                 - styles.Select(st => LaidOutCellBorderInPoints(st, "bottom")).DefaultIfEmpty(0m).Max() / 2m;
-            // A vertically merged cell spans later rows, so one row's height cannot bound it.
-            foreach (var cell in cells.OfType<XElement>().Where(c => c.Name == Xhtml.td && c.Attribute("rowspan") == null))
+            // A vertically merged cell spans later rows, so one row's height cannot bound it; turned
+            // text has no height in its cell and is cut off there already.
+            foreach (var cell in cells.OfType<XElement>().Where(c => c.Name == Xhtml.td && c.Attribute("rowspan") == null
+                && !c.Elements().Any(e => e.Attribute("data-docx-cell-direction") != null)))
             {
                 var cellStyle = cell.Annotation<Dictionary<string, string>>();
                 decimal Padding(string side) =>

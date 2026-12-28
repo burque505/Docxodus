@@ -46,6 +46,12 @@
     "RemoveCitation": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
     "MarkAllCitations": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
     "MarkCitation": "Fork-only for now (table of authorities): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "InsertCells": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "DeleteCells": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SplitCell": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SetCellTextDirection": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SetCellBorders": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "AutoFitTable": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListCustomProperties": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR.",
     "SetCustomProperty": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR."
   }

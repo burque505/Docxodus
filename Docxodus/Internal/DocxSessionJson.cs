@@ -1202,6 +1202,19 @@ internal static class DocxSessionJson
         return result;
     }
 
+    /// <summary>Parse a JSON array of strings (cell anchors); other entries become "", which resolves
+    /// to nothing; empty json → empty list.</summary>
+    public static List<string> ParseStringArray(string json)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrEmpty(json)) return result;
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            foreach (var item in doc.RootElement.EnumerateArray())
+                result.Add(item.ValueKind == JsonValueKind.String ? item.GetString()! : "");
+        return result;
+    }
+
     /// <summary>Parse a <see cref="TableBorderSpec"/> ({ scope?, style?, size?, color? });
     /// empty json → all defaults (thin single border on every edge).</summary>
     public static TableBorderSpec ParseTableBorderSpec(string json)

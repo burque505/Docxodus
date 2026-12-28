@@ -523,6 +523,41 @@ public static partial class DocxSessionBridge
     public static string UnmergeCells(int h, string cellAnchor) =>
         DocxSessionOps.UnmergeCells(h, cellAnchor);
 
+    /// <summary>Insert as many cells as <paramref name="cellAnchorsJson"/> (a JSON array of cell anchors
+    /// in one table) names, moving those "right" or "down".</summary>
+    [JSExport]
+    public static string InsertCells(int h, string cellAnchorsJson, string shift) =>
+        DocxSessionOps.InsertCells(h, cellAnchorsJson, shift);
+
+    /// <summary>Delete the cells <paramref name="cellAnchorsJson"/> names, moving the others "left" or
+    /// "up".</summary>
+    [JSExport]
+    public static string DeleteCells(int h, string cellAnchorsJson, string shift) =>
+        DocxSessionOps.DeleteCells(h, cellAnchorsJson, shift);
+
+    /// <summary>Split a cell into <paramref name="rows"/> by <paramref name="columns"/> cells.</summary>
+    [JSExport]
+    public static string SplitCell(int h, string cellAnchor, int rows, int columns) =>
+        DocxSessionOps.SplitCell(h, cellAnchor, rows, columns);
+
+    /// <summary>Turn the text of the cells <paramref name="cellAnchorsJson"/> names: "horizontal",
+    /// "down" or "up".</summary>
+    [JSExport]
+    public static string SetCellTextDirection(int h, string cellAnchorsJson, string direction) =>
+        DocxSessionOps.SetCellTextDirection(h, cellAnchorsJson, direction);
+
+    /// <summary>Set the borders of the cells <paramref name="cellAnchorsJson"/> names;
+    /// <paramref name="specJson"/> is a TableBorderSpec object, its style also "inherit".</summary>
+    [JSExport]
+    public static string SetCellBorders(int h, string cellAnchorsJson, string specJson) =>
+        DocxSessionOps.SetCellBorders(h, cellAnchorsJson, specJson);
+
+    /// <summary>Fit a table to its "contents", to the "window", or give it "fixed" widths;
+    /// <paramref name="widthsJson"/> is a JSON array of its columns' widths then, or "".</summary>
+    [JSExport]
+    public static string AutoFitTable(int h, string cellAnchor, string fit, string widthsJson) =>
+        DocxSessionOps.AutoFitTable(h, cellAnchor, fit, widthsJson);
+
     /// <summary>Retune the column widths of the table containing <paramref name="cellAnchor"/>.
     /// <paramref name="widthsJson"/> is a JSON array of per-column twip widths (one positive
     /// value per column, left→right).</summary>
