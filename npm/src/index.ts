@@ -16,7 +16,7 @@ export type {
 // build their own chrome and want to drive them directly.
 export { CommentGutter } from "./editor-comments.js";
 export type { CommentGutterHost, CommentGutterOptions } from "./editor-comments.js";
-export type { BandWhich } from "./editor-headerfooter.js";
+export type { BandWhich, HeaderFooterMenuState } from "./editor-headerfooter.js";
 
 // The ribbon is the editor's UI shell: tabbed chrome, anchor rail, table picker and
 // loading overlay wired onto DocxEditor's command surface. `createRibbonEditor`

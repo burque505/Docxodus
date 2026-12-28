@@ -1976,6 +1976,8 @@ export interface DocxodusWasmExports {
      *  "first" | "even"; `enabled: false` removes `w:titlePg` / `w:evenAndOddHeaders` and leaves
      *  the story parts in place. Optional: absent on older WASM bundles. */
     SetHeaderFooterKindEnabled?: (handle: number, anchor: string, kind: string, enabled: boolean) => string;
+    /** Word's Link to Previous for one story ("header" | "footer") of one kind (optional: older bundles lack it). */
+    SetHeaderFooterLinked?: (handle: number, anchor: string, story: string, kind: string, linked: boolean) => string;
     /** Page size / orientation / margins / header-footer distance of the section owning
      *  `anchor`; `opJson` is a serialized {@link PageSetupOp}. Optional: absent on older WASM
      *  bundles. */
@@ -4248,6 +4250,9 @@ export interface HeaderFooterRef {
   /** True when this section declares no reference of `kind` and the story is INHERITED from the
    *  nearest preceding section that does (ECMA-376 §17.6.17). Editing it edits the shared part. */
   inherited: boolean;
+  /** Word's "Same as Previous": the previous section shows this very story, whether this one inherits it or
+   *  names the same part. Change it with {@link DocxSession.setHeaderFooterLinked}. Omitted by older bundles. */
+  sameAsPrevious?: boolean;
 }
 
 /** Page-layout snapshot for the w:sectPr that governs an anchor.
@@ -4256,6 +4261,8 @@ export interface SectionInfo {
   /** Body anchor used for the lookup; accepted unchanged by section mutation methods. */
   anchorId: string;
   sectionUnid: string;
+  /** Which section of the document it is, from 0. Omitted by older bundles. */
+  sectionIndex?: number;
   pageWidthTwips: number;
   pageHeightTwips: number;
   landscape: boolean;

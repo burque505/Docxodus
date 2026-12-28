@@ -33,6 +33,7 @@ import { MERGE_FIELDS_PANE_HTML } from "./ribbon-mergefields-pane.js";
 import { RULES_MENU_HTML } from "./ribbon-rules-dialog.js";
 import { PREVIEW_TEXTS } from "./ribbon-paragraph-dialog.js";
 import { COMMENT_TEXTS } from "./editor-comments.js";
+import { HEADER_FOOTER_TEXTS } from "./editor-headerfooter.js";
 
 /** Bumped whenever RIBBON_CSS changes, so a stale injected stylesheet is replaced. */
 export const RIBBON_STYLE_VERSION = "28";
@@ -611,6 +612,25 @@ export const RIBBON_CSS = `
   font-family: var(--dxr-ui); font-size: 9px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; line-height: 1.4;
 }
 .dxr-surface .page-footer[data-hf-active][data-hf-label]::before { top: auto; bottom: -18px; }
+/* Word's "Same as Previous" tag: the previous section shows this very header or footer, so a change here shows there. */
+.dxr-surface [data-hf-active][data-hf-same]::after {
+  content: attr(data-hf-same); position: absolute; right: -2px; top: -18px;
+  padding: 1px 6px; border: 1px solid var(--dxr-accent); border-radius: 4px; background: var(--dxr-accent); color: var(--dxr-paper);
+  font-family: var(--dxr-ui); font-size: 9px; font-weight: 600; letter-spacing: .04em; line-height: 1.4;
+}
+.dxr-surface .page-footer[data-hf-active][data-hf-same]::after { top: auto; bottom: -18px; }
+/* The empty margin of a page with no header or footer: a double-click adds one. */
+.dxr-surface .page-box[data-hf-hint]::after {
+  content: attr(data-hf-hint); position: absolute; left: 0; right: 0; top: 24px; text-align: center; pointer-events: none;
+  font-family: var(--dxr-ui); font-size: 11px; line-height: 1.4; color: var(--dxr-faint);
+}
+.dxr-surface .page-box[data-hf-hint][data-hf-hint-at="footer"]::after { top: auto; bottom: 24px; }
+/* While a header or footer is open the body's text is gray, as Word shows it. */
+@media screen {
+  .dxr-surface [data-hf-editing] .page-content, .dxr-surface[data-hf-editing] .page-content,
+  .dxr-surface [data-hf-editing] .page-footnotes, .dxr-surface[data-hf-editing] .page-footnotes,
+  .dxr-surface [data-hf-editing] .docx-hf-band ~ .docx-body-flow, .dxr-surface[data-hf-editing] .docx-hf-band ~ .docx-body-flow { opacity: .5; }
+}
 /* The sheet IS the page. The editor's viewport sizes .docx-body-flow to the section's page
    width and its section wrappers to the authored text column, so the horizontal gutters here
    are the document's own w:sectPr margins, not a padding this chrome invents; only the
@@ -1820,6 +1840,7 @@ export const RIBBON_HTML = `
         </div>
         <div class="dxr-row">
           <span class="dxr-note" data-dxr="hfstory">Header</span>
+          <label class="dxr-toggle" style="margin-left: 8px" title="Show the previous section's header or footer in this section too. Clear it to give this section its own."><input data-dxr="hfSame" type="checkbox" /> Same as previous section</label>
         </div>
       </div>
       <div class="dxr-group">
@@ -2136,6 +2157,8 @@ export const RIBBON_STATUS_TEXTS = {
   changeCount: "{0} changes",
   // The comment cards beside the page.
   ...COMMENT_TEXTS,
+  // The labels of an open header or footer, and the hints over a closed one.
+  ...HEADER_FOOTER_TEXTS,
   // The preview paragraphs of the Paragraph and Modify Style dialogs (each repeated to fill its paragraph).
   ...PREVIEW_TEXTS,
   // The loading overlay when the engine fails to start.
@@ -2154,7 +2177,7 @@ export const RIBBON_OP_TEXTS = [
   "character style", "clear formatting", "clear numbering", "column width", "columns", "comment",
   "continue numbering", "continuous view", "copy styles", "cross-reference", "default tab stops", "delete block",
   "delete bookmark", "delete comment", "delete heading", "delete picture", "delete style", "delete text box",
-  "different first page on", "different first page off", "different odd & even on", "different odd & even off", "endnote", "font",
+  "different first page on", "different first page off", "different odd & even on", "different odd & even off", "same as previous section", "endnote", "font",
   "font color", "font family", "font size", "footnote", "format painter", "go to footer",
   "go to header", "grow font", "highlight", "highlight merge fields", "indent", "insert caption",
   "insert field", "legal numbering", "line numbers", "line spacing", "link", "list levels",
@@ -2207,6 +2230,7 @@ export const EXEC_OP_TEXTS: Readonly<Record<string, (typeof RIBBON_OP_TEXTS)[num
   pageSetup: "page setup", insertBreak: "break", sectionBreak: "section break", removeSectionBreak: "remove section break",
   pageNumbering: "page format", clearPageNumbering: "continue page numbering",
   goToHeaderFooter: "go to header or footer", closeHeaderFooter: "header/footer close", headerFooterOption: "header and footer options",
+  headerFooterSameAsPrevious: "same as previous section",
   insertRow: "insert row", insertColumn: "insert column", wrapTableRow: "insert row", wrapTableColumn: "insert column", deleteRow: "delRow", deleteColumn: "delCol",
   insertCells: "insert cells", deleteCells: "delete cells", splitCells: "split cells", textDirection: "text direction",
   distributeRows: "distribute rows", distributeColumns: "distribute columns", autoFit: "AutoFit",

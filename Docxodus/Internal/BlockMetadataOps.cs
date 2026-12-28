@@ -161,6 +161,7 @@ internal static class BlockMetadataOps
         {
             AnchorId = anchorId,
             SectionUnid = sectionUnid,
+            SectionIndex = IndexOf(allBreaks, sectPr),
             PageWidthTwips = width,
             PageHeightTwips = height,
             Landscape = landscape,
@@ -260,25 +261,32 @@ internal static class BlockMetadataOps
     {
         // `all`: every sectPr in document order — inline section breaks (w:pPr/w:sectPr) followed
         // by the body's trailing one, which is exactly the order sections apply in.
-        if (all is null) return (ownHeaders, ownFooters);
-        int idx = -1;
-        for (int i = 0; i < all.Count; i++)
-            if (ReferenceEquals(all[i], governing)) { idx = i; break; }
-        if (idx <= 0) return (ownHeaders, ownFooters);
+        int idx = IndexOf(all, governing);
+        if (all is null || idx <= 0) return (ownHeaders, ownFooters);
 
-        var headers = ownHeaders.ToList();
-        var footers = ownFooters.ToList();
-        for (int i = idx - 1; i >= 0 && (headers.Count < 3 || footers.Count < 3); i--)
+        // What the previous section shows: per kind, the nearest reference at or before it.
+        var previousHeaders = new List<HeaderFooterRef>();
+        var previousFooters = new List<HeaderFooterRef>();
+        for (int i = idx - 1; i >= 0 && (previousHeaders.Count < 3 || previousFooters.Count < 3); i--)
         {
-            var (prevHeaders, prevFooters) = ResolveSectionHeaderFooterRefs(doc, all[i]);
-            foreach (var r in prevHeaders)
-                if (!headers.Any(h => h.Kind == r.Kind))
-                    headers.Add(r with { Inherited = true });
-            foreach (var r in prevFooters)
-                if (!footers.Any(f => f.Kind == r.Kind))
-                    footers.Add(r with { Inherited = true });
+            var (headers, footers) = ResolveSectionHeaderFooterRefs(doc, all[i]);
+            previousHeaders.AddRange(headers.Where(r => previousHeaders.All(p => p.Kind != r.Kind)));
+            previousFooters.AddRange(footers.Where(r => previousFooters.All(p => p.Kind != r.Kind)));
         }
-        return (headers, footers);
+        return (Effective(ownHeaders, previousHeaders), Effective(ownFooters, previousFooters));
+
+        static IReadOnlyList<HeaderFooterRef> Effective(IReadOnlyList<HeaderFooterRef> own, List<HeaderFooterRef> previous) =>
+            own.Select(r => previous.Any(p => p.Kind == r.Kind && p.PartUri == r.PartUri) ? r with { SameAsPrevious = true } : r)
+                .Concat(previous.Where(p => own.All(r => r.Kind != p.Kind)).Select(p => p with { Inherited = true, SameAsPrevious = true }))
+                .ToList();
+    }
+
+    /// <summary>Where <paramref name="sectPr"/> stands among the body's section breaks; 0 when they are not given.</summary>
+    private static int IndexOf(IReadOnlyList<XElement>? all, XElement sectPr)
+    {
+        for (int i = 0; i < (all?.Count ?? 0); i++)
+            if (ReferenceEquals(all![i], sectPr)) return i;
+        return 0;
     }
 
     /// <summary>The story kind a <c>w:headerReference</c>/<c>w:footerReference</c> supplies.

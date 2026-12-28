@@ -1355,6 +1355,22 @@ export class DocxSession {
   }
 
   /**
+   * Word's *Link to Previous* for one story of the section that owns `anchorId`: its `story` of `kind`, no other.
+   * `linked: false` gives the section a copy of the previous section's story as its own, which it and the sections after
+   * it that follow it then show; `linked: true` takes its own away, so it shows the previous section's again. The state
+   * it already has is a success that records no undo step. Refused for linking the first section, and while changes are
+   * tracked (no revision records it). Read the state from {@link HeaderFooterRef.sameAsPrevious}.
+   */
+  setHeaderFooterLinked(anchorId: string, story: "header" | "footer", kind: HeaderFooterKind, linked: boolean): EditResult {
+    if (!this.wasm.SetHeaderFooterLinked) {
+      throw new Error("SetHeaderFooterLinked is not available in this WASM build");
+    }
+    return JSON.parse(
+      this.wasm.SetHeaderFooterLinked(this.handle, anchorId, story, kind, linked)
+    ) as EditResult;
+  }
+
+  /**
    * Set the page geometry (`w:pgSz` / `w:pgMar`) of the section that owns `anchorId` — Word's
    * *Page Setup* dialog: page size, orientation, margins and header/footer distance. Omitted
    * fields on `op` are left unchanged; the elements are created in schema order when absent, as

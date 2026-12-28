@@ -488,13 +488,13 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   footnote: { group: "insert", description: "Insert a footnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertFootnote(a.optString("text")) },
   endnote: { group: "insert", description: "Insert an endnote at the caret.", args: { "text?": "string" }, run: (e, a) => e.insertEndnote(a.optString("text")) },
   pageNumber: {
-    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer). With a position, Word's Top or Bottom of Page: the header or footer becomes the number alone, left, center or right, what it held replaced, as Word does; current: Word's Current Position, the number at the caret, everything else kept.",
+    group: "insert", description: "Insert a page-number field (in a header or footer, or at the footer). With a position, Word's Top or Bottom of Page: the header or footer becomes the number alone, left, center or right, what it held replaced, as Word does; current: Word's Current Position, the field at the caret, everything else kept (Page X of Y in a header or footer only).",
     args: { "field?": "currentPage|totalPages|pageOfTotal", "position?": "top-left|top-center|top-right|bottom-left|bottom-center|bottom-right|current" },
     run: (e, a) => {
       const field = a.optOneOf("field", ["currentPage", "totalPages", "pageOfTotal"] as const) ?? "currentPage";
       const position = a.optOneOf("position", ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right", "current"] as const);
       if (!position) return e.insertPageNumber(field);
-      if (position === "current") return must(e.insertPageNumberAtCaret(), "pageNumber", "there is no caret to put the page number at");
+      if (position === "current") return must(e.insertPageNumberAtCaret(field), "pageNumber", "there is no caret to put the page number at");
       const [where, align] = position.split("-") as ["top" | "bottom", "left" | "center" | "right"];
       must(e.insertPageNumberAt(where, align, field), "pageNumber", "the header or footer could not take the page number there");
     },
@@ -749,14 +749,20 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   },
   clearPageNumbering: { group: "layout", description: "Continue the previous section's page numbering.", args: {}, run: (e) => e.clearPageNumbering() },
   goToHeaderFooter: {
-    group: "layout", description: "Put the caret in the section's header or footer.", args: { which: "header|footer" },
-    run: (e, a) => must(e.goToHeaderFooter(a.oneOf("which", ["header", "footer"] as const)), "goToHeaderFooter", "this view has no header or footer to go to"),
+    group: "layout", description: "Put the caret in the header or footer of the caret's page, or of a page given (from 1).", args: { which: "header|footer", "page?": "number" },
+    run: (e, a) => must(e.goToHeaderFooter(a.oneOf("which", ["header", "footer"] as const), a.optNumber("page")), "goToHeaderFooter", "this view has no header or footer to go to"),
   },
-  closeHeaderFooter: { group: "layout", description: "Leave the header or footer, back to the body.", args: {}, run: (e) => e.closeHeaderFooter() },
+  closeHeaderFooter: { group: "layout", description: "Leave the header or footer, the caret back where it was in the body.", args: {}, run: (e) => e.closeHeaderFooter() },
   headerFooterOption: {
     group: "layout", description: "A different header and footer on the first page, or on odd and even pages (or not).",
     args: { kind: "first|even", on: "boolean" },
     run: (e, a) => must(e.setHeaderFooterKindEnabled(a.oneOf("kind", ["first", "even"] as const), a.bool("on")), "headerFooterOption", "this engine build cannot change that option"),
+  },
+  headerFooterSameAsPrevious: {
+    group: "layout", description: "Word's Link to Previous: the section shows the previous section's header or footer (the one being edited, unless which names one), or gets a copy of it as its own.",
+    args: { on: "boolean", "which?": "header|footer" },
+    run: (e, a) => must(e.setHeaderFooterSameAsPrevious(a.bool("on"), a.optOneOf("which", ["header", "footer"] as const)), "headerFooterSameAsPrevious",
+      "the first section has none before it, or changes are tracked"),
   },
 
   // ── table ──

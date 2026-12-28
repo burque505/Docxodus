@@ -35,6 +35,7 @@ import {
   pageSplitKey,
   pageSplitRestOn,
   pageSplitRests,
+  pageSplitSpan,
   pageSplitStart,
   pagesWithSplits,
   scrollPageSplit,
@@ -43,7 +44,7 @@ import {
 } from "./page-split.js";
 import { parseSectionDimensions } from "./page-geometry.js";
 import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
-import { HeaderFooterRegion } from "./editor-headerfooter.js";
+import { HeaderFooterRegion, type HeaderFooterMenuState, type MarginPoint } from "./editor-headerfooter.js";
 import { countedText, FieldTexts } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
 import { CommentGutter, COMMENT_GUTTER_CSS } from "./editor-comments.js";
@@ -237,6 +238,8 @@ export interface DocxEditorExports {
     Redo: (handle: number) => boolean;
     /** Header/footer region: the section a body anchor belongs to (kind → part mapping). */
     GetSectionInfo: (handle: number, anchorId: string) => string;
+    /** A block's own XML, for telling whether an Undo changed it. */
+    RawGetXml?: (handle: number, anchorId: string) => string;
     /** Every body section's GetSectionInfo object, in document order, from one walk (a JSON array).
      *  Optional so a bridge predating it still satisfies this type. */
     ListSections?: (handle: number) => string;
@@ -413,6 +416,8 @@ export interface DocxEditorExports {
     /** Word's Layout > Columns (optional: absent on older bundles). */
     SetColumns?: (handle: number, anchor: string, offset: number, opJson: string, applyTo: string, endAnchor: string, endOffset: number) => string;
     SetHeaderFooterKindEnabled?: (handle: number, anchor: string, kind: string, enabled: boolean) => string;
+    /** Word's Link to Previous for a section's header or footer (optional: older engine builds lack it). */
+    SetHeaderFooterLinked?: (handle: number, anchor: string, story: string, kind: string, linked: boolean) => string;
     /** Introspection (optional). */
     ListStyles?: (handle: number) => string;
     GetFormatting?: (handle: number, anchorId: string) => string;
@@ -588,6 +593,8 @@ export interface DocxEditorOptions {
   onOpenLink?: (href: string) => void;
   /** (dAHKxodus fork) The line a link's tooltip ends in, under its address; default "Ctrl+Click to follow link". */
   followLinkText?: string;
+  /** (dAHKxodus fork) The header and footer labels and hints (`HEADER_FOOTER_TEXTS`) in the user's language. */
+  headerFooterText?: (phrase: string) => string;
   /** Called after a successful block move. */
   onMove?: (info: { sourceAnchorId: string; destinationAnchorId: string }) => void;
   /** Called when the caret enters or leaves a header/footer story (`null` = back in the body). */
@@ -1755,6 +1762,16 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
 
+/** The holder between two tabs, while the caret is in it. Left there, it drew what is typed after the second tab to it. */
+let tabHolder: Text | null = null;
+
+/** Takes away the holder between two tabs once the caret has left it, unless something was typed in it. */
+function dropLeftTabHolder(caret: Node | null): void {
+  if (!tabHolder || tabHolder === caret) return;
+  if (tabHolder.data === caretHolders.get(tabHolder)) tabHolder.remove();
+  tabHolder = null;
+}
+
 /** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. A note
  *  citation's link to its note is the page's chrome, not a link of the document's (issue #1958). */
 function holdsDocumentLink(el: HTMLElement): boolean {
@@ -1853,15 +1870,16 @@ function nodeAfter(block: HTMLElement, node: Node, offset: number): Node | null 
  *  editable before it. Chromium would put a caret right there elsewhere, and text typed next would land on the line
  *  before a break, before a tab just typed, or after the deletion (issues #1912, #1914, #1926, #1928). Returns whether
  *  it did. */
-function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: Node, offset: number): boolean {
+function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: Node, offset: number, betweenTabs = false): boolean {
   // What follows: nothing editable before an island.
   const next = nodeAfter(block, node, offset);
   const island = next?.nodeType === 1 ? next as Element : next?.parentElement ?? null;
-  if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return false;
+  if (!betweenTabs && (!island?.closest('[contenteditable="false"]') || !block.contains(island))) return false;
   if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return false;
   // One already there holds it (the caret came back to it, before the mark or after it).
   for (const kept of node.nodeType === 1 ? [node.childNodes[offset], node.childNodes[offset - 1]] : []) {
     if (kept instanceof Text && caretHolders.has(kept)) {
+      if (betweenTabs) tabHolder = kept;
       selection.collapse(kept, kept.length);
       return true;
     }
@@ -1870,6 +1888,7 @@ function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: N
   const mark = rtl ? "\u200F" : "\u200E";
   const holder = block.ownerDocument.createTextNode(mark);
   caretHolders.set(holder, mark);
+  if (betweenTabs) tabHolder = holder;
   if (node.nodeType === 3) (node as Text).splitText(offset).before(holder);
   else node.insertBefore(holder, node.childNodes[offset] ?? null);
   selection.collapse(holder, 1);
@@ -1966,6 +1985,7 @@ function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
 /** Collapse `selection` at content offset `offset` of `block` so that typing lands there, also
  *  just after a tab, whose empty box Chromium would otherwise type before. */
 function collapseAtContentOffset(block: HTMLElement, selection: Selection, offset: number): void {
+  dropLeftTabHolder(null);
   let { node, offset: at } = contentPositionIn(block, offset);
   // A DOM point after the empty tab still types before it in Chromium while inside the flex
   // wrapper. Lift an end boundary out of its trailing wrappers into the surrounding content.
@@ -1976,6 +1996,9 @@ function collapseAtContentOffset(block: HTMLElement, selection: Selection, offse
   // Right before content that holds no place for the caret, as a field atom or a shown deletion, a direction mark holds
   // it: Chromium would type before the tab (issue #1928).
   if (holdCaretBeforeIsland(block, selection, node, at)) return;
+  // Between two tabs too, where Chromium types after the second.
+  const text = blockContentText(block);
+  if (text[offset - 1] === "\t" && text[offset] === "\t" && holdCaretBeforeIsland(block, selection, node, at, true)) return;
   // A terminal empty box has no native caret stop after it. The same unstamped BR Chromium
   // uses for an empty line supplies one; atomText excludes this placeholder from saved text.
   if (node === block && at === block.childNodes.length) block.append(block.ownerDocument.createElement("br"));
@@ -2038,7 +2061,20 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   const caret = caretOffsetIn(block);
   if (caret === null) return;
   const at = backward ? caret - 1 : caret;
-  const text = blockContentText(block)[at];
+  const content = blockContentText(block);
+  const text = content[at];
+  // The letter after a tab: Chromium, deleting it, can take the tab's empty box too. (Not a whole word, nor a character of
+  // several parts, which stay the browser's.)
+  if (text && text !== "\t" && text !== "\n" && content[at - 1] === "\t" && ev.inputType.startsWith("deleteContent")
+    && !/[\ud800-\udfff]/.test(text) && !/^[\p{M}\u200d]/u.test(content.slice(at + 1))) {
+    const { node, offset } = contentPositionIn(block, at + 1);
+    if (node.nodeType !== 3 || (node as Text).data[offset - 1] !== text || !node.parentElement?.isContentEditable) return;
+    ev.preventDefault();
+    (node as Text).deleteData(offset - 1, 1);
+    collapseAtContentOffset(block, block.ownerDocument.getSelection()!, at);
+    block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+    return;
+  }
   if (text !== "\t" && text !== "\n") return;
   const atom = Array.from(block.querySelectorAll<HTMLElement>(
     "[data-docx-tab], br, [data-page-break], [data-column-break]",
@@ -3771,6 +3807,14 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   if (refocused) scrollPageSplit(el, caretRect({ node: range.startContainer, offset: range.startOffset }), "nearest");
 }
 
+/** The caret at a content offset of `el`, the view left where it is. */
+function placeCaretQuietly(el: HTMLElement, offset: number): void {
+  if (!el.isConnected) return;
+  el.focus({ preventScroll: true });
+  const at = contentPositionIn(el, offset);
+  el.ownerDocument.getSelection()?.collapse(at.node, at.offset);
+}
+
 /** Focus a block, which brings it into view; one that runs on across pages can be taller than the view, so the caller
  *  scrolls to the caret instead. True when the focus was elsewhere. */
 function focusBlock(el: HTMLElement): boolean {
@@ -4416,9 +4460,9 @@ export class DocxEditor {
   private container: HTMLElement;
   private readonly handle: number;
   private readonly options: Required<
-    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
+    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
   > &
-    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
+    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
   /** Map a block's current bare unid → its full kind:scope:unid (DocxSession anchor). */
   private readonly unidToFullId = new Map<string, string>();
   /** The element whose [data-anchor] descendants are the editable blocks (container or page container). */
@@ -4546,6 +4590,16 @@ export class DocxEditor {
 
   /** The comment gutter, when `options.comments` is on. */
   private gutter: CommentGutter | null = null;
+
+  /** A header or footer was opened, so it may have been changed (see closedStoriesSignature). */
+  private storiesOpened = false;
+
+  /** Where the caret last was in the body, in content offsets of its block. */
+  private bodyCaret: { block: HTMLElement; offset: number } | null = null;
+
+  /** Where closing the open header or footer puts the caret: a body block, by its index (a remount replaces the
+   *  blocks), and a content offset in it. Null while no story is open. */
+  private bodyReturn: { index: number; offset: number } | null = null;
 
   /** Story host the caret is in (page view / band), published for chrome via `onStoryChange`. */
   private activeStory: BandWhich | null = null;
@@ -4882,6 +4936,7 @@ export class DocxEditor {
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     if (!sel || sel.rangeCount === 0) return; // no selection info — keep the cache as-is
     this.followVerticalGoal(sel);
+    dropLeftTabHolder(sel.focusNode);
     const range = sel.getRangeAt(0);
     const startBlock = this.editableBlockOf(range.startContainer);
     const endBlock = this.editableBlockOf(range.endContainer);
@@ -4890,6 +4945,10 @@ export class DocxEditor {
     this.shadeReferenceFields(block ? range : null);
     if (startBlock && endBlock) this.snapshotSelection(range, startBlock, endBlock);
     if (!block) return; // selection is outside the editor (e.g. a toolbar field) — keep the cache
+    if (!this.isBandBlock(block)) {
+      this.bodyReturn = null;
+      this.bodyCaret = this.bodyCaretIn(range);
+    }
     this.lastCaret = null;
     if (range.collapsed) {
       this.lastSelection = null; // an explicit caret in a block — drop any stale selection
@@ -5287,6 +5346,7 @@ export class DocxEditor {
       splitParagraphsInPlace: options.splitParagraphs ?? true,
       commentColumnPlacement: "margin",
       alignBaselinesToWord: false,
+      showPageNumbers: false,
     });
     container.querySelector("#pagination-staging, .page-staging")?.remove();
     const pageRoot = target.querySelector<HTMLElement>("#pagination-container") ?? target;
@@ -5315,6 +5375,7 @@ export class DocxEditor {
       resolvePasteImage: options.resolvePasteImage,
       onOpenLink: options.onOpenLink,
       followLinkText: options.followLinkText ?? "Ctrl+Click to follow link",
+      headerFooterText: options.headerFooterText,
       paginated: options.paginated ?? false,
       scale: options.scale ?? 1,
       columnWidth: options.columnWidth ?? "section",
@@ -6668,12 +6729,85 @@ export class DocxEditor {
         },
         onActiveChange: (_host, which) => {
           this.activeStory = which;
+          if (which) this.storiesOpened = true;
+          if (which && !this.bodyReturn) this.rememberBodyPlace();
+          // (the body's text is shown gray meanwhile, as Word does)
+          this.container.toggleAttribute("data-hf-editing", which !== null);
           this.options.onStoryChange?.(which);
         },
+        leavingBody: (page, which) => this.rememberBodyPlace(page, which),
+        placeBesideTab: (block, tab, after) => {
+          const selection = block.ownerDocument.getSelection();
+          if (!selection || !tab.parentNode) return;
+          const at = contentOffsetOf(block, tab.parentNode, Array.prototype.indexOf.call(tab.parentNode.childNodes, tab));
+          collapseAtContentOffset(block, selection, after ? at + 1 : at);
+        },
+        placeInBody: (page, which, x) => {
+          const near = this.bodyTextNear(page, which, x);
+          if (!near) return;
+          this.clearCellSelection();
+          this.activeBlock = near.block;
+          placeCaretQuietly(near.block, near.offset);
+        },
+        text: (phrase) => this.options.headerFooterText?.(phrase) ?? phrase,
         parseEdit: (json) => this.parseEdit(json),
         keepFieldText: this.fieldTexts.keep,
       },
     );
+  }
+
+  /** Where `range` ends in the body text, or null when that is not in a body block. */
+  private bodyCaretIn(range: Range): { block: HTMLElement; offset: number } | null {
+    const block = this.editableBlockOf(range.endContainer);
+    return block && !this.isBandBlock(block) && block.contains(range.endContainer)
+      ? { block, offset: contentOffsetOf(block, range.endContainer, range.endOffset) } : null;
+  }
+
+  /**
+   * A header or footer opens: note where the caret is in the body, for closing it to come back to. Opened by the mouse
+   * on a page the caret is not on, that is the text of `page` nearest the story (as Word, where the double-click's first
+   * click takes the caret there), so that typing after it does not go to a page out of sight.
+   */
+  private rememberBodyPlace(page?: HTMLElement, which: BandWhich = "header"): void {
+    const selection = this.container.ownerDocument.getSelection();
+    const active = this.activeBlock;
+    const at = (selection?.rangeCount ? this.bodyCaretIn(selection.getRangeAt(0)) : null)
+      ?? (this.bodyCaret?.block.isConnected ? this.bodyCaret : null)
+      ?? (active?.isConnected && !this.isBandBlock(active) ? { block: active, offset: this.lastCaret?.offset ?? 0 } : null);
+    // (none: the pages were laid out again since the story opened, and the place noted then still holds)
+    if (at) this.bodyReturn = { index: this.blockIndex(at.block), offset: at.offset };
+    if (!page) return;
+    const block = this.bodyReturn ? this.editableList()[this.bodyReturn.index] : undefined;
+    if (block && (page.contains(block) || pageSplitRests(block).some((rest) => page.contains(rest)))) return;
+    const near = this.bodyTextNear(page, which, null);
+    if (near) this.bodyReturn = { index: this.blockIndex(near.block), offset: near.offset };
+  }
+
+  /** The body text of `page` nearest its header or footer, at the screen column `x` (null: the text's start under a
+   *  header, its end over a footer). Null on a page with no text of its own. */
+  private bodyTextNear(page: HTMLElement, which: BandWhich, x: number | null): { block: HTMLElement; offset: number } | null {
+    const body = page.querySelector<HTMLElement>(":scope > .page-content");
+    const area = body?.getBoundingClientRect();
+    if (!body || !area) return null;
+    let best: { block: HTMLElement; top: number; bottom: number; left: number; right: number; away: number; aside: number } | null = null;
+    for (const block of this.editableList()) {
+      if ((!body.contains(block) && !pageSplitRests(block).some((rest) => body.contains(rest))) || textBoxOf(block)) continue;
+      const rect = block.getBoundingClientRect(), span = pageSplitSpan(block, page);
+      const top = Math.max(rect.top, span.top), bottom = Math.min(rect.bottom, span.bottom);
+      if (!(bottom > top)) continue;
+      const away = which === "footer" ? area.bottom - bottom : top - area.top;
+      const aside = x === null ? 0 : Math.max(0, rect.left - x, x - rect.right);
+      // (cells side by side end at one height: the one over the pointer)
+      if (!best || away < best.away - 3 || (Math.abs(away - best.away) <= 3 && aside < best.aside))
+        best = { block, top, bottom, left: rect.left, right: rect.right, away, aside };
+    }
+    if (!best) return null;
+    const { block, top, bottom, left, right } = best;
+    const column = Math.max(left + 1, Math.min(x ?? (which === "footer" ? right : left), right - 1));
+    const point = caretPointFromClient(block.ownerDocument, column, which === "footer" ? bottom - 3 : top + 3);
+    const offset = point && block.contains(point.node) ? contentOffsetOf(block, point.node, point.offset)
+      : which === "footer" ? blockContentText(block).length : 0;
+    return { block, offset };
   }
 
   /** Build the comment gutter over the container (called once, after the first mount). */
@@ -6776,6 +6910,8 @@ export class DocxEditor {
       commentColumnPlacement: "margin",
       // Moved glyph boxes would part from text typed into them.
       alignBaselinesToWord: false,
+      // (a number the document does not have: Word shows none, and it printed nowhere)
+      showPageNumbers: false,
       prepareSource: this.options.editable ? (staging) => this.markStagedEditable(staging) : undefined,
     }));
     // pagination.ts measures the hidden #pagination-staging subtree ONCE, then flows CLONES of its
@@ -6799,7 +6935,7 @@ export class DocxEditor {
     // The page boxes render their own header/footer margins as inert clones; the region turns
     // the clicked one into the live story in place (Word's edit-in-the-margin), so there is
     // still exactly one addressable node per story paragraph at any time.
-    if (this.region) timed("mount:bands", () => this.region!.attachPages(pageRoot));
+    if (this.region) timed("mount:bands", () => this.region!.attachPages(pageRoot, this.options.editable));
     // Page boxes already carry the section's dimensions, so the viewport contributes only the
     // fit zoom — a full page is far wider than a phone, and clipping it is not an option.
     timed("mount:viewport", () => this.viewport.attach(pageRoot, false));
@@ -7416,6 +7552,7 @@ export class DocxEditor {
           splitParagraphsInPlace: this.options.splitParagraphs,
           commentColumnPlacement: "margin",
           alignBaselinesToWord: false,
+          showPageNumbers: false,
           prepareSource: (staging) => {
             this.markStagedEditable(staging);
             // The room for the last lines of the paragraph begun on the page before stands above these units.
@@ -7849,6 +7986,7 @@ export class DocxEditor {
       }
       const lifted = this.options.paginated ? this.liftedDrawingsOf(oldEl) : [];
       oldEl.replaceWith(...newNodes);
+      if (first && this.bodyCaret?.block === oldEl) this.bodyCaret.block = first;
       if (first && this.options.paginated) carryPageSplit(oldEl, first);
       if (lifted.length > 0) this.reliftDrawings(lifted, newNodes);
       return true;
@@ -7929,6 +8067,13 @@ export class DocxEditor {
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
     if (this.cellSel && this.cellSelectionKey(ev)) return;
+    // Esc in a header or footer closes it, as in Word.
+    if (ev.key === "Escape" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing
+      && !ev.defaultPrevented && this.isBandBlock(el)) {
+      ev.preventDefault();
+      this.closeHeaderFooter();
+      return;
+    }
     // Any key but a vertical step ends a run of steps, so the next one starts from the caret's own column.
     const vertical = (ev.key === "ArrowUp" || ev.key === "ArrowDown")
       && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing;
@@ -12345,7 +12490,7 @@ export class DocxEditor {
     const el = this.activeBlock;
     const focused = !!el && el.isConnected && el.contains(el.ownerDocument.activeElement);
     let caret: { index: number; offset: number } | null = null;
-    let story: { which: BandWhich; offset: number } | null = null;
+    let story: { which: BandWhich; offset: number; text: string } | null = null;
     if (this.typingPause !== null) clearTimeout(this.typingPause); // (committed below, if anything)
     this.typingPause = null;
     // A block that took a note citation off the page, or one left active without the focus (a replacement selected), is
@@ -12356,7 +12501,7 @@ export class DocxEditor {
     if (focused && el) {
       const offset = caretOffsetIn(el) ?? 0;
       const band = this.region?.bandOf(el);
-      if (band) story = { which: this.region!.whichOf(band), offset };
+      if (band) story = { which: this.region!.whichOf(band), offset, text: blockContentText(el) };
       else {
         const index = this.editableList().indexOf(el);
         if (index >= 0) caret = { index, offset };
@@ -12370,6 +12515,7 @@ export class DocxEditor {
     const caretUnid = caret ? el!.getAttribute("data-anchor") : null;
     const sectionsBefore = timed("undo:sections", () => this.sectionSignature(blocksBefore ?? undefined));
     const stylesBefore = this.stylesEdited ? this.stylesSignature() : null;
+    const storiesBefore = this.closedStoriesSignature();
     if (!timed("undo:step", () => step(this.handle))) return;
     this.invalidateBlockMoveTargets();
     timed("undo:reconcile", () => this.reconcile());
@@ -12390,6 +12536,12 @@ export class DocxEditor {
     // cannot see an undone or redone level change: when the numbers shown no longer match the
     // document's, the whole flow renders again.
     if (timed("undo:lists", () => this.listNumbersStale(blocksAfter))) {
+      this.remount();
+      blocksAfter = this.editableList();
+    }
+    // A closed header or footer of page view is drawn on its pages by the paginator: when an undone or redone step
+    // changed one, the pages are laid out again.
+    if (storiesBefore !== null && this.closedStoriesSignature() !== storiesBefore) {
       this.remount();
       blocksAfter = this.editableList();
     }
@@ -12433,8 +12585,14 @@ export class DocxEditor {
     }
     if (!target) return;
     this.activeBlock = target;
-    const offset = (story ?? caret)!.offset;
-    placeCaretAtOffset(target, Math.min(offset, blockContentText(target).length));
+    let offset = (story ?? caret)!.offset;
+    // (in a header or footer too, the caret goes where the step changed the text)
+    const text = blockContentText(target);
+    if (story && text !== story.text) {
+      offset = 0;
+      while (offset < text.length && offset < story.text.length && text[offset] === story.text[offset]) offset++;
+    }
+    placeCaretAtOffset(target, Math.min(offset, text.length));
   }
 
   /** The paragraph before the one holding the caret and the text the session holds in it, read before an undo or redo:
@@ -12713,34 +12871,48 @@ export class DocxEditor {
   /**
    * Insert > Page Number > Current Position: a PAGE field (`PAGE \* MERGEFORMAT`, as Word writes it) where the caret is,
    * in a header, a footer or the body, everything else kept; a selection in one paragraph is replaced. It shows the
-   * number of the caret's page. Returns false when nothing was inserted.
+   * number of the caret's page. `totalPages`: the number of pages instead; `pageOfTotal`: "Page X of Y", in a header or
+   * footer. Returns false when nothing was inserted.
    */
-  insertPageNumberAtCaret(): boolean {
+  insertPageNumberAtCaret(field: "currentPage" | "totalPages" | "pageOfTotal" = "currentPage"): boolean {
     this.assertOpen();
-    const code = "PAGE \\* MERGEFORMAT";
     const block = this.activeBlock;
     const page = this.pageBoxOf(block);
-    const shown = page?.dataset.displayedPageNumber ?? page?.dataset.pageNumber ?? "1";
+    const numbers = {
+      page: { code: "PAGE \\* MERGEFORMAT", shown: page?.dataset.displayedPageNumber ?? page?.dataset.pageNumber ?? "1" },
+      total: { code: "NUMPAGES \\* MERGEFORMAT", shown: String(Math.max(1, this.editRoot.querySelectorAll(".page-box:not([data-section-filler])").length)) },
+    };
+    // Its text, and the fields to put in it, the last first (each at an offset the ones after it do not move).
+    const text = field === "pageOfTotal" ? "Page  of " : "";
+    const fields = field === "pageOfTotal" ? [{ at: 9, ...numbers.total }, { at: 5, ...numbers.page }]
+      : [{ at: 0, ...(field === "totalPages" ? numbers.total : numbers.page) }];
     const band = block && this.region ? this.region.bandOf(block) : null;
     const anchorId = block?.getAttribute("data-hf-anchor");
-    if (!block || !band || !anchorId || !this.region) return this.insertField(code, null, shown).ok;
+    if (!block || !band || !anchorId || !this.region)
+      return fields.length === 1 && this.insertField(fields[0].code, null, fields[0].shown).ok;
     // In a header or footer: the story drawn again in place (a remount would close it).
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.InsertField !== "function") return false;
     const span = selectionSpanIn(block);
-    const at = span?.start ?? caretOffsetIn(block);
+    const caret = span?.start ?? caretOffsetIn(block);
     const synced = this.syncBlock(block, anchorId);
-    if (!synced || at === null) return false;
+    if (!synced || caret === null) return false;
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
-    let ok = false;
+    let ok = true;
     let id = synced;
-    let before = 0;
+    let end = caret;
     try {
-      if (span) id = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, span.start, span.length, "", "")).modified?.[0]?.id ?? id;
-      before = this.sessionTextOf(id)?.length ?? 0;
-      const res = this.parseEdit(bridge.InsertField(this.handle, id, at, code, shown));
-      ok = res.success;
-      id = res.modified?.[0]?.id ?? id;
+      // (an empty line shows a space the document does not have)
+      const length = this.sessionTextOf(id)?.length ?? caret;
+      const at = Math.min(caret, length), over = Math.min(span?.length ?? 0, length - at);
+      const step = (json: string): void => {
+        const res = this.parseEdit(json);
+        ok = ok && res.success;
+        id = res.modified?.[0]?.id ?? id;
+      };
+      if (over > 0 || text) step(bridge.ReplaceTextAtSpan(this.handle, id, at, over, text, ""));
+      for (const { at: from, code, shown } of fields) if (ok) step(bridge.InsertField(this.handle, id, at + from, code, shown));
+      end = at + (this.sessionTextOf(id)?.length ?? length) - (length - over);
     } catch {
       ok = false;
     } finally {
@@ -12752,12 +12924,9 @@ export class DocxEditor {
     const which = this.region.whichOf(band);
     this.region.refresh(which);
     if (!ok) return false;
-    {
-      const end = at + ((this.sessionTextOf(id)?.length ?? before) - before);
-      const line = this.region.openStoryForPageNumber(which).find((b) => b.getAttribute("data-hf-anchor") === id);
-      if (line) { line.focus({ preventScroll: true }); placeCaretAtOffset(line, end); }
-      return true;
-    }
+    const line = this.region.openStoryForPageNumber(which).find((b) => b.getAttribute("data-hf-anchor") === id);
+    if (line) { line.focus({ preventScroll: true }); placeCaretAtOffset(line, end); }
+    return true;
   }
 
   /**
@@ -13399,6 +13568,21 @@ export class DocxEditor {
 
   /** True when a list item's number on the page differs from the number the document gives it
    *  (bullets, whose glyph the engine does not report, are not compared). */
+  /** The text and formatting of the headers and footers not open for editing, to tell whether an Undo changed one; null
+   *  in the continuous view, and while none was opened (then none was changed here). */
+  private closedStoriesSignature(): string | null {
+    const bridge = this.exports.DocxSessionBridge;
+    if (!this.storiesOpened || !this.options.paginated || typeof bridge.RawGetXml !== "function") return null;
+    const open = (this.activeBlock ? this.region?.bandOf(this.activeBlock) : null)?.querySelector("[data-hf-anchor]")?.getAttribute("data-hf-anchor");
+    const xml: string[] = [];
+    for (const id of this.unidToFullId.values()) {
+      const [kind, scope] = id.split(":", 2);
+      if (!/^(hdr|ftr)/.test(scope) || !/^(p|h|li|tbl)$/.test(kind) || (open && open.split(":", 2)[1] === scope)) continue;
+      try { xml.push(id.slice(0, id.lastIndexOf(":")) + bridge.RawGetXml(this.handle, id)); } catch { /* gone with the step */ }
+    }
+    return xml.sort().join("");
+  }
+
   /** The body's sections as the engine has them now (columns, start, page, line numbers), one entry per
    *  section the view shows, for telling whether a step changed any. */
   private sectionSignature(blocks?: HTMLElement[]): string {
@@ -13407,7 +13591,9 @@ export class DocxEditor {
     // What the flow is laid out from, per section.
     const layout = (i: SectionInfo): string => JSON.stringify([i.columns, i.columnSpaceTwips, i.columnSeparator,
       i.sectionStart, i.pageWidthTwips, i.pageHeightTwips, i.marginTopTwips, i.marginBottomTwips, i.marginLeftTwips,
-      i.marginRightTwips, i.lineNumbering ?? null]);
+      i.marginRightTwips, i.lineNumbering ?? null,
+      // (which header and footer each page shows)
+      ...(this.options.paginated ? [i.titlePage, i.evenAndOddHeaders, i.headerRefs, i.footerRefs] : [])]);
     // Every section in one call: asking per section walked the whole body each time (~5 ms a
     // section on a slow PC, twice an Undo). It also sees a section with no block on screen.
     if (typeof bridge.ListSections === "function") {
@@ -16061,6 +16247,7 @@ export class DocxEditor {
         splitParagraphsInPlace: !split && this.options.splitParagraphs,
         commentColumnPlacement: "margin",
         alignBaselinesToWord: split,
+        showPageNumbers: false,
       });
       host.querySelector("#pagination-staging, .page-staging")?.remove();
       read(host);
@@ -17659,7 +17846,38 @@ export class DocxEditor {
    *  tracked changes `even` is refused (reported through `onEditFailed`, returns false). */
   setHeaderFooterKindEnabled(kind: "first" | "even", enabled: boolean): boolean {
     this.assertOpen();
+    // (the pages are laid out again: what was typed in the story goes to the session first)
+    this.commitActiveTyping();
     return this.region?.setKindEnabled(kind, enabled) ?? false;
+  }
+
+  /**
+   * Word's Link to Previous for the header or footer being edited (`which` names one otherwise): off, this section gets
+   * a copy of the previous section's as its own, which it and the sections after it then show; on, its own goes and the
+   * previous section's shows here again. One undo step. False in the first section, with changes tracked, or when the
+   * engine is too old for it.
+   */
+  setHeaderFooterSameAsPrevious(same: boolean, which: BandWhich = this.activeStory ?? "header"): boolean {
+    this.assertOpen();
+    this.commitActiveTyping();
+    return this.region?.setSameAsPrevious(which, same) ?? false;
+  }
+
+  /** Whether the section shows the previous section's header or footer; null when it has no section before it, or the
+   *  engine cannot change that. */
+  headerFooterSameAsPrevious(which: BandWhich = this.activeStory ?? "header"): boolean | null {
+    return this.region?.hasPreviousSection() && typeof this.exports.DocxSessionBridge.SetHeaderFooterLinked === "function"
+      ? this.region.sameAsPrevious(which) : null;
+  }
+
+  /**
+   * What a right-click menu needs to know at a mouse point (the element clicked and where): the header or footer there,
+   * a page's closed one too, or its empty margin. Null anywhere else.
+   */
+  headerFooterMenu(at: MarginPoint): HeaderFooterMenuState | null {
+    if (this.closed || !this.options.editable) return null;
+    const state = this.region?.menuState(at);
+    return state ? { ...state, tracking: this.options.trackedChanges === TrackedChangeMode.RenderInline } : null;
   }
 
   headerFooterKindEnabled(kind: "first" | "even"): boolean {
@@ -17671,22 +17889,41 @@ export class DocxEditor {
     return this.region?.storyLabel(which) ?? (which === "header" ? "Header" : "Footer");
   }
 
-  /** Put the caret in the header or footer (Word's "Go to Header / Go to Footer"). */
-  goToHeaderFooter(which: BandWhich): boolean {
+  /** Put the caret in the header or footer (Word's "Go to Header / Go to Footer"): that of the caret's page, or in page
+   *  view of `page`, counted from 1. */
+  goToHeaderFooter(which: BandWhich, page?: number): boolean {
     this.assertOpen();
+    const box = page === undefined || !this.options.paginated ? null : this.editRoot.querySelectorAll<HTMLElement>(".page-box")[page - 1];
+    if (box) return this.region?.openOnPage(which, box) ?? false;
     return this.region?.focusStory(which, this.pageBoxOf(this.activeBlock) ?? this.activeBlock) ?? false;
   }
 
-  /** Leave the header/footer and put the caret back in the body. */
+  /** Leave the header/footer (Word's "Close Header and Footer", Esc): the caret goes back to where it was in the body,
+   *  and the view stays where it is. */
   closeHeaderFooter(): void {
     this.assertOpen();
+    // (typing not committed yet: the blur commits it and shows it on the story's other pages, before closing the story
+    // lays the pages out again)
+    const story = document.activeElement;
+    if (story instanceof HTMLElement && this.isBandBlock(story)) story.blur();
+    const back = this.bodyReturn;
     this.region?.close();
+    this.bodyReturn = null;
     const body = this.editableList();
-    const target =
-      this.activeBlock && !this.isBandBlock(this.activeBlock) && this.activeBlock.isConnected
-        ? this.activeBlock
-        : body[0];
-    if (target) placeCaretAtOffset(target, 0);
+    const active = this.activeBlock?.isConnected && !this.isBandBlock(this.activeBlock) ? this.activeBlock : null;
+    if (!back && active && caretOffsetIn(active) !== null) return; // no story was open
+    const target = back ? body[Math.min(back.index, body.length - 1)] : active ?? body[0];
+    if (!target) return;
+    this.activeBlock = target;
+    placeCaretQuietly(target, back?.offset ?? 0);
+    // (the view stays, unless the caret is out of sight: then nothing seemed to have happened)
+    const at = target.ownerDocument.getSelection();
+    const caret = at?.focusNode ? caretRect({ node: at.focusNode, offset: at.focusOffset }) : null;
+    let scroller = target.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    const seen = scroller && scroller !== document.scrollingElement ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const top = Math.max(0, seen.top), bottom = Math.min(window.innerHeight, seen.bottom);
+    if (caret && (caret.top < top || caret.bottom > bottom)) (scroller ?? document.scrollingElement)?.scrollBy({ top: (caret.top + caret.bottom - top - bottom) / 2 });
   }
 
   /** Which story the caret is in, or null in the body. */

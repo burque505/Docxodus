@@ -943,6 +943,21 @@ internal static class DocxSessionOps
             s => s.SetHeaderFooterKindEnabled(anchorId, parsed, enabled));
     }
 
+    /// <summary>Word's "Link to Previous" for one running story: <paramref name="story"/> is "header" or "footer". See
+    /// <see cref="DocxSession.SetHeaderFooterLinked"/>.</summary>
+    public static string SetHeaderFooterLinked(int handle, string anchorId, string story, string kind, bool linked,
+        MutationPreconditions? preconditions = null)
+    {
+        var isHeader = story switch
+        {
+            "header" => true,
+            "footer" => false,
+            _ => throw new ArgumentException($"story must be \"header\" or \"footer\", not \"{story}\"", nameof(story)),
+        };
+        var parsed = DocxSessionJson.ParseHeaderFooterKind(kind);
+        return Mutate(handle, preconditions, anchorId, s => s.SetHeaderFooterLinked(anchorId, isHeader, parsed, linked));
+    }
+
     /// <summary>Page size / orientation / margins / header-footer distance of the section owning
     /// <paramref name="anchorId"/>. <paramref name="opJson"/> is the <see cref="PageSetupOp"/> wire
     /// object (see <see cref="DocxSessionJson.ParsePageSetupOp(string)"/>); "" is a no-op.</summary>

@@ -720,6 +720,13 @@ public static partial class DocxSessionBridge
     public static string SetHeaderFooterKindEnabled(int h, string anchor, string kind, bool enabled) =>
         DocxSessionOps.SetHeaderFooterKindEnabled(h, anchor, kind, enabled);
 
+    /// <summary>Word's "Link to Previous": whether the <paramref name="story"/> ("header" | "footer") of
+    /// <paramref name="kind"/> of the section owning <paramref name="anchor"/> is the previous section's, or a copy of
+    /// its own. Read the state from <c>GetSectionInfo</c>'s refs (<c>sameAsPrevious</c>).</summary>
+    [JSExport]
+    public static string SetHeaderFooterLinked(int h, string anchor, string story, string kind, bool linked) =>
+        DocxSessionOps.SetHeaderFooterLinked(h, anchor, story, kind, linked);
+
     /// <summary>
     /// Bridge for <see cref="DocxSession.SetPageSetup"/> — page size, orientation, margins and
     /// header/footer distance (<c>w:pgSz</c> / <c>w:pgMar</c>) of the section owning

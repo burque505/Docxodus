@@ -52,6 +52,7 @@
     "SetCellTextDirection": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
     "SetCellBorders": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
     "AutoFitTable": "Fork-only for now (dAHKxodus table menu): Python/stdio/MCP parity and a description come with the upstream PR.",
+    "SetHeaderFooterLinked": "Fork-only for now (dAHKxodus header and footer menu): Python/stdio/MCP parity and a description come with the upstream PR.",
     "ListCustomProperties": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR.",
     "SetCustomProperty": "Fork-only for now (document custom properties): Python/stdio/MCP parity and a description come with the upstream PR."
   }

@@ -1525,6 +1525,13 @@ public sealed record HeaderFooterRef
     /// inherited story edits the part both sections share, which is what Word does.
     /// </summary>
     public bool Inherited { get; init; }
+
+    /// <summary>
+    /// <c>true</c> when the story is the very one the previous section shows (Word's "Same as Previous"): it is
+    /// <see cref="Inherited"/>, or this section's own reference names the same part. An edit then changes both
+    /// sections; <see cref="DocxSession.SetHeaderFooterLinked"/> separates and joins them.
+    /// </summary>
+    public bool SameAsPrevious { get; init; }
 }
 
 /// <summary>
@@ -1541,6 +1548,10 @@ public sealed record SectionInfo
 
     /// <summary>The Unid of the <c>w:sectPr</c> element this info describes. Stable across mutations.</summary>
     required public string SectionUnid { get; init; }
+
+    /// <summary>Which section of the body this is, from 0. The first has no previous section to share a header or
+    /// footer with.</summary>
+    public int SectionIndex { get; init; }
 
     required public int PageWidthTwips { get; init; }
     required public int PageHeightTwips { get; init; }

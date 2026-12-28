@@ -839,7 +839,8 @@ test.describe('DocxEditor — header/footer region', () => {
     expect(res.paginated.storyKind).toBe('default');
     expect(res.paginated.textOnEveryPage).toBe(true);
     expect(res.paginated.liveBlocksBeforeClick).toBe(0);
-    expect(res.activated).toEqual({ isHost: true, active: true, label: 'Header', focused: true, storyKind: 'header', liveBlocks: 1 });
+    // (its section is named in a document of several, as Word does)
+    expect(res.activated).toEqual({ isHost: true, active: true, label: 'Header, Section 1', focused: true, storyKind: 'header', liveBlocks: 1 });
     expect(res.mirrored.host).toBe('RUNNING HEAD — REVISED');
     expect(res.mirrored.others.every((t: string) => t === 'RUNNING HEAD — REVISED')).toBe(true);
     expect(res.mirrored.othersInert).toBe(true);

@@ -6,7 +6,7 @@
  */
 
 import { drawLineNumbers, hasLineNumbers, readSectionLineNumbers, setSectionLineNumbers, type SectionLineNumbers } from "./line-numbers.js";
-import { formatPageNumber, keepPageNumbersOnTheirLine, setFieldShownText } from "./page-number-format.js";
+import { formatPageNumber, keepPageNumbersOnTheirLine, keepTabbedTextOnItsLine, setFieldShownText, tabbedStoryParagraphs } from "./page-number-format.js";
 import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk, trailingLeadingPx } from "./line-metrics.js";
 import {
   DEFAULT_MARGIN,
@@ -6936,6 +6936,8 @@ export class PaginationEngine {
     if (frameStory) frameStory.style.height = '';
     if (this.fragmentParagraphs) this.fitOverwideTables(measureContainer, dims);
     this.prepareStoryText?.(measureContainer);
+    // (before its height is read: a last word wrapped to a line of its own would make the story a line taller)
+    keepTabbedTextOnItsLine(tabbedStoryParagraphs(measureContainer));
     this.prepareFrameExclusions(measureContainer, dims, physical);
     if (frameStory) {
       // Flex items contain descendant floats. Count ordinary flow after every field refresh

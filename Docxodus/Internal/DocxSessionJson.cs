@@ -3598,6 +3598,7 @@ internal static class DocxSessionJson
         var sb = new StringBuilder(256);
         sb.Append("{\"anchorId\":").Append(JsonString(info.AnchorId))
           .Append(",\"sectionUnid\":").Append(JsonString(info.SectionUnid))
+          .Append(",\"sectionIndex\":").Append(info.SectionIndex)
           .Append(",\"pageWidthTwips\":").Append(info.PageWidthTwips)
           .Append(",\"pageHeightTwips\":").Append(info.PageHeightTwips)
           .Append(",\"landscape\":").Append(info.Landscape ? "true" : "false")
@@ -3939,7 +3940,8 @@ internal static class DocxSessionJson
             if (i > 0) sb.Append(',');
             sb.Append("{\"kind\":").Append(JsonString(HeaderFooterKindToString(refs[i].Kind)))
               .Append(",\"partUri\":").Append(JsonString(refs[i].PartUri))
-              .Append(",\"inherited\":").Append(refs[i].Inherited ? "true" : "false").Append('}');
+              .Append(",\"inherited\":").Append(refs[i].Inherited ? "true" : "false")
+              .Append(",\"sameAsPrevious\":").Append(refs[i].SameAsPrevious ? "true" : "false").Append('}');
         }
         sb.Append(']');
     }

@@ -559,7 +559,7 @@ const CONTROL_NAMES = [
   "commentcount", "trackchanges", "markup", "author", "revcount",
   "viewpage", "viewweb", "viewoutline", "ollevel", "olshow", "olformat", "olfirst", "zoom", "zoomfit", "zoomonepage", "showrail", "showhint", "showruler", "ruler", "tabsdialog",
   "shadebtn", "shadebar", "shade", "repeatheader", "tblheight", "tblwidth", "tblprops", "tabledialog", "splitcellsdialog", "linenumbers", "linenumbersdialog",
-  "hfFirst", "hfEven", "hfstory",
+  "hfFirst", "hfEven", "hfSame", "hfstory",
   "findbar", "findtext", "findprev", "findnext", "findcount", "findcase", "findoptions", "findspecial",
   "findoptmenu", "findspecialmenu", "replacegroup",
   "replacetext", "replaceone", "replaceall", "findclose",
@@ -1451,6 +1451,7 @@ class RibbonSurface implements RibbonEditor {
       resolvePasteImage: this.options.resolvePasteImage,
       onOpenLink: this.options.onOpenLink,
       followLinkText: this.translateText(RIBBON_STATUS_TEXTS.followLink),
+      headerFooterText: (phrase) => this.translateText(phrase),
       onEditFailed: this.options.onEditFailed,
       onEdit: (info) => {
         this.history?.edited();
@@ -4466,6 +4467,15 @@ class RibbonSurface implements RibbonEditor {
         this.syncHeaderFooterState();
       });
     }
+    const same = this.require<HTMLInputElement>("hfSame");
+    same.addEventListener("change", () => {
+      if (!this.live) return;
+      const on = same.checked, which = this.live.activeStoryKind ?? "header";
+      const ok = this.live.setHeaderFooterSameAsPrevious(on, which);
+      if (!ok) this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.optionUnsupported));
+      this.run("same as previous section", () => {}, ok ? cmd("headerFooterSameAsPrevious", { on, which }) : undefined);
+      this.syncHeaderFooterState();
+    });
   }
 
   private runHeaderFooterCommand(op: string): void {
@@ -4497,11 +4507,13 @@ class RibbonSurface implements RibbonEditor {
     if (!this.live) return;
     this.require<HTMLInputElement>("hfFirst").checked = this.live.headerFooterKindEnabled("first");
     this.require<HTMLInputElement>("hfEven").checked = this.live.headerFooterKindEnabled("even");
+    const which = this.live.activeStoryKind ?? "header";
     const story = this.control("hfstory");
-    if (story) {
-      const which = this.live.activeStoryKind ?? "header";
-      story.textContent = this.live.headerFooterStoryLabel(which);
-    }
+    if (story) story.textContent = this.live.headerFooterStoryLabel(which);
+    // (grayed in the first section, which has none before it, and with changes tracked: no revision records it)
+    const same = this.require<HTMLInputElement>("hfSame"), state = this.live.headerFooterSameAsPrevious(which);
+    same.checked = state === true;
+    same.disabled = state === null || this.live.trackedChanges === TrackedChangeMode.RenderInline;
   }
 
   // ── zoom ────────────────────────────────────────────────────────────────────
@@ -5190,7 +5202,7 @@ class RibbonSurface implements RibbonEditor {
       this.syncLayoutState();
     } else if (name === "pageNumbering" || name === "clearPageNumbering") {
       this.syncPageNumbering();
-    } else if (name === "headerFooterOption" || name === "goToHeaderFooter" || name === "closeHeaderFooter") {
+    } else if (name === "headerFooterOption" || name === "headerFooterSameAsPrevious" || name === "goToHeaderFooter" || name === "closeHeaderFooter") {
       this.syncHeaderFooterState();
     }
     if (name.startsWith("outline") || name === "pageView") this.syncOutlineState();

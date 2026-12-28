@@ -27,7 +27,7 @@
  * page 1 with no footer.
  */
 
-import { formatPageNumber, keepPageNumbersOnTheirLine, setFieldShownText } from "./page-number-format.js";
+import { formatPageNumber, keepTabbedTextOnItsLine, setFieldShownText, tabbedStoryParagraphs } from "./page-number-format.js";
 import type { HeaderFooterKind, NumberFormat } from "./types.js";
 
 /** Which of the two stories an operation targets. */
@@ -45,6 +45,10 @@ export interface HeaderFooterBridge {
   EnsureHeaderFooterVisible: (handle: number, anchor: string, kind: string) => string;
   /** Turn `w:titlePg` / `w:evenAndOddHeaders` on or off (optional: older bundles can only enable). */
   SetHeaderFooterKindEnabled?: (handle: number, anchor: string, kind: string, enabled: boolean) => string;
+  /** Word's "Link to Previous" for one story ("header" | "footer") of one kind (optional: older bundles lack it). */
+  SetHeaderFooterLinked?: (handle: number, anchor: string, story: string, kind: string, linked: boolean) => string;
+  /** Every section's info, in document order (optional: older bundles lack it). */
+  ListSections?: (handle: number) => string;
   SetPageNumbering: (handle: number, anchor: string, opJson: string) => string;
   ClearPageNumbering: (handle: number, anchor: string) => string;
 }
@@ -67,16 +71,67 @@ export interface HeaderFooterRegionCallbacks {
   parseEdit: (json: string) => { success: boolean; created?: { id: string }[]; modified?: { id: string }[] };
   /** Take a field marker's counted text off the DOM, into the editor's keeping (issue #1898). */
   keepFieldText: (field: HTMLElement) => void;
+  /** A story on `page` is about to take the caret: closing it brings the caret back to where it was in the body, or,
+   *  if that was on another page, to the body text of this one nearest the story. */
+  leavingBody?: (page: HTMLElement, which: BandWhich) => void;
+  /** A click in a page's margin, no story open: the caret goes to the body text nearest it (Word). */
+  placeInBody?: (page: HTMLElement, which: BandWhich, x: number) => void;
+  /** Put the caret in a story's paragraph just before or just after a tab, where typing goes on that side of it. */
+  placeBesideTab?: (block: HTMLElement, tab: HTMLElement, after: boolean) => void;
+  /** A phrase of the region's own (labels, tooltips) in the user's language; `{0}`, `{1}` are filled in after. */
+  text?: (phrase: string) => string;
 }
+
+/** What a right-click menu for a header or footer needs to know (`DocxEditor.headerFooterMenu`). */
+export interface HeaderFooterMenuState {
+  which: BandWhich;
+  /** Page view: the page clicked, from 1. Null in the continuous view. */
+  page: number | null;
+  /** The story is open for editing: the menu's commands act on it. False over a page's closed header or footer. */
+  open: boolean;
+  /** The story holds no text, field or picture. */
+  empty: boolean;
+  /** Word's Different First Page and Different Odd & Even Pages. */
+  firstPage: boolean;
+  oddEven: boolean;
+  /** Word's Same as Previous: this section shows the previous section's story. */
+  sameAsPrevious: boolean;
+  /** There is a previous section to share it with. */
+  hasPrevious: boolean;
+  /** Changes are being tracked: Word's choices that no revision records are refused. */
+  tracking: boolean;
+}
+
+/** The region's own phrases; a host translates them through {@link HeaderFooterRegionCallbacks.text}. */
+export const HEADER_FOOTER_TEXTS = {
+  header: "Header",
+  footer: "Footer",
+  firstHeader: "First Page Header",
+  firstFooter: "First Page Footer",
+  evenHeader: "Even Page Header",
+  evenFooter: "Even Page Footer",
+  inSection: "{0}, Section {1}",
+  sameAsPrevious: "Same as Previous Section",
+  clickHeader: "Click to edit the header",
+  clickFooter: "Click to edit the footer",
+  addHeader: "Double-click to add a header",
+  addFooter: "Double-click to add a footer",
+} as const;
 
 interface HeaderFooterRefLite {
   kind: HeaderFooterKind;
   partUri: string;
   inherited?: boolean;
+  /** The previous section shows this very story (older bundles omit it: `inherited` then says it). */
+  sameAsPrevious?: boolean;
 }
 
 interface SectionInfoLite {
+  /** Accepted as the section's address by every section operation. */
+  anchorId?: string;
   sectionUnid: string;
+  /** Which section it is, from 0 (older bundles omit it). */
+  sectionIndex?: number;
   headerRefs?: HeaderFooterRefLite[];
   footerRefs?: HeaderFooterRefLite[];
   pageNumberStart?: number;
@@ -98,9 +153,9 @@ interface AnchorEntryLite {
 const STORY_BLOCK_KINDS = new Set(["p", "h", "li"]);
 
 const KIND_LABELS: Record<HeaderFooterKind, { header: string; footer: string }> = {
-  default: { header: "Header", footer: "Footer" },
-  first: { header: "First Page Header", footer: "First Page Footer" },
-  even: { header: "Even Page Header", footer: "Even Page Footer" },
+  default: { header: HEADER_FOOTER_TEXTS.header, footer: HEADER_FOOTER_TEXTS.footer },
+  first: { header: HEADER_FOOTER_TEXTS.firstHeader, footer: HEADER_FOOTER_TEXTS.firstFooter },
+  even: { header: HEADER_FOOTER_TEXTS.evenHeader, footer: HEADER_FOOTER_TEXTS.evenFooter },
 };
 
 /** Attributes the editor stamps on live story blocks and that a page clone must not carry. */
@@ -131,6 +186,8 @@ export class HeaderFooterRegion {
   private readonly pageHosts = new Set<HTMLElement>();
   private activeHost: HTMLElement | null = null;
   private readonly pageListeners = new Map<HTMLElement, (event: Event) => void>();
+  /** The page showing the hint that a double-click adds a header or footer, or null. */
+  private hintPage: HTMLElement | null = null;
 
   constructor(bridge: HeaderFooterBridge, handle: number, callbacks: HeaderFooterRegionCallbacks) {
     this.bridge = bridge;
@@ -249,15 +306,83 @@ export class HeaderFooterRegion {
         if (this.kinds[which] === kind) this.kinds[which] = "default";
       }
     }
-    this.reloadSection();
-    // Page view selects stories per page from the flags, so the pages themselves must rebuild.
-    if (this.pageRoot) this.callbacks.remount();
+    this.keepOpen(() => {
+      this.reloadSection();
+      // Page view selects stories per page from the flags, so the pages themselves must rebuild.
+      if (this.pageRoot) this.callbacks.remount();
+    });
     return true;
+  }
+
+  /** Run `change`, which lays the pages out again, and put the caret back in the header or footer it was in, on the
+   *  page it was on: whichever story that page shows now (Word stays in the footer as Different First Page is ticked). */
+  private keepOpen(change: () => void): void {
+    const host = this.pageRoot ? this.activeHost : null;
+    const page = host?.closest<HTMLElement>(".page-box") ?? null;
+    if (!host || !page || !this.pageRoot) { change(); return; }
+    const which = this.whichOf(host);
+    const at = Array.from(this.pageRoot.querySelectorAll(".page-box")).indexOf(page);
+    change();
+    if (!this.pageRoot || this.activeHost) return;
+    const pages = this.pageRoot.querySelectorAll<HTMLElement>(".page-box");
+    const now = pages[Math.min(Math.max(0, at), pages.length - 1)];
+    if (now) this.openOnPage(which, now);
+  }
+
+  /** Word's "Same as Previous": whether the section shows the previous section's story here. */
+  sameAsPrevious(which: BandWhich, kind: HeaderFooterKind = this.kindOf(which)): boolean {
+    if (!this.hasPreviousSection()) return false;
+    const ref = this.refFor(which, kind);
+    return ref ? ref.sameAsPrevious ?? ref.inherited === true : true;
+  }
+
+  /** Whether the section described has one before it. */
+  hasPreviousSection(): boolean {
+    return (this.sectionInfo?.sectionIndex ?? 0) > 0;
+  }
+
+  /**
+   * Word's "Link to Previous" for the story `which` shows: off, the section gets a copy of it as its own, which it and
+   * the sections after it then show; on, its own goes and the previous section's is shown again. False when refused.
+   */
+  setSameAsPrevious(which: BandWhich, same: boolean): boolean {
+    if (!this.bodyAnchorId || !this.bridge.SetHeaderFooterLinked) return false;
+    const res = this.callbacks.parseEdit(
+      this.bridge.SetHeaderFooterLinked(this.handle, this.bodyAnchorId, which, this.kindOf(which), same));
+    if (!res.success) return false;
+    this.callbacks.refreshAnchorMap();
+    this.keepOpen(() => {
+      this.reloadSection();
+      if (this.pageRoot) this.callbacks.remount();
+    });
+    return true;
+  }
+
+  private text(phrase: string, ...values: Array<string | number>): string {
+    const said = this.callbacks.text?.(phrase) ?? phrase;
+    return values.reduce<string>((text, value, i) => text.replace(`{${i}}`, String(value)), said);
+  }
+
+  /** The label of an open story: its kind, and in a document of several sections which one it is (Word's
+   *  "Footer -Section 3-"). */
+  private openLabel(which: BandWhich, kind: HeaderFooterKind): string {
+    const name = this.text(KIND_LABELS[kind][which]);
+    const index = this.sectionInfo?.sectionIndex;
+    return index === undefined || (index === 0 && this.sections().length < 2) ? name : this.text(HEADER_FOOTER_TEXTS.inSection, name, index + 1);
+  }
+
+  private sections(): SectionInfoLite[] {
+    try {
+      const parsed = this.bridge.ListSections ? JSON.parse(this.bridge.ListSections(this.handle)) as unknown : [];
+      return Array.isArray(parsed) ? parsed as SectionInfoLite[] : [];
+    } catch {
+      return [];
+    }
   }
 
   /** Human label for the story a band (or the active host) shows — "First Page Header". */
   storyLabel(which: BandWhich): string {
-    return KIND_LABELS[this.kindOf(which)][which];
+    return this.text(KIND_LABELS[this.kindOf(which)][which]);
   }
 
   /** The kinds a band could show right now (those with a story or an enabled flag). */
@@ -410,33 +535,173 @@ export class HeaderFooterRegion {
     if (this.pageRoot) {
       const pages = Array.from(this.pageRoot.querySelectorAll<HTMLElement>(".page-box"));
       // (the caret's page; with no caret in the pages, the page most in view, as Word goes to the one on screen)
-      let page = (near?.isConnected ? near.closest<HTMLElement>(".page-box") : null) ?? mostInView(pages) ?? pages[0] ?? null;
-      if (!page) return false;
-      let area = page.querySelector<HTMLElement>(`.page-${which}`);
-      if (!area) {
-        // No story of this kind exists, so the paginator drew no area to click. Seed it and
-        // re-paginate; the page then carries an (empty) area for the caret to land in.
-        const pageIndex = pages.indexOf(page);
-        const bodyAnchor = this.bodyAnchorForPage(page);
-        if (!bodyAnchor) return false;
-        this.syncToBody(bodyAnchor);
-        const kind = (page.querySelector<HTMLElement>(`.page-${which === "header" ? "footer" : "header"}`)?.dataset.hfType as HeaderFooterKind | undefined) ?? "default";
-        if (!this.partUriFor(which, kind)) this.seedStory(which, kind);
-        this.callbacks.remount();
-        if (!this.pageRoot) return false;
-        page = this.pageRoot.querySelectorAll<HTMLElement>(".page-box")[Math.max(0, pageIndex)] ?? null;
-        area = page?.querySelector<HTMLElement>(`.page-${which}`) ?? null;
-        if (!area) return false;
-      }
-      this.editInPage(area, "start");
-      return true;
+      const page = (near?.isConnected ? near.closest<HTMLElement>(".page-box") : null) ?? mostInView(pages) ?? pages[0] ?? null;
+      return page ? this.openOnPage(which, page) : false;
     }
     const band = which === "header" ? this.headerBand : this.footerBand;
-    const block = band.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]');
+    const editable = () => band.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]');
+    if (!editable() && this.bodyAnchorId) {
+      this.seedStory(which, this.kinds[which]);
+      this.refresh(which);
+    }
+    const block = editable();
     if (!block) return false;
     placeCaretAtStart(block);
     band.scrollIntoView({ block: "nearest" });
     return true;
+  }
+
+  /** Open the header or footer of `page` (made, empty, when that page has none): the caret at `event`'s point, else at
+   *  its start. False when it could not be opened. */
+  openOnPage(which: BandWhich, page: HTMLElement, event?: MouseEvent): boolean {
+    if (!this.pageRoot) return false;
+    let area = page.querySelector<HTMLElement>(`:scope > .page-${which}`);
+    if (!area) {
+      // No story of this kind exists, so the paginator drew no area to click. Seed it and
+      // re-paginate; the page then carries an (empty) area for the caret to land in.
+      const pageIndex = Array.from(this.pageRoot.querySelectorAll(".page-box")).indexOf(page);
+      const bodyAnchor = this.bodyAnchorForPage(page);
+      if (!bodyAnchor) return false;
+      this.syncToBody(bodyAnchor);
+      const kind = this.kindOfPage(page);
+      this.callbacks.leavingBody?.(page, which);
+      if (!this.partUriFor(which, kind)) this.seedStory(which, kind);
+      this.callbacks.remount();
+      if (!this.pageRoot) return false;
+      area = this.pageRoot.querySelectorAll<HTMLElement>(".page-box")[Math.max(0, pageIndex)]
+        ?.querySelector<HTMLElement>(`:scope > .page-${which}`) ?? null;
+      if (!area) return false;
+    }
+    this.editInPage(area, event ? "point" : "start", event);
+    return true;
+  }
+
+  /** The kind of story `page` shows, from its place in the section and the two options. */
+  private kindOfPage(page: HTMLElement): HeaderFooterKind {
+    const shown = page.querySelector<HTMLElement>(":scope > .page-header[data-hf-type], :scope > .page-footer[data-hf-type]")?.dataset.hfType;
+    if (shown) return shown as HeaderFooterKind;
+    const before = page.previousElementSibling as HTMLElement | null;
+    if (this.kindEnabled("first") && before?.dataset.sectionIndex !== page.dataset.sectionIndex) return "first";
+    const number = parseInt(page.dataset.displayedPageNumber || page.dataset.pageNumber || "1", 10);
+    return this.kindEnabled("even") && number % 2 === 0 ? "even" : "default";
+  }
+
+  /** What a right-click at `at` finds: the header or footer there, closed or open, or null when it is elsewhere. */
+  menuState(at: MarginPoint): Omit<HeaderFooterMenuState, "tracking"> | null {
+    const target = at.target instanceof Element ? at.target : null;
+    const live = this.bandOf(target);
+    const inPage = live ? null : this.marginAt(at);
+    if (!live && !inPage) return null;
+    const which = live ? this.whichOf(live) : inPage!.which;
+    const page = live?.closest<HTMLElement>(".page-box") ?? inPage?.page ?? null;
+    const area = live ?? page?.querySelector<HTMLElement>(`:scope > .page-${which}`) ?? null;
+    const open = area !== null && area === this.activeHost;
+    return {
+      which,
+      page: page && this.pageRoot ? Array.from(this.pageRoot.querySelectorAll(".page-box")).indexOf(page) + 1 : null,
+      open,
+      empty: !area || (!(area.querySelector("[data-hf-body]") ?? area).textContent?.trim() && !area.querySelector("img, svg, [data-field]"))
+        || !!area.querySelector("[data-hf-placeholder]"),
+      firstPage: this.kindEnabled("first"),
+      oddEven: this.kindEnabled("even"),
+      sameAsPrevious: open && this.sameAsPrevious(which),
+      hasPrevious: open && this.hasPreviousSection() && !!this.bridge.SetHeaderFooterLinked,
+    };
+  }
+
+  /** The page margin at a mouse point, over its header or footer or the empty paper around it, or null. */
+  private marginAt(at: MarginPoint): { which: BandWhich; page: HTMLElement } | null {
+    const target = at.target instanceof Element ? at.target : null;
+    const page = target?.closest<HTMLElement>(".page-box") ?? null;
+    if (!target || !page || !this.pageRoot?.contains(page) || page.dataset.sectionFiller !== undefined) return null;
+    const area = target.closest<HTMLElement>(".page-header, .page-footer");
+    if (area) return { which: area.classList.contains("page-footer") ? "footer" : "header", page };
+    const lifted = target.closest<HTMLElement>(LIFTED_STORY_SELECTOR);
+    const story = lifted ? storyOfAnchor(liftedAnchorOf(lifted) ?? "") : null;
+    if (story) return { which: story, page };
+    if (target !== page) return null;
+    const body = page.querySelector<HTMLElement>(":scope > .page-content")?.getBoundingClientRect();
+    if (!body) return null;
+    const notes = page.querySelector<HTMLElement>(":scope > .page-footnotes")?.getBoundingClientRect();
+    return at.clientY >= Math.max(body.bottom, notes?.bottom ?? 0) ? { which: "footer", page }
+      : at.clientY <= body.top ? { which: "header", page } : null;
+  }
+
+  /**
+   * A press in a page's top or bottom margin that no text took. With a header or footer open, that margin's story takes
+   * the caret, at its nearest text: beside or under its lines too, where the caret was lost before. With none open the
+   * caret goes to the nearest body text (a double-click opens the story), and a right click leaves it where it is.
+   */
+  private readonly onMarginDown = (event: MouseEvent): void => {
+    if (event.defaultPrevented || (event.button !== 0 && event.button !== 2) || event.shiftKey) return;
+    if (event.target instanceof Element && event.target.closest('[data-anchor][contenteditable="true"]')) {
+      // (a story opened before and closed since: a right click on its text opens the menu, not the story)
+      const host = event.button === 2 ? this.bandOf(event.target) : null;
+      if (host && host !== this.activeHost) event.preventDefault();
+      return;
+    }
+    const at = this.marginAt(event);
+    if (!at) return;
+    event.preventDefault();
+    const area = at.page.querySelector<HTMLElement>(`:scope > .page-${at.which}`);
+    if (area && (event.button === 0 ? this.activeHost !== null : area === this.activeHost)) this.editInPage(area, "point", event);
+    else if (event.button === 0 && !this.activeHost) this.callbacks.placeInBody?.(at.page, at.which, event.clientX);
+  };
+
+  /**
+   * A click in the room a tab takes puts the caret on the tab's nearer side, as in Word. The browser put it inside the
+   * tab's box: at its arrow with formatting marks shown, the same place wherever in that wide room the click was.
+   */
+  private leaveTab(block: HTMLElement, x: number): void {
+    const selection = block.ownerDocument.getSelection();
+    const node = selection?.isCollapsed ? selection.focusNode : null;
+    if (!node || !block.contains(node)) return;
+    const tabs = Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]"));
+    // (by the click's place first: the browser can name the tab before the one clicked)
+    const line = tabs.filter((t) => {
+      const r = t.getBoundingClientRect();
+      return x > r.left && x < r.right;
+    });
+    const tab = line.length === 1 ? line[0] : tabs.find((t) => t.contains(node));
+    if (!tab) return;
+    const box = tab.getBoundingClientRect();
+    this.callbacks.placeBesideTab?.(block, tab, x > (box.left + box.right) / 2);
+  }
+
+  /** A click on an open story's own text, which the browser takes: out of a tab too. */
+  private readonly onStoryClick = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.detail !== 1 || event.shiftKey || !(event.target instanceof Element) || !this.activeHost?.contains(event.target)) return;
+    const block = event.target.closest<HTMLElement>('[data-anchor][contenteditable="true"]');
+    if (block) this.leaveTab(block, event.clientX);
+  };
+
+  /** Word's way in: a double-click in a page's top or bottom margin opens its header or footer, made if there is none. */
+  private readonly onMarginDoubleClick = (event: MouseEvent): void => {
+    if (event.button !== 0 || (event.target instanceof Element && event.target.closest('[data-anchor][contenteditable="true"]'))) return;
+    const at = this.marginAt(event);
+    if (!at) return;
+    event.preventDefault();
+    this.showHint(null);
+    this.openOnPage(at.which, at.page, event);
+  };
+
+  /** Over the margin of a page that has no header or footer there: a hint that a double-click adds one. */
+  private readonly onMarginMove = (event: MouseEvent): void => {
+    const at = event.target instanceof Element && event.target.classList.contains("page-box") && event.buttons === 0 ? this.marginAt(event) : null;
+    this.showHint(at && !at.page.querySelector(`:scope > .page-${at.which}`) ? at : null);
+  };
+
+  private readonly onMarginLeave = (): void => this.showHint(null);
+
+  private showHint(at: { which: BandWhich; page: HTMLElement } | null): void {
+    if (this.hintPage && this.hintPage !== at?.page) {
+      this.hintPage.removeAttribute("data-hf-hint");
+      this.hintPage.removeAttribute("data-hf-hint-at");
+    }
+    this.hintPage = at?.page ?? null;
+    if (!at || at.page.getAttribute("data-hf-hint-at") === at.which) return;
+    at.page.setAttribute("data-hf-hint-at", at.which);
+    at.page.setAttribute("data-hf-hint", this.text(at.which === "footer" ? HEADER_FOOTER_TEXTS.addFooter : HEADER_FOOTER_TEXTS.addHeader));
   }
 
   /** After the editor swapped/split/merged a story block in place: show this page's own numbers
@@ -454,15 +719,16 @@ export class HeaderFooterRegion {
    * Adopt a page stack: every page's header/footer area becomes click-to-edit. The paginator's
    * clones stay as they are until a click swaps one for the live story.
    */
-  attachPages(pageRoot: HTMLElement): void {
+  attachPages(pageRoot: HTMLElement, editable = true): void {
     this.detachPages();
     this.pageRoot = pageRoot;
     for (const area of Array.from(pageRoot.querySelectorAll<HTMLElement>(".page-header, .page-footer"))) {
       area.setAttribute("data-hf-page", area.classList.contains("page-footer") ? "footer" : "header");
       area.setAttribute("data-hf-inert", "");
-      area.title = `Click to edit the ${area.classList.contains("page-footer") ? "footer" : "header"}`;
+      area.title = this.text(area.classList.contains("page-footer") ? HEADER_FOOTER_TEXTS.clickFooter : HEADER_FOOTER_TEXTS.clickHeader);
       const listener = (event: Event) => {
         if (this.pageHosts.has(area)) return; // already live — the click lands in a block
+        if ((event as MouseEvent).button !== 0) return; // (a right click opens its menu, not the story)
         event.preventDefault();
         this.editInPage(area, "point", event as MouseEvent);
       };
@@ -477,19 +743,31 @@ export class HeaderFooterRegion {
       const area = which ? frame.closest(".page-box")?.querySelector<HTMLElement>(`.page-${which}`) : null;
       if (!anchor || !area) continue;
       const listener = (event: Event) => {
-        if (this.pageHosts.has(area)) return;
+        if (this.pageHosts.has(area) || (event as MouseEvent).button !== 0) return;
         event.preventDefault();
         this.editInPage(area, "point", event as MouseEvent, anchor);
       };
       frame.addEventListener("mousedown", listener);
       this.pageListeners.set(frame, listener);
     }
+    if (!editable) return;
+    pageRoot.addEventListener("mousedown", this.onMarginDown);
+    pageRoot.addEventListener("click", this.onStoryClick);
+    pageRoot.addEventListener("dblclick", this.onMarginDoubleClick);
+    pageRoot.addEventListener("mousemove", this.onMarginMove);
+    pageRoot.addEventListener("mouseleave", this.onMarginLeave);
   }
 
   /** Release a page stack (before a remount replaces it). */
   detachPages(): void {
     for (const [area, listener] of this.pageListeners) area.removeEventListener("mousedown", listener);
     this.pageListeners.clear();
+    this.showHint(null);
+    this.pageRoot?.removeEventListener("mousedown", this.onMarginDown);
+    this.pageRoot?.removeEventListener("click", this.onStoryClick);
+    this.pageRoot?.removeEventListener("dblclick", this.onMarginDoubleClick);
+    this.pageRoot?.removeEventListener("mousemove", this.onMarginMove);
+    this.pageRoot?.removeEventListener("mouseleave", this.onMarginLeave);
     this.pageHosts.clear();
     const hadActive = this.activeHost !== null;
     this.activeHost = null;
@@ -520,11 +798,15 @@ export class HeaderFooterRegion {
     if (!bodyAnchor) return;
     this.syncToBody(bodyAnchor);
     this.kinds[which] = kind;
+    if (!this.activeHost && page) this.callbacks.leavingBody?.(page, which);
 
     if (!this.pageHosts.has(area)) {
       area.setAttribute("data-hf-band", which);
       area.removeAttribute("data-hf-inert");
-      area.dataset.hfLabel = KIND_LABELS[kind][which];
+      area.removeAttribute("title");    // (open: its label says what it is)
+      area.dataset.hfLabel = this.openLabel(which, kind);
+      if (this.sameAsPrevious(which, kind)) area.dataset.hfSame = this.text(HEADER_FOOTER_TEXTS.sameAsPrevious);
+      else delete area.dataset.hfSame;
       this.pageHosts.add(area);
       this.renderHostStory(area, which, kind);
     }
@@ -534,6 +816,10 @@ export class HeaderFooterRegion {
       // The click's target was the page's clone, which the live story has just replaced: the paragraph clicked is
       // found again by the click's point, in the live story (laid out as the clone was).
       const doc = area.ownerDocument;
+      const over = (b: HTMLElement) => {
+        const r = b.getBoundingClientRect();
+        return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+      };
       const point = caretFromPoint(doc, event.clientX, event.clientY);
       const hit = point ? blocks.find((b) => b.contains(point.node)) : undefined;
       // A click on a lifted frame: its paragraph, at the point if the live frame lies under it, else at its end.
@@ -543,19 +829,22 @@ export class HeaderFooterRegion {
         placeCaretAtEnd(frameBlock);
         return;
       }
-      if (point && hit) {
-        const sel = doc.getSelection();
-        const range = doc.createRange();
-        range.setStart(point.node, point.offset);
-        range.collapse(true);
+      if (point && hit && over(hit)) {
         hit.focus({ preventScroll: true });
-        sel?.removeAllRanges();
-        sel?.addRange(range);
+        doc.getSelection()?.collapse(point.node, point.offset);
+        this.leaveTab(hit, event.clientX);
         return;
       }
-      // (no text at the point: the paragraph on the click's line, at its end; below them all, the last one)
-      const line = blocks.find((b) => event.clientY <= b.getBoundingClientRect().bottom) ?? blocks[blocks.length - 1];
+      // (no text at the point: the paragraph on the click's line, above them all the first one, below them all the last,
+      // at the place in it nearest the point, as Word takes a click in the empty part of the margin)
+      const line = blocks.find(over) ?? blocks.find((b) => event.clientY <= b.getBoundingClientRect().bottom) ?? blocks[blocks.length - 1];
+      const box = line.getBoundingClientRect();
+      const within = (at: number, from: number, to: number) => Math.max(from + 2, Math.min(at, to - 2));
+      const near = line.textContent?.trim()
+        ? caretFromPoint(doc, within(event.clientX, box.left, box.right), within(event.clientY, box.top, box.bottom)) : null;
       placeCaretAtEnd(line);
+      if (near && line.contains(near.node)) doc.getSelection()?.collapse(near.node, near.offset);
+      this.leaveTab(line, event.clientX);
       return;
     }
     // Go to Header / Go to Footer: the story's first paragraph, at its start (as Word), the area scrolled into view.
@@ -663,8 +952,8 @@ export class HeaderFooterRegion {
       this.callbacks.keepFieldText(marker);
       setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format));
     }
-    // (the story drawn here, not by the paginator: its numbers kept on their lines too)
-    keepPageNumbersOnTheirLine(Array.from(area.querySelectorAll<HTMLElement>("[data-field]")));
+    // (the story drawn here, not by the paginator: the text after its tabs kept on their lines too)
+    keepTabbedTextOnItsLine(tabbedStoryParagraphs(area));
   }
 
   private deactivateHost(host: HTMLElement): void {
@@ -735,12 +1024,27 @@ export class HeaderFooterRegion {
   emptyStory(which: BandWhich, kind: HeaderFooterKind = this.kindOf(which)): string | null {
     if (!this.bodyAnchorId) return null;
     const set = which === "header" ? this.bridge.SetHeaderText : this.bridge.SetFooterText;
-    const res = this.callbacks.parseEdit(set(this.handle, this.bodyAnchorId, kind, ""));
+    const res = this.callbacks.parseEdit(set(this.handle, this.storyOwner(which, kind) ?? this.bodyAnchorId, kind, ""));
     if (!res.success) return null;
     this.callbacks.refreshAnchorMap();
     this.sectionInfo = this.readSectionInfo(this.bodyAnchorId);
     // (under tracked changes the story's last paragraph is kept, and comes back as modified)
     return res.created?.[0]?.id ?? res.modified?.[0]?.id ?? null;
+  }
+
+  /**
+   * The section whose story the current one shows, as an address for the section operations: in Word a section's header
+   * and footer are the previous section's until it is given its own, so one that shows an earlier section's writes there,
+   * and the first text put in a document with none goes to its first section, for every section to show. Null: the
+   * current section itself. A first-page story is made in the section itself, whose option it belongs to.
+   */
+  private storyOwner(which: BandWhich, kind: HeaderFooterKind): string | null {
+    const index = this.sectionInfo?.sectionIndex ?? 0;
+    if (index === 0 || this.refsFor(which).some((r) => r.kind === kind && !r.inherited)) return null;
+    const sections = this.sections().slice(0, index);
+    const owner = sections.reverse().find((s) => ((which === "header" ? s.headerRefs : s.footerRefs) ?? []).some((r) => r.kind === kind && !r.inherited));
+    if (owner) return kind === "first" && !owner.titlePage ? null : owner.anchorId ?? null;
+    return kind === "first" ? null : sections[sections.length - 1]?.anchorId ?? null;
   }
 
   // ─── continuous view: bands ──────────────────────────────────────────
@@ -795,7 +1099,7 @@ export class HeaderFooterRegion {
     const kind = this.kinds[which];
 
     const label = band.querySelector<HTMLElement>("[data-hf-label]");
-    if (label) label.textContent = KIND_LABELS[kind][which];
+    if (label) label.textContent = this.text(KIND_LABELS[kind][which]);
 
     // The story switcher shows only when there is more than one story to switch between.
     const kinds = band.querySelector<HTMLElement>("[data-hf-kinds]");
@@ -818,12 +1122,12 @@ export class HeaderFooterRegion {
       }
     }
 
-    const inherited = this.refFor(which, kind)?.inherited === true;
+    const inherited = this.sameAsPrevious(which, kind) && this.refFor(which, kind) !== null;
     band.toggleAttribute("data-hf-inherited", inherited);
     const note = band.querySelector<HTMLElement>("[data-hf-inherited-note]");
     if (note) {
       note.hidden = !inherited;
-      note.textContent = inherited ? "Same as previous section" : "";
+      note.textContent = inherited ? this.text(HEADER_FOOTER_TEXTS.sameAsPrevious) : "";
     }
 
     this.fillStoryBody(body, which, kind);
@@ -949,6 +1253,9 @@ function caretFromPoint(doc: Document, x: number, y: number): { node: Node; offs
   const range = d.caretRangeFromPoint?.(x, y);
   return range ? { node: range.startContainer, offset: range.startOffset } : null;
 }
+
+/** Where the mouse is: a mouse event, or what a host kept of one (a menu is asked about after its click). */
+export type MarginPoint = Pick<MouseEvent, "target" | "clientX" | "clientY">;
 
 /** What the paginator lifted out of a header or footer onto its page: a framed page number, a footer text box. */
 const LIFTED_STORY_SELECTOR = ".page-box > [data-docx-running-story-content]";
