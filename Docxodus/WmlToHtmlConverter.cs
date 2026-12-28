@@ -12601,24 +12601,25 @@ namespace Docxodus
             }
         }
 
+        // The highlight colors (ST_HighlightColor) as Word draws them: its "green" is Bright Green.
         private static readonly Dictionary<string, string> NamedColors = new Dictionary<string, string>()
         {
             {"black", "black"},
             {"blue", "blue" },
             {"cyan", "aqua" },
-            {"green", "green" },
+            {"green", "#00FF00" },
             {"magenta", "fuchsia" },
             {"red", "red" },
             {"yellow", "yellow" },
             {"white", "white" },
-            {"darkBlue", "#00008B" },
-            {"darkCyan", "#008B8B" },
-            {"darkGreen", "#006400" },
+            {"darkBlue", "#000080" },
+            {"darkCyan", "#008080" },
+            {"darkGreen", "#008000" },
             {"darkMagenta", "#800080" },
-            {"darkRed", "#8B0000" },
+            {"darkRed", "#800000" },
             {"darkYellow", "#808000" },
-            {"darkGray", "#A9A9A9" },
-            {"lightGray", "#D3D3D3" },
+            {"darkGray", "#808080" },
+            {"lightGray", "#C0C0C0" },
             {"none", "" },
         };
 

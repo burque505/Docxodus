@@ -9448,6 +9448,122 @@ export class DocxEditor {
     return beside;
   }
 
+  /** (dAHKxodus fork) The outermost `tag` around `block` that `el` is not in, no further out than the cell `within`. */
+  private static outermostAround<T extends "table" | "tr">(tag: T, block: HTMLElement, el: HTMLElement, within: Element | null): HTMLElementTagNameMap[T] | null {
+    let found: HTMLElementTagNameMap[T] | null = null;
+    for (let at = block.parentElement; at && !at.contains(el); at = at.parentElement) {
+      if (within && at.matches("td, th") && sameCell(at, within)) break;
+      if (at.matches(tag)) found = at as HTMLElementTagNameMap[T];
+    }
+    return found;
+  }
+
+  /**
+   * (dAHKxodus fork) The block ArrowDown (`down`) or ArrowUp goes on into from `el`'s last or first line, as in Word: the
+   * next one of the same cell, else the cell under `x` (the caret's column) in the next row, and from the table's edge the
+   * block beyond it; a table met on the way is entered at the cell under `x` too. Of a row's cells only those that start
+   * in it count, so a step up beside a cell merged down from a row above takes the nearest other one. In page view a table
+   * is drawn in pieces, one a page: a repeated header row takes no caret, and a row that runs over pages goes on in the
+   * next piece, where a cell with nothing left to show is empty.
+   */
+  private blockOnLineBeyond(el: HTMLElement, down: boolean, x: number | undefined): HTMLElement | null {
+    // (the same story by the anchors' scope too: page view lays notes out between two body paragraphs)
+    const scope = (block: HTMLElement) => this.anchorIdOf(block)?.split(":")[1];
+    const story = this.storyBlocks(el).filter((b) => scope(b) === scope(el));
+    const at = story.indexOf(el);
+    if (at < 0) return null;
+    let rest = down ? story.slice(at + 1) : story.slice(0, at).reverse();
+    if (!el.closest("table") && !rest[0]?.closest("table")) return rest[0] ?? null;
+
+    const editable = new Set(story);
+    const nearest = (blocks: HTMLElement[]) => blocks[down ? 0 : blocks.length - 1];
+    const heldBy = (cell: Element) =>
+      nearest(Array.from(cell.querySelectorAll<HTMLElement>("[data-anchor]")).filter((b) => editable.has(b)))
+        ?? (cell.hasAttribute("data-source-anchor-id") ? nearest(story.filter((b) => cellHolds(cell, b))) : undefined);
+    const away = (cell: Element) => {
+      const box = cell.getBoundingClientRect();
+      return x === undefined ? 0 : Math.max(box.left - x, x - box.right, 0);
+    };
+    const left: Element[] = [];    // (the cells of the rows `el` is in: a row of only these is one of them, going on)
+    const intoRow = (row: HTMLTableRowElement): HTMLElement | null => {
+      const cells = Array.from(row.cells);
+      if (row.dataset.docxRepeatedHeaderRow === "true" || cells.every((c) => left.some((l) => sameCell(l, c)))) return null;
+      let best: { block: HTMLElement; cell: Element; away: number } | null = null;
+      for (const cell of cells) {
+        const block = heldBy(cell);
+        if (block && (!best || away(cell) < best.away)) best = { block, cell, away: away(cell) };
+      }
+      return best && into(best.block, best.cell);
+    };
+    const into = (block: HTMLElement, within: Element | null): HTMLElement | null => {
+      const table = DocxEditor.outermostAround("table", block, el, within);
+      if (!table) return block;
+      const rows = Array.from(table.rows);
+      for (const row of down ? rows : rows.reverse()) {
+        const found = intoRow(row);
+        if (found) return found;
+      }
+      return null;
+    };
+
+    for (let cell = el.closest<HTMLTableCellElement>("td, th"); cell; cell = cell.parentElement?.closest<HTMLTableCellElement>("td, th") ?? null) {
+      const own = cell, table = cell.closest<HTMLTableElement>("table");
+      const place = table && new TableGrid(table).of(cell);
+      if (!table || !place) return null;
+      left.push(...Array.from(table.rows[place.row].cells));
+      const on = rest.find((b) => cellHolds(own, b));
+      const further = on && into(on, cell);
+      if (further) return further;
+      for (let r = down ? place.row + place.rowSpan : place.row - 1; table.rows[r]; r += down ? 1 : -1) {
+        const found = intoRow(table.rows[r]);
+        if (found) return found;
+      }
+      rest = rest.filter((b) => !table.contains(b));
+    }
+    for (const block of rest) {
+      const found = into(block, null);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /** (dAHKxodus fork) The block after (`forward`) or before `el` as the document reads, for the caret: in a table, cell by
+   *  cell and row by row, also where page view draws a row's cells over two pages, one piece of each on either. */
+  private blockBesideCaret(el: HTMLElement, forward: boolean): HTMLElement | null {
+    const story = this.storyBlocks(el);
+    const at = story.indexOf(el);
+    if (at < 0) return null;
+    let rest = forward ? story.slice(at + 1) : story.slice(0, at).reverse();
+    if (!el.closest("table") && !rest[0]?.closest("table")) return rest[0] ?? null;
+
+    const edgeOf = (cell: Element) => {
+      const held = story.filter((b) => cellHolds(cell, b));
+      return held[forward ? 0 : held.length - 1];
+    };
+    // (a row's last cell may end on an earlier page than the others)
+    const into = (block: HTMLElement, within: Element | null): HTMLElement => {
+      const row = forward ? null : DocxEditor.outermostAround("tr", block, el, within);
+      for (const cell of row ? Array.from(row.cells).reverse() : []) {
+        const edge = edgeOf(cell);
+        if (edge) return edge;
+      }
+      return block;
+    };
+    for (let cell = el.closest<HTMLTableCellElement>("td, th"); cell; cell = cell.parentElement?.closest<HTMLTableCellElement>("td, th") ?? null) {
+      const own = cell, row = cell.closest("tr");
+      const on = rest.find((b) => cellHolds(own, b));
+      if (on) return into(on, cell);
+      const beside = (c: Element) => forward ? c.nextElementSibling : c.previousElementSibling;
+      for (let next = beside(cell); next; next = beside(next)) {
+        const edge = edgeOf(next);
+        if (edge) return edge;
+      }
+      const cells = row ? Array.from(row.cells) : [];
+      rest = rest.filter((b) => !cells.some((c) => cellHolds(c, b)));
+    }
+    return rest[0] ? into(rest[0], null) : null;
+  }
+
   /** The fixed and the moving end of the live selection. */
   private selectionEnds(): { anchor: DomSelectionPoint; focus: DomSelectionPoint } | null {
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
@@ -10032,32 +10148,29 @@ export class DocxEditor {
    * ArrowUp on a block's first line, or ArrowDown on its last (`caretOnEdgeLine`), moves the caret on into the nearest point
    * of the line of the paragraph above or below, as in Word and as Shift+ArrowUp/Down already extend (issue #1928). Each
    * block is its own editing host, which the browser's own step never leaves; at a list item's start it put the caret
-   * before the item's number instead. Anywhere else the browser's own step stands, with the column it keeps across
-   * steps; so does a step in a table or a header or footer, and out of the body into a note or back. Returns true when
-   * it moved the caret.
+   * before the item's number instead. In a table the step goes on in the cell, then to the cell above or below under the
+   * caret's column, and into and out of the table the same way (dAHKxodus fork, `blockOnLineBeyond`). Anywhere else the
+   * browser's own step stands, with the column it keeps across steps; so does a step in a header or footer, and out of
+   * the body into a note or back. Returns true when it moved the caret.
    */
   private moveCaretAcrossBlocks(el: HTMLElement, ev: KeyboardEvent): boolean {
     if ((ev.key !== "ArrowUp" && ev.key !== "ArrowDown") || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey
-      || ev.isComposing || el.closest("table") || this.isBandBlock(el)) return false;
+      || ev.isComposing || this.isBandBlock(el)) return false;
     const sel = el.ownerDocument.defaultView?.getSelection();
     const down = ev.key === "ArrowDown";
     if (!sel?.isCollapsed || !sel.focusNode || !el.contains(sel.focusNode) || !caretOnEdgeLine(el, down)) return false;
-    // The nearest block of the same story (the anchor's scope: the body, or a note), past a note the page view lays out
-    // between two body paragraphs.
-    const scope = (block: HTMLElement) => this.anchorIdOf(block)?.split(":")[1];
-    const story = this.storyBlocks(el);
-    let at = story.indexOf(el) + (down ? 1 : -1);
-    while (story[at] && scope(story[at]) !== scope(el)) at += down ? 1 : -1;
-    const target = story[at];
-    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block and takes no
-    // caret: at that edge the caret stays, rather than skip the text there (`continuesOnNextPage`).
-    if (!target || target.closest("table") || this.continuesOnNextPage(down ? el : target)) return false;
-    ev.preventDefault();
-    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there. A
-    // step that goes on from where the last one left the caret keeps that run's column (`verticalColumn`), so a short
+    // A step that goes on from where the last one left the caret keeps that run's column (`verticalColumn`), so a short
     // paragraph or line on the way does not pull the caret to its end for the rest of the run (issue #1940).
     const from = { node: sel.focusNode, offset: sel.focusOffset };
     const x = this.verticalColumn(from);
+    // The nearest block of the same story (the anchor's scope: the body, or a note), past a note the page view lays out
+    // between two body paragraphs; in a table, the one under the column.
+    const target = this.blockOnLineBeyond(el, down, x);
+    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block and takes no
+    // caret: at that edge the caret stays, rather than skip the text there (`continuesOnNextPage`).
+    if (!target || this.continuesOnNextPage(down ? el : target)) return false;
+    ev.preventDefault();
+    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
     scrollToBlock(target, DocxEditor.blockEdge(target, !down), "nearest");
     const point = this.pointOnLineOf(target, from, down, x) ?? DocxEditor.blockEdge(target, !down);
     const offset = contentOffsetOf(target, point.node, point.offset);
@@ -10137,8 +10250,7 @@ export class DocxEditor {
     const ends = this.selectionEnds();
     if (!sel || !ends || !sel.isCollapsed) return false;
     const block = this.editableBlockOf(ends.focus.node);
-    // (table cells: the browser's own and the Tab keys)
-    if (!block || block.closest("table")) return false;
+    if (!block) return false;
     const rtl = getComputedStyle(block).direction === "rtl";
     const forward = (ev.key === "ArrowRight") !== rtl;
     // (only at the paragraph's edge: inside it the browser and moveAcrossTab step)
@@ -10162,8 +10274,7 @@ export class DocxEditor {
       return true;
     }
     sel.collapse(ends.focus.node, ends.focus.offset);
-    const story = this.storyBlocks(block);
-    const next = story[story.indexOf(block) + (forward ? 1 : -1)];
+    const next = this.blockBesideCaret(block, forward);
     ev.preventDefault();
     if (next) this.moveCaretTo(DocxEditor.blockEdge(next, !forward));
     return true;
@@ -10175,14 +10286,10 @@ export class DocxEditor {
     const ends = this.selectionEnds();
     if (!sel || !ends) return false;
     const block = this.editableBlockOf(ends.focus.node);
-    // (in a table the next block in the story is the cell beside, not the one below: the browser's own)
-    if (!block || block.closest("table")) return false;
-    const story = this.storyBlocks(block);
-    const i = story.indexOf(block);
-    if (i < 0) return false;
-    const next = story[i + (down ? 1 : -1)];
+    if (!block) return false;
 
     if (ev.ctrlKey) {
+      const next = this.blockBesideCaret(block, down);
       ev.preventDefault();
       if (down) this.moveCaretTo(next ? DocxEditor.blockEdge(next, false) : DocxEditor.blockEdge(block, true));
       else {
@@ -10201,9 +10308,8 @@ export class DocxEditor {
     // that line's end or start.
     if (!this.isBandBlock(block)) {
       if (this.moveCaretAcrossBlocks(block, ev)) return true;
-      const scope = (b: HTMLElement) => this.anchorIdOf(b)?.split(":")[1];
-      const beyond = (down ? story.slice(i + 1) : story.slice(0, i)).some((b) => scope(b) === scope(block));
-      if (beyond || !sel.isCollapsed || this.spansPages(block) || !caretOnEdgeLine(block, down)) return false;
+      if (!sel.isCollapsed || this.spansPages(block) || !caretOnEdgeLine(block, down)
+        || this.blockOnLineBeyond(block, down, undefined)) return false;
       ev.preventDefault();
       try { step.modify("move", down ? "forward" : "backward", "lineboundary"); } catch { /* the caret stays */ }
       return true;
@@ -10221,6 +10327,7 @@ export class DocxEditor {
     ev.preventDefault();
     // (within the paragraph: the browser's own step, already taken)
     if (!stayed) return true;
+    const next = this.blockOnLineBeyond(block, down, caretRect(ends.focus)?.left);
     if (!next) {
       // (the story's first or last line: Word goes to that line's start or end)
       this.moveCaretTo(moved && this.editableBlockOf(moved.node) === block ? moved : DocxEditor.blockEdge(block, down));
