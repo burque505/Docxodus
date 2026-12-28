@@ -970,6 +970,57 @@ public class DocxSessionLinkBookmarkTests
         Assert.Equal("below", belowField.Value);
     }
 
+    // Word writes a bookmark's marker between two paragraphs when the bookmark takes a paragraph's mark in.
+    [Theory]
+    [InlineData("end between", 2, 0, "cond\nthird", 5)]
+    [InlineData("both between", 0, 0, "second\nthird", 5)]
+    [InlineData("start between", 0, 0, "second\nthi", 3)]
+    [InlineData("nothing between", 0, 0, "", 0)]
+    [InlineData("end after a table", 2, 1, "cond\nthird\ncell", 4)]
+    public void LB032_MarkersBetweenParagraphs_GiveTheTextTheyStandAround(string where, int from, int tables, string text, int to)
+    {
+        XElement P(string content) => new(W + "p", new XElement(W + "r", new XElement(W + "t", content)));
+        var start = new XElement(W + "bookmarkStart", new XAttribute(W + "id", 77), new XAttribute(W + "name", "Between"));
+        var end = new XElement(W + "bookmarkEnd", new XAttribute(W + "id", 77));
+        XElement first = P("first"), second = P("second"), third = P("third"), last = P("last");
+        if (where is "end between" or "end after a table")
+            second = new(W + "p", new XElement(W + "r", new XElement(W + "t", "se")), start, new XElement(W + "r", new XElement(W + "t", "cond")));
+        if (where == "start between")
+            third = new(W + "p", new XElement(W + "r", new XElement(W + "t", "thi")), end, new XElement(W + "r", new XElement(W + "t", "rd")));
+        var table = new XElement(W + "tbl", new XElement(W + "tblPr"), new XElement(W + "tblGrid", new XElement(W + "gridCol")),
+            new XElement(W + "tr", new XElement(W + "tc", P("cell"))));
+        object[] blocks = where switch
+        {
+            "end between" => new object[] { first, second, third, end, last },
+            "both between" => new object[] { first, start, second, third, end, last },
+            "start between" => new object[] { first, start, second, third, last },
+            "nothing between" => new object[] { first, start, end, second, third, last },
+            _ => new object[] { first, second, third, table, end, last },
+        };
+        var bytes = MutatePackage(DocxSessionTests.BuildDS001_SimpleTwoParagraphs(), doc =>
+        {
+            var body = doc.MainDocumentPart!.GetXDocument().Root!.Element(W + "body")!;
+            body.Elements().Where(e => e.Name != W + "sectPr").Remove();
+            body.AddFirst(blocks);
+            doc.MainDocumentPart.PutXDocument();
+        });
+
+        using var session = new DocxSession(bytes);
+        var bookmark = Assert.Single(session.ListBookmarks());
+        Assert.True(bookmark.IsValid);
+        Assert.Equal(text, bookmark.Text);
+        var range = Assert.IsType<DocumentRange>(bookmark.Range);
+        Assert.Equal((from, to), (range.StartOffset, range.EndOffset));
+        Assert.StartsWith("second", session.GetAnchorInfo(range.StartAnchorId)!.VisibleText);
+        Assert.Equal(where == "nothing between" ? "second" : tables > 0 ? "cell" : "third", session.GetAnchorInfo(range.EndAnchorId)!.VisibleText);
+
+        // A reference to it shows its text, not nothing.
+        if (text.Length == 0) return;
+        var at = Paragraphs(session)[0];
+        Assert.True(session.InsertCrossReference(at, 0, "Between").Success);
+        Assert.StartsWith(text.Split('\n')[0], session.GetAnchorInfo(at)!.VisibleText);
+    }
+
     [Fact]
     public void LB031_InsertCrossReference_StructuredFailures()
     {

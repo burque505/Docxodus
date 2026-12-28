@@ -166,6 +166,27 @@ public sealed partial class DocxSession
                 && string.Equals((string?)n.element.Attribute(W.name), name, StringComparison.Ordinal));
             var startParagraph = startNode.element.Ancestors(W.p).FirstOrDefault();
             var endParagraph = endNode.element?.Ancestors(W.p).FirstOrDefault();
+            // Word writes a marker between two paragraphs too: a start there is the start of the paragraph after it, an end
+            // the end of the one before it (of the same text box, or of none), or where the start is when nothing is between.
+            bool startsBetween = false, endsBetween = false;
+            if (endNode.element is not null && (startParagraph is null || endParagraph is null))
+            {
+                var box = startNode.element.Ancestors(W.txbxContent).FirstOrDefault();
+                var paragraphs = nodes.Where(n => n.element.Name == W.p && n.owner.PartUri == startNode.owner.PartUri
+                    && n.element.Ancestors(W.txbxContent).FirstOrDefault() == box).ToList();
+                if (startParagraph is null)
+                {
+                    startsBetween = true;
+                    startParagraph = paragraphs.FirstOrDefault(n => n.nodeIndex > startNode.nodeIndex).element;
+                }
+                if (endParagraph is null && startParagraph is not null)
+                {
+                    endsBetween = true;
+                    endParagraph = paragraphs.LastOrDefault(n => n.nodeIndex < endNode.nodeIndex).element;
+                    if (endParagraph is null || XNode.DocumentOrderComparer.Compare(endParagraph, startParagraph) < 0)
+                        (endParagraph, endsBetween) = (startParagraph, false);
+                }
+            }
             var startAnchor = startParagraph is null ? null : AnchorForElement(startParagraph);
             var endAnchor = endParagraph is null ? null : AnchorForElement(endParagraph);
             DocumentRange? range = null;
@@ -173,8 +194,8 @@ public sealed partial class DocxSession
             string text = string.Empty;
             if (startParagraph is not null && endParagraph is not null && startAnchor is not null && endAnchor is not null)
             {
-                int startOffset = MarkerOffset(startParagraph, startNode.element);
-                int endOffset = MarkerOffset(endParagraph, endNode.element!);
+                int startOffset = startsBetween ? 0 : MarkerOffset(startParagraph, startNode.element);
+                int endOffset = endsBetween ? RunTextMap.Build(endParagraph).FlatText.Length : MarkerOffset(endParagraph, endNode.element!);
                 range = new DocumentRange(startAnchor.Value.Id, startOffset, endAnchor.Value.Id, endOffset);
                 segments = BuildBookmarkSegments(owners, startNode.owner, startParagraph, startOffset,
                     endNode.owner, endParagraph, endOffset);

@@ -133,8 +133,8 @@ import type { RenderPlan, RenderUnit, UnitDiff } from "./editor-reconcile.js";
 import { type CachedUnitNode, UnitHtmlCache } from "./editor-unit-cache.js";
 import { OutlineLayer, isOutlineHidden, type OutlineBlock } from "./editor-outline.js";
 import {
-  CELL_SELECTED_CLASS, CELL_SELECTING_ATTR, TableGrid, TableHandle, commonTableCells, ensureCellSelectionStyles, ownCell,
-  type CellRect,
+  CELL_SELECTED_CLASS, CELL_SELECTING_ATTR, TableGrid, TableHandle, cellHolds, commonTableCells, ensureCellSelectionStyles, ownCell,
+  sameCell, type CellRect,
 } from "./cell-selection.js";
 
 /** The subset of WASM bridge exports the editor needs (as exposed on `window.Docxodus`). */
@@ -8087,14 +8087,12 @@ export class DocxEditor {
    *  from outside the table; inside a text box only one of the same box. */
   private joinableNeighbour(el: HTMLElement, step: -1 | 1): HTMLElement | null {
     // Among its story's blocks: page view shows a header or footer opened in place among the body's (#1961).
-    const all = this.storyBlocks(el);
-    const i = all.indexOf(el);
-    const other = i < 0 ? null : all[i + step] ?? null;
+    const other = this.besideInStory(el, step === 1);
     if (!other) return null;
     // (Outline View: nothing joins text the view hides)
     if (this.outlineLayer && isOutlineHidden(other)) return null;
-    const cell = el.closest("td, th");
-    return cell ? (other.closest("td, th") === cell ? other : null) : (other.closest("td, th") ? null : other);
+    const cell = el.closest("td, th"), beside = other.closest("td, th");
+    return cell && beside ? (sameCell(cell, beside) ? other : null) : (cell || beside ? null : other);
   }
 
   /** Editable cells in visual document order, excluding cells from any nested table. */
@@ -9432,6 +9430,24 @@ export class DocxEditor {
       .filter((b) => this.ownerRoot(b) === root && textBoxOf(b) === box && !(this.outlineLayer && isOutlineHidden(b)));
   }
 
+  /** (dAHKxodus fork) The block after (`forward`) or before `el` in its story, as the text reads: a cell that runs over
+   *  pages is drawn as a cell on each, the other cells of its row on the first between them, and goes on in the next. */
+  private besideInStory(el: HTMLElement, forward: boolean): HTMLElement | null {
+    const story = this.storyBlocks(el);
+    const i = story.indexOf(el);
+    if (i < 0) return null;
+    const beside = story[i + (forward ? 1 : -1)] ?? null;
+    let others: HTMLElement[] | null = null;
+    for (let cell = el.closest("td, th"); cell; cell = cell.parentElement?.closest("td, th") ?? null) {
+      if (beside && cell.contains(beside)) return beside;
+      if (!cell.hasAttribute("data-source-anchor-id")) continue;
+      others ??= forward ? story.slice(i + 1) : story.slice(0, i).reverse();
+      const on = others.find((b) => cellHolds(cell!, b));
+      if (on) return on;
+    }
+    return beside;
+  }
+
   /** The fixed and the moving end of the live selection. */
   private selectionEnds(): { anchor: DomSelectionPoint; focus: DomSelectionPoint } | null {
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
@@ -9980,10 +9996,9 @@ export class DocxEditor {
     if (stayed && !ctrl && (granularity === "line" || granularity === "character")) {
       const cell = focusBlock.closest<HTMLTableCellElement>("td, th");
       const table = cell?.closest<HTMLTableElement>("table");
-      const i = story.indexOf(focusBlock);
-      const beyond = story[i + (forward ? 1 : -1)];
+      const beyond = this.besideInStory(focusBlock, forward);
       const anchorCell = table ? ownCell(anchorBlock, table) : null;
-      if (cell && table && anchorCell && (!beyond || ownCell(beyond, table) !== cell)) {
+      if (cell && table && anchorCell && (!beyond || !cellHolds(cell, beyond))) {
         const grid = new TableGrid(table);
         const line = granularity === "line";
         const to = grid.step(cell, line ? (forward ? 1 : -1) : 0, line ? 0 : (forward ? 1 : -1));
@@ -9996,8 +10011,7 @@ export class DocxEditor {
     }
     // Word's Ctrl+Shift+Down/Up at a paragraph's edge goes on to the next one's end/start.
     if (stayed && granularity !== "lineboundary") {
-      const i = story.indexOf(focusBlock);
-      const target = story[i + (forward ? 1 : -1)];
+      const target = this.besideInStory(focusBlock, forward);
       if (!target) { ev.preventDefault(); return true; }    // at the story's edge: nothing more to take
       // (the line position is read off the screen: the next paragraph must be in view for it)
       if (granularity === "line") {
@@ -10526,12 +10540,8 @@ export class DocxEditor {
       return cell && this.container.contains(cell) ? cell : null;
     };
     for (let cell = up(first); cell; cell = up(cell.parentElement)) {
-      const id = cell.getAttribute("data-source-anchor-id");
-      const inside = (el: Element) => {
-        for (let own = up(el); own; own = up(own.parentElement)) if (own === cell || (id && own.getAttribute("data-source-anchor-id") === id)) return true;
-        return false;
-      };
-      if (inside(last)) return inside;
+      const own = cell;
+      if (cellHolds(own, last)) return (el) => cellHolds(own, el);
     }
     return null;
   }

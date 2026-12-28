@@ -215,12 +215,58 @@ test.describe('paragraphs of one table cell', () => {
     await expect.poll(() => saved(page)).toEqual(['First Xone here', ...REST, ...others]);
   });
 
+  const lines = Array.from({ length: 70 }, (_, i) => `Line ${String(i + 1).padStart(2, '0')} of the cell`);
+  const long = table([lines.map((line) => P(line)).join(''), P('beside')], [P('below'), P('corner')]) + P('after');
+
   test('a cell that runs over two pages: still its text, not the row', async ({ page }) => {
-    const lines = Array.from({ length: 70 }, (_, i) => `Line ${String(i + 1).padStart(2, '0')} of the cell`);
-    await open(page, table([lines.map((line) => P(line)).join(''), P('beside')], [P('below'), P('corner')]) + P('after'), { paginated: true });
+    await open(page, long, { paginated: true });
     await select(page, ['Line 03', 5], ['Line 68', 5]);
     await press(page, 'Backspace');
     await expect.poll(() => saved(page)).toEqual(['Line 01 of the cell', 'Line 02 of the cell', 'Line 68 of the cell', 'Line 69 of the cell', 'Line 70 of the cell', ...others]);
+    expect(await failures(page)).toEqual([]);
+  });
+
+  // The page draws the cell once on each page, the cell beside it on the first between the two.
+  const overThePage = async (page: Page) => {
+    await open(page, long, { paginated: true });
+    const last = await page.evaluate(() => Array.from(document.querySelector('.page-box td')!.querySelectorAll('[data-anchor][contenteditable="true"]')).length);
+    expect(last).toBeGreaterThan(10);
+    expect(last).toBeLessThan(65);
+    return last;    // (the number of the page's last line)
+  };
+  const ends = (page: Page) => page.evaluate(() => {
+    const line = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest('[data-anchor][contenteditable="true"]')?.textContent;
+    const range = getSelection()!.getRangeAt(0);
+    return [line(range.startContainer), line(range.endContainer), document.querySelectorAll('td.docx-cell-selected').length];
+  });
+  const caret = (page: Page, line: string, at: number) => select(page, [line, at], [line, at]);
+
+  for (const [key, from, times, first, last] of [
+    ['Shift+ArrowDown', -1, 4, -1, 3], ['Shift+ArrowUp', 3, 4, -1, 3], ['Shift+ArrowRight', 0, 1, 0, 1], ['Shift+ArrowLeft', 1, 1, 0, 1],
+    ['Control+Shift+ArrowDown', -1, 4, -1, 2], ['Control+Shift+ArrowUp', 2, 4, -1, 2],
+  ] as const) test(`${key} goes on past the page's end in a cell that runs over two pages`, async ({ page }) => {
+    const n = await overThePage(page);
+    const line = (i: number) => lines[n - 1 + i];
+    await caret(page, line(from), key === 'Shift+ArrowRight' ? line(from).length : key === 'Shift+ArrowLeft' || key === 'Control+Shift+ArrowDown' ? 0
+      : key === 'Control+Shift+ArrowUp' ? line(from).length : 5);
+    for (let i = 0; i < times; i++) await press(page, key);
+    expect(await ends(page)).toEqual([line(first), line(last), 0]);
+    const before = await saved(page);
+    await press(page, 'Delete');
+    await expect.poll(async () => (await saved(page)).length).toBe(before.length - (last - first));
+    expect((await saved(page)).slice(-5)).toEqual([lines[69], ...others]);
+    await press(page, 'Control+z');
+    await expect.poll(() => saved(page)).toEqual(before);
+    expect(await failures(page)).toEqual([]);
+  });
+
+  for (const key of ['Backspace', 'Delete']) test(`${key} joins the lines on the two sides of the page's end in such a cell`, async ({ page }) => {
+    const n = await overThePage(page);
+    if (key === 'Delete') await caret(page, lines[n - 1], lines[n - 1].length); else await caret(page, lines[n], 0);
+    await press(page, key);
+    await expect.poll(() => saved(page)).toEqual([...lines.slice(0, n - 1), `${lines[n - 1]} ${lines[n]}`, ...lines.slice(n + 1), ...others]);
+    await press(page, 'X');
+    await expect.poll(async () => (await saved(page))[n - 1]).toBe(`${lines[n - 1]}X ${lines[n]}`);
     expect(await failures(page)).toEqual([]);
   });
 
@@ -230,4 +276,12 @@ test.describe('paragraphs of one table cell', () => {
     await press(page, 'Backspace');
     await expect.poll(() => saved(page)).toEqual(['Before ', 'below', 'corner', 'after']);
   });
+});
+
+test('Go To selects a bookmark whose end stands between two paragraphs, as Word writes one that takes a paragraph\'s mark in', async ({ page }) => {
+  await open(page, P('Before') + '<w:p><w:bookmarkStart w:id="7" w:name="Clause"/>' + run('The clause') + '</w:p>' + P('its end') + '<w:bookmarkEnd w:id="7"/>' + P('After'), {});
+  expect(await page.evaluate(() => (window as any).editor.goToBookmark('Clause'))).toBe(true);
+  expect(await page.evaluate(() => { const r = getSelection()!.getRangeAt(0); return [r.startContainer.textContent, r.startOffset, r.endContainer.textContent, r.endOffset]; }))
+    .toEqual(['The clause', 0, 'its end', 7]);
+  expect(await page.evaluate(() => (window as any).editor.bookmarkPositions().map((b: any) => b.name))).toEqual(['Clause']);
 });

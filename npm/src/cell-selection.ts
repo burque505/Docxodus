@@ -135,6 +135,20 @@ export function commonTableCells(a: Element, b: Element): { table: HTMLTableElem
   return null;
 }
 
+/** (dAHKxodus fork) Whether `a` and `b` are one cell of the document: a cell that runs over pages is drawn as a cell on
+ *  each, with the same `data-source-anchor-id`. */
+export function sameCell(a: Element, b: Element): boolean {
+  const id = a.getAttribute("data-source-anchor-id");
+  return a === b || (!!id && b.getAttribute("data-source-anchor-id") === id);
+}
+
+/** (dAHKxodus fork) Whether `el` is in the document's cell `cell`, on whichever page, or in a table inside it. */
+export function cellHolds(cell: Element, el: Element): boolean {
+  for (let own = el.closest("td, th"); own; own = own.parentElement?.closest("td, th") ?? null)
+    if (sameCell(cell, own)) return true;
+  return false;
+}
+
 export const CELL_SELECTED_CLASS = "docx-cell-selected";
 export const CELL_SELECTING_ATTR = "data-docx-cell-selection";
 
