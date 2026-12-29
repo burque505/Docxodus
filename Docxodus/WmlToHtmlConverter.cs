@@ -8154,6 +8154,7 @@ namespace Docxodus
                     styleSourceAttrs,
                     ConvertContentThatCanContainFields(wordDoc, settings, paragraph.Elements()));
                 paraElement1.Add(TextBoxSourceInventory(settings, paragraph));
+                BoxBareTabs(paraElement1);
                 ApplyAutomaticLineSpacingToInlineContent(paraElement1, style);
                 paraElement1.AddAnnotation(style);
                 AnnotateSemanticListItem(paraElement1, paragraph, elementName, isBidi);
@@ -8190,11 +8191,53 @@ namespace Docxodus
                 alignedTabContent ?? new List<object?> { txElementsPrecedingTab,
                     ConvertContentThatCanContainFields(wordDoc, settings, elementsSucceedingTab) });
             if (!implied) paraElement.Add(TextBoxSourceInventory(settings, paragraph));
+            BoxBareTabs(paraElement);
             ApplyAutomaticLineSpacingToInlineContent(paraElement, style);
             paraElement.AddAnnotation(style);
             AnnotateSemanticListItem(paraElement, paragraph, elementName, isBidi);
 
             return paraElement;
+        }
+
+        /// <summary>
+        /// Give each tab standing bare in a paragraph's text a box as high as a line, as a tab has where the text is laid out
+        /// at its tabs. The box is as wide as the tab in it and states no width: a page that narrows a tab to keep the text
+        /// after it on its line narrows the box too. A paragraph with a line break, a tracked change, a field
+        /// or a comment in it converts one run after the other, and past its first tab the tabs were bare: empty, with no
+        /// height. An editor's caret finds no place after such a box, so in a signature block (a name, tabs, a name, a line
+        /// break, a company, tabs, a company) a click on the second company put the caret after the first one.
+        /// </summary>
+        private static void BoxBareTabs(XElement paragraph)
+        {
+            foreach (var tab in paragraph.Descendants().Where(e => e.Attribute("data-docx-tab") != null).ToList())
+            {
+                if (tab.Annotation<Dictionary<string, string>>()?.ContainsKey("width") != true || HasBox(tab) ||
+                    tab.Ancestors().Any(a => a.Attribute("data-list-marker") != null))
+                    continue;
+                var box = new XElement(Xhtml.span);
+                box.AddAnnotation(new Dictionary<string, string>
+                {
+                    { "display", "inline-block" }, { "text-indent", "0" },
+                });
+                // (moved, not added again: an element with a parent is copied when it is added, without its annotations)
+                tab.AddBeforeSelf(box);
+                tab.Remove();
+                box.Add(tab);
+            }
+
+            // Whether a box or a flex segment holds the tab, with nothing else in between.
+            bool HasBox(XElement tab)
+            {
+                for (XElement child = tab; child.Parent is { } parent && parent != paragraph; child = parent)
+                {
+                    if (parent.Annotation<Dictionary<string, string>>() is { } style && style.TryGetValue("display", out var display) &&
+                        display is "inline-block" or "inline-flex")
+                        return true;
+                    if (parent.Nodes().Any(n => n != child && n is not XText { Value.Length: 0 }))
+                        return false;
+                }
+                return false;
+            }
         }
 
         private const string AutomaticLineSpacingMultiplierCssProperty = "--docx-auto-line-spacing";

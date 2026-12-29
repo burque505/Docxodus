@@ -389,11 +389,11 @@ test('Page X of Y and the number of pages go in at the caret, the rest of the fo
   expect((await footers(page))[0]).toBe('Draft, end');
 });
 
-test('the text after a footer\'s right tab stays on its line where this browser draws it wider than the tab allows', async ({ page }) => {
+for (const [where, above] of [['', ''], [', below a line break', T('Made-up file 12') + '<w:r><w:br/></w:r>']] as const) test(`the text after a footer's right tab stays on its line where this browser draws it wider than the tab allows${where}`, async ({ page }) => {
   const font = (t: string, f: string) => `<w:r><w:rPr><w:rFonts w:ascii="${f}" w:hAnsi="${f}"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`;
   const variants = [T('Page ') + F('PAGE') + T(' of ') + F('NUMPAGES', '4'), F('PAGE'), font('illicit filing list', 'Courier New'), font('WWW MMM', 'Arial Black')];
   const body = variants.map((_, i) => text(`PART ${i + 1}`, 1, 3) + (i + 1 < variants.length ? P('', sect(footerRef(i + 1))) : '')).join('');
-  await open(page, docx(body + sect(footerRef(variants.length)), variants.map((v) => P(T('Loan Agreement') + TAB + TAB + v, STYLE))));
+  await open(page, docx(body + sect(footerRef(variants.length)), variants.map((v) => P(above + T('Loan Agreement') + TAB + TAB + v, STYLE))));
   const lines = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#hm-host .page-footer p')).map((p) => {
     const box = p.getBoundingClientRect(), scale = box.width / p.offsetWidth, tab = p.querySelectorAll<HTMLElement>('[data-docx-tab]')[1];
     const range = document.createRange();

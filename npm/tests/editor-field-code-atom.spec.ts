@@ -2973,7 +2973,10 @@ test('a cut across paragraphs leaves out the caret\'s placeholder break', async 
   await page.keyboard.press('ArrowRight');
   const placeholder = await page.evaluate(() => {
     const [first] = (window as any).blocks() as HTMLElement[];
-    return first.lastChild?.nodeName === 'BR' && !(first.lastChild as HTMLElement).hasAttribute('data-docx-break');
+    // (dAHKxodus fork) The break stands in a run of its own, so that what is typed there looks as the tab's run does.
+    let last: Node = first;
+    while (last.lastChild) last = last.lastChild;
+    return last.nodeName === 'BR' && !(last as HTMLElement).hasAttribute('data-docx-break');
   });
   expect(placeholder).toBe(true);
   const cut = await page.evaluate(() => {

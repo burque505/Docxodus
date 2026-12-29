@@ -34,6 +34,26 @@ public class TabAfterLineBreakTests
         Assert.Equal(0.5m, decimal.Parse((string)tab.Attribute("data-docx-tab-width")!, CultureInfo.InvariantCulture));
     }
 
+    /// <summary>A signature block: a line break, then a name, tabs and a name. Each tab stands in a box as high as the line,
+    /// as on a line with no break before it; a tab's own box has no height, and an editor's caret finds no place after it.</summary>
+    [Fact]
+    public void TabsAfterALineBreak_EachStandInABoxOfTheirOwn()
+    {
+        var html = Html($"<w:p>{Run("<w:t>First Signer</w:t>")}{Run("<w:tab/>")}{Run("<w:t>Second Signer</w:t>")}{Run("<w:br/>")}" +
+                        $"{Run("<w:t>Company LLC</w:t>")}{Run("<w:tab/>")}{Run("<w:tab/>")}{Run("<w:t>Company LLC</w:t>")}</w:p>");
+
+        var tabs = Paragraph(html, "First Signer").Descendants().Where(e => e.Attribute("data-docx-tab") != null).ToList();
+        Assert.Equal(3, tabs.Count);
+        foreach (var tab in tabs.Skip(1))
+        {
+            var box = tab.Ancestors().First(e => Style(e).GetValueOrDefault("display") == "inline-block");
+            // As wide as the tab in it: a page that narrows the tab narrows the box.
+            Assert.Contains("width", Style(tab).Keys);
+            Assert.DoesNotContain(Style(box).Keys, k => k.EndsWith("width"));
+            Assert.Equal(string.Empty, box.Value);
+        }
+    }
+
     [Fact]
     public void Control_ATabWithNoBreakBeforeIt_KeepsItsPinnedSegment()
     {

@@ -76,8 +76,8 @@ export interface HeaderFooterRegionCallbacks {
   leavingBody?: (page: HTMLElement, which: BandWhich) => void;
   /** A click in a page's margin, no story open: the caret goes to the body text nearest it (Word). */
   placeInBody?: (page: HTMLElement, which: BandWhich, x: number) => void;
-  /** Put the caret in a story's paragraph just before or just after a tab, where typing goes on that side of it. */
-  placeBesideTab?: (block: HTMLElement, tab: HTMLElement, after: boolean) => void;
+  /** After a click at (`x`, `y`): a caret in the room a tab takes goes to the tab's nearer side (`leaveTab`, editor.ts). */
+  leaveTab?: (block: HTMLElement, x: number, y: number) => void;
   /** A phrase of the region's own (labels, tooltips) in the user's language; `{0}`, `{1}` are filled in after. */
   text?: (phrase: string) => string;
 }
@@ -648,31 +648,11 @@ export class HeaderFooterRegion {
     else if (event.button === 0 && !this.activeHost) this.callbacks.placeInBody?.(at.page, at.which, event.clientX);
   };
 
-  /**
-   * A click in the room a tab takes puts the caret on the tab's nearer side, as in Word. The browser put it inside the
-   * tab's box: at its arrow with formatting marks shown, the same place wherever in that wide room the click was.
-   */
-  private leaveTab(block: HTMLElement, x: number): void {
-    const selection = block.ownerDocument.getSelection();
-    const node = selection?.isCollapsed ? selection.focusNode : null;
-    if (!node || !block.contains(node)) return;
-    const tabs = Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]"));
-    // (by the click's place first: the browser can name the tab before the one clicked)
-    const line = tabs.filter((t) => {
-      const r = t.getBoundingClientRect();
-      return x > r.left && x < r.right;
-    });
-    const tab = line.length === 1 ? line[0] : tabs.find((t) => t.contains(node));
-    if (!tab) return;
-    const box = tab.getBoundingClientRect();
-    this.callbacks.placeBesideTab?.(block, tab, x > (box.left + box.right) / 2);
-  }
-
   /** A click on an open story's own text, which the browser takes: out of a tab too. */
   private readonly onStoryClick = (event: MouseEvent): void => {
     if (event.button !== 0 || event.detail !== 1 || event.shiftKey || !(event.target instanceof Element) || !this.activeHost?.contains(event.target)) return;
     const block = event.target.closest<HTMLElement>('[data-anchor][contenteditable="true"]');
-    if (block) this.leaveTab(block, event.clientX);
+    if (block) this.callbacks.leaveTab?.(block, event.clientX, event.clientY);
   };
 
   /** Word's way in: a double-click in a page's top or bottom margin opens its header or footer, made if there is none. */
@@ -832,7 +812,7 @@ export class HeaderFooterRegion {
       if (point && hit && over(hit)) {
         hit.focus({ preventScroll: true });
         doc.getSelection()?.collapse(point.node, point.offset);
-        this.leaveTab(hit, event.clientX);
+        this.callbacks.leaveTab?.(hit, event.clientX, event.clientY);
         return;
       }
       // (no text at the point: the paragraph on the click's line, above them all the first one, below them all the last,
@@ -844,7 +824,7 @@ export class HeaderFooterRegion {
         ? caretFromPoint(doc, within(event.clientX, box.left, box.right), within(event.clientY, box.top, box.bottom)) : null;
       placeCaretAtEnd(line);
       if (near && line.contains(near.node)) doc.getSelection()?.collapse(near.node, near.offset);
-      this.leaveTab(line, event.clientX);
+      this.callbacks.leaveTab?.(line, event.clientX, event.clientY);
       return;
     }
     // Go to Header / Go to Footer: the story's first paragraph, at its start (as Word), the area scrolled into view.

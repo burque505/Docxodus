@@ -1541,8 +1541,11 @@ function shortOfCitation(block: HTMLElement, ev: InputEvent): Range | null {
   if (!target || !selection?.isCollapsed || !selection.rangeCount) return null;
   const backward = direction === "Backward";
   const caret = selection.getRangeAt(0), reach = liveRange(block, target);
-  const met = Array.from(block.querySelectorAll<HTMLElement>(NOTE_CITATION_SELECTOR)).filter((citation) =>
-    reach.intersectsNode(citation) && (caret.comparePoint(citation, 0) < 0) === backward
+  // A tab ends a word as well (Word): to the browser its empty box is nothing, and the word before it went too.
+  // (not the tab of a list number; a citation is generated too, so only tabs are asked)
+  const stops = ev.inputType.startsWith("deleteWord") ? `${NOTE_CITATION_SELECTOR}, [data-docx-tab]` : NOTE_CITATION_SELECTOR;
+  const met = Array.from(block.querySelectorAll<HTMLElement>(stops)).filter((citation) =>
+    reach.intersectsNode(citation) && (caret.comparePoint(citation, 0) < 0) === backward && !(citation.matches("[data-docx-tab]") && isInMarker(citation))
       && !citation.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR));
   const citation = backward ? met[met.length - 1] : met[0];
   if (!citation) return null;
@@ -1561,8 +1564,10 @@ function stopAtCitation(block: HTMLElement, ev: InputEvent): void {
   if (!short) return;
   ev.preventDefault();
   if (!showsAnything(short.cloneContents())) return;
-  // Forward, the caret can be left between a line break and the citation, where it needs holding (`restoreCaretHolder`).
-  if (ev.inputType.endsWith("Forward")) deletionStarts.set(block, contentOffsetOf(block, short.startContainer, short.startOffset));
+  // The caret can be left between a line break and the citation (forward) or right after a tab, where it needs holding
+  // (`restoreCaretHolder`).
+  const start = contentOffsetOf(block, short.startContainer, short.startOffset);
+  if (ev.inputType.endsWith("Forward") || blockContentText(block)[start - 1] === "\t") deletionStarts.set(block, start);
   else deletionStarts.delete(block);
   short.deleteContents();
   collapseTo(block, short);
@@ -1834,7 +1839,10 @@ function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
   deletionStarts.delete(block);
   const selection = block.ownerDocument.defaultView?.getSelection();
   if (start === undefined || !ev.inputType.startsWith("delete") || !selection?.isCollapsed || !selection.rangeCount) return;
-  if (blockContentText(block)[start - 1] !== "\n") return;
+  const before = blockContentText(block)[start - 1];
+  // After a tab too: the browser puts the caret before it once the text there is gone.
+  if (before === "\t") collapseAtContentOffset(block, selection, start);
+  if (before !== "\n") return;
   const { node, offset } = contentPositionIn(block, start);
   if (node.nodeType === 3) {
     // A mark still after the break holds the caret: it goes after it.
@@ -2001,8 +2009,38 @@ function collapseAtContentOffset(block: HTMLElement, selection: Selection, offse
   if (text[offset - 1] === "\t" && text[offset] === "\t" && holdCaretBeforeIsland(block, selection, node, at, true)) return;
   // A terminal empty box has no native caret stop after it. The same unstamped BR Chromium
   // uses for an empty line supplies one; atomText excludes this placeholder from saved text.
+  if (text[offset - 1] === "\t" && offset === text.length && holdCaretAfterLastTab(block, selection, node, at)) return;
   if (node === block && at === block.childNodes.length) block.append(block.ownerDocument.createElement("br"));
   selection.collapse(node, at);
+}
+
+/** Nothing shows after a paragraph's last tab, from (`node`, `offset`) on: that BR holds the caret in the run the text there
+ *  was in, now empty, or, with that gone too, in one that looks as the tab's does, so that what is typed next stays after
+ *  the tab and shows as the document will have it. */
+function holdCaretAfterLastTab(block: HTMLElement, selection: Selection, node: Node, offset: number): boolean {
+  const rest = block.ownerDocument.createRange();
+  rest.setStart(node, offset);
+  rest.setEnd(block, block.childNodes.length);
+  const shown = rest.cloneContents();
+  const breaks = Array.from(block.querySelectorAll("br")).filter((br) => rest.comparePoint(br, 0) >= 0);
+  if (stripBidi(shown.textContent ?? "") || breaks.length > 1 || (breaks[0] && !isPlaceholderBreak(breaks[0]))
+    || Array.from(shown.querySelectorAll(STEP_BLOCKER_SELECTOR)).some((el) => el.tagName !== "BR")) return false;
+  let holder = breaks[0];
+  if (!holder) {
+    let run: HTMLElement | undefined = Array.from(block.querySelectorAll<HTMLElement>("span:not([data-docx-tab])")).filter((el) =>
+      el.childElementCount === 0 && el.isContentEditable && !isInMarker(el) && !isGeneratedChrome(el) && rest.comparePoint(el, 0) >= 0).pop();
+    if (!run) {
+      const tab = Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]")).pop();
+      const look = tab && block.ownerDocument.defaultView!.getComputedStyle(tab);
+      run = block.ownerDocument.createElement("span");
+      for (const name of look ? ["font-weight", "font-style", "font-size", "color"] : []) run.style.setProperty(name, look!.getPropertyValue(name));
+      block.append(run);
+    }
+    holder = block.ownerDocument.createElement("br");
+    run.append(holder);
+  }
+  selection.collapse(holder.parentNode!, Array.prototype.indexOf.call(holder.parentNode!.childNodes, holder));
+  return true;
 }
 
 /**
@@ -2446,6 +2484,32 @@ function keepCaretBesideFields(ev: MouseEvent): void {
   const after = (ev.clientX > rect.left + rect.width / 2) !== rtl;
   const parent = box.parentNode!;
   selection.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, box) + (after ? 1 : 0));
+}
+
+/**
+ * A click in the room a tab takes puts the caret on the tab's nearer side, as in Word. The browser put it inside the tab's
+ * box, or before it, wherever in that wide room the click was, and what was typed next went before the tab.
+ */
+function leaveTab(block: HTMLElement, x: number, y: number): void {
+  const selection = block.ownerDocument.getSelection();
+  const node = selection?.isCollapsed ? selection.focusNode : null;
+  if (!selection || !node || !block.contains(node)) return;
+  const tabs = Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]")).filter((tab) => !isInMarker(tab));
+  // (by the click's place first: the browser can name the tab before the one clicked. A tab's own box has no height; the
+  // one around it is as high as its line, and the paragraph can have tabs on other lines)
+  const all = block.getBoundingClientRect(), on = Math.max(all.top, Math.min(y, all.bottom));
+  const tab = tabs.find((t) => {
+    const room = t.getBoundingClientRect();
+    let line: HTMLElement = t;
+    while (line !== block && line.getBoundingClientRect().height === 0) line = line.parentElement!;
+    const { top, bottom } = line.getBoundingClientRect();
+    return x > room.left && x < room.right && on >= top - 2 && on <= bottom + 2;
+  }) ?? tabs.find((t) => t.contains(node));
+  if (!tab?.parentNode) return;
+  const room = tab.getBoundingClientRect();
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(tab).direction === "rtl";
+  const at = contentOffsetOf(block, tab.parentNode, Array.prototype.indexOf.call(tab.parentNode.childNodes, tab));
+  collapseAtContentOffset(block, selection, (x > (room.left + room.right) / 2) !== rtl ? at + 1 : at);
 }
 
 /** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
@@ -3804,6 +3868,8 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   range.collapse(true);
   sel.removeAllRanges();
   sel.addRange(range);
+  // Just after a tab, that point is in the tab's own layout box, and what is typed there goes before the tab.
+  if (offset > 0 && blockContentText(el)[offset - 1] === "\t") collapseAtContentOffset(el, sel, offset);
   if (refocused) scrollPageSplit(el, caretRect({ node: range.startContainer, offset: range.startOffset }), "nearest");
 }
 
@@ -4283,10 +4349,12 @@ function picturesBefore(block: HTMLElement, caret: Range): number {
 function placeCaretPast(block: HTMLElement, at: number, islands?: number): void {
   selectRange(block, at, 0);
   const selection = block.ownerDocument.defaultView?.getSelection();
-  if (islands === undefined || !selection?.rangeCount) return;
+  if (!selection?.rangeCount) return;
   const { here, before } = islandsAt(block, selection.getRangeAt(0));
-  const island = before === islands ? undefined : islands ? here[islands - 1] : here[0];
+  const island = islands === undefined || before === islands ? undefined : islands ? here[islands - 1] : here[0];
   if (island) selection.collapse(island.parentNode!, Array.prototype.indexOf.call(island.parentNode!.childNodes, island) + (islands ? 1 : 0));
+  // Just after a tab, with none of them before it: see `placeCaretAtOffset`.
+  else if (!islands && at > 0 && blockContentText(block)[at - 1] === "\t") collapseAtContentOffset(block, selection, at);
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
@@ -6736,12 +6804,7 @@ export class DocxEditor {
           this.options.onStoryChange?.(which);
         },
         leavingBody: (page, which) => this.rememberBodyPlace(page, which),
-        placeBesideTab: (block, tab, after) => {
-          const selection = block.ownerDocument.getSelection();
-          if (!selection || !tab.parentNode) return;
-          const at = contentOffsetOf(block, tab.parentNode, Array.prototype.indexOf.call(tab.parentNode.childNodes, tab));
-          collapseAtContentOffset(block, selection, after ? at + 1 : at);
-        },
+        leaveTab,
         placeInBody: (page, which, x) => {
           const near = this.bodyTextNear(page, which, x);
           if (!near) return;
@@ -7946,6 +8009,10 @@ export class DocxEditor {
     el.addEventListener("keydown", (ev) => { if (own(ev)) this.onKeydown(el, ev as KeyboardEvent); });
     el.addEventListener("dragstart", (ev) => { if (own(ev)) keepAtomsFromDrag(ev); });
     el.addEventListener("mouseup", (ev) => { if (own(ev)) keepCaretBesideFields(ev); });
+    // (a header's or footer's text: the region does it, `onStoryClick`)
+    el.addEventListener("click", (ev) => {
+      if (own(ev) && ev.button === 0 && ev.detail === 1 && !ev.shiftKey && !this.isBandBlock(el)) leaveTab(el, ev.clientX, ev.clientY);
+    });
     el.addEventListener("compositionstart", (ev) => { if (own(ev)) composeBesideFields(ev); });
     el.addEventListener("compositionend", (ev) => { if (own(ev)) restoreCancelledComposition(ev); });
     // A composition's last input comes while it composes: its code markers settle as it ends, after what it took is
