@@ -93,11 +93,24 @@ export function keepPageNumbersOnTheirLine(markers: Iterable<HTMLElement>): void
   keepTabbedTextOnItsLine(paragraphs);
 }
 
+/** A paragraph's element: a heading is one too. */
+const PARAGRAPH_SELECTOR = "p, h1, h2, h3, h4, h5, h6";
+
+/** (dAHKxodus fork) The paragraphs of `root`, itself among them, that have a right or centre tab. */
+export function alignedTabParagraphs(root: ParentNode): Set<HTMLElement> {
+  const paragraphs = new Set<HTMLElement>();
+  for (const tab of Array.from(root.querySelectorAll<HTMLElement>('[data-docx-tab="right"], [data-docx-tab="center"]'))) {
+    const paragraph = tab.closest<HTMLElement>(PARAGRAPH_SELECTOR);
+    if (paragraph) paragraphs.add(paragraph);
+  }
+  return paragraphs;
+}
+
 /** The paragraphs of the headers and footers in `root` that have tabs. */
 export function tabbedStoryParagraphs(root: ParentNode, within = ""): Set<HTMLElement> {
   const paragraphs = new Set<HTMLElement>();
   for (const tab of Array.from(root.querySelectorAll<HTMLElement>(`${within}[data-docx-tab]`))) {
-    const paragraph = tab.closest<HTMLElement>("p");
+    const paragraph = tab.closest<HTMLElement>(PARAGRAPH_SELECTOR);
     if (paragraph) paragraphs.add(paragraph);
   }
   return paragraphs;
@@ -113,21 +126,25 @@ function endAfterTab(tab: HTMLElement, last: Range, edge: number): { out: boolea
 }
 
 /**
- * Text after a right or centre tab of a header or footer stays on the tab's line. The converter sizes the tab from its
+ * Text after a right or centre tab stays on the tab's line. The converter sizes the tab from its
  * own font measure, and a browser that draws the text or rounds the line a hair wider than that wraps the text, or its
  * last word, to the start of the next line ("Name, tab, tab, 1" in a footer: the 1 at the left under the name; "Page 1
  * of 3": the 3). Word never wraps there: the text after a right tab ends on the stop. A tab whose text ran off the line
  * gives back what it overran by, as this browser measures it, with half a pixel to spare; text too long for the line
  * even with no tab at all wraps as it did. The paginator runs it after fitPageNumberTabs (which fits only numbers that
  * changed), and on a story before it measures its height; the header and footer editor on the story it draws.
+ * (dAHKxodus fork) Body text does so too ("Alder Creek LLC, tab, tab, Maple Harbor LLC" in a signature block put LLC on
+ * a line of its own): the paginator runs it before it measures the body, the editor on a paragraph it draws or that is
+ * typed in.
  */
 export function keepTabbedTextOnItsLine(paragraphs: Iterable<HTMLElement>): void {
-  const wide: Array<{ tab: HTMLElement; last: Range; edge: number; screenWidth: number; cssWidth: number; inline: string; priority: string }> = [];
+  // (`part`: the element whose width gives way, and `closed` its width with no tab at all)
+  const wide: Array<{ part: HTMLElement; closed: number; tab: HTMLElement; last: Range; edge: number; screenWidth: number; cssWidth: number; inline: string; priority: string }> = [];
   for (const paragraph of paragraphs) {
     const view = paragraph.ownerDocument.defaultView;
     if (!view) continue;
     // (every line's last tab: a paragraph may hold several, "NDA{PAGE}<tab><tab>{PAGE}", and more than one line)
-    const marks = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-tab], br")).filter((m) => m.closest("p") === paragraph);
+    const marks = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-docx-tab], br")).filter((m) => m.closest(PARAGRAPH_SELECTOR) === paragraph);
     const tabs = marks.filter((m, i) => m.tagName !== "BR" && (i + 1 === marks.length || marks[i + 1].tagName === "BR")
       && (m.dataset.docxTab === "right" || m.dataset.docxTab === "center"));
     if (tabs.length === 0) continue;
@@ -137,29 +154,33 @@ export function keepTabbedTextOnItsLine(paragraphs: Iterable<HTMLElement>): void
     if (!(box.width > 0) || !(paragraph.offsetWidth > 0)) continue;
     const edge = box.right - ((parseFloat(style.paddingRight) || 0) + (parseFloat(style.borderRightWidth) || 0)) * box.width / paragraph.offsetWidth;
     for (const tab of tabs) {
-      // (a tab in a flex wrapper shrinks by itself; only a fixed-width one can push the text off its line)
-      const cssWidth = view.getComputedStyle(tab).width;
-      if (cssWidth.endsWith("%") || tab.style.width.endsWith("%")) continue;
       const last = lastTextAfter(tab, marks[marks.indexOf(tab) + 1] ?? null, paragraph, view);
-      const end = last && endAfterTab(tab, last, edge);
-      const screenWidth = tab.getBoundingClientRect().width;
-      if (!last || !end?.out || !(screenWidth > 0) || !(parseFloat(cssWidth) > 0)) continue;
-      wide.push({ tab, last, edge, screenWidth, cssWidth: parseFloat(cssWidth),
-        inline: tab.style.getPropertyValue("width"), priority: tab.style.getPropertyPriority("width") });
+      if (!last || !endAfterTab(tab, last, edge)?.out) continue;
+      // A tab that fills the rest of a flex wrapper shrinks by itself when the text after it is in the wrapper too. When
+      // only the text before it is, the wrapper's width is what pushes the text after it off the line.
+      const fills = (el: HTMLElement) => el.style.width.endsWith("%") || view.getComputedStyle(el).width.endsWith("%");
+      let part: HTMLElement | null = tab;
+      while (part && part !== paragraph && (part !== tab ? !/(pt|px)$/.test(part.style.width) : fills(tab))) part = part.parentElement;
+      if (!part || part === paragraph || (part !== tab && part.contains(last.startContainer))) continue;
+      const cssWidth = parseFloat(view.getComputedStyle(part).width), screenWidth = part.getBoundingClientRect().width;
+      if (!(screenWidth > 0) || !(cssWidth > 0)) continue;
+      const closed = part === tab ? 0 : Math.max(0, cssWidth - tab.getBoundingClientRect().width * cssWidth / screenWidth);
+      wide.push({ part, closed, tab, last, edge, screenWidth, cssWidth,
+        inline: part.style.getPropertyValue("width"), priority: part.style.getPropertyPriority("width") });
     }
   }
   if (wide.length === 0) return;
   // How long the text is on one line: read with the tabs closed, all at once (one layout for every page's).
-  for (const { tab } of wide) tab.style.setProperty("width", "0px", "important");
-  const by = wide.map(({ tab, last, edge, screenWidth }) => {
+  for (const { part, closed } of wide) part.style.setProperty("width", `${closed}px`, "important");
+  const by = wide.map(({ part, tab, last, edge, screenWidth }) => {
     const end = endAfterTab(tab, last, edge);
-    return end && !end.out ? end.right + screenWidth - tab.getBoundingClientRect().width - edge : 0;
+    return end && !end.out ? end.right + screenWidth - part.getBoundingClientRect().width - edge : 0;
   });
-  wide.forEach(({ tab, screenWidth, cssWidth, inline, priority }, i) => {
+  wide.forEach(({ part, closed, screenWidth, cssWidth, inline, priority }, i) => {
     const width = cssWidth - (by[i] + 0.5) * cssWidth / screenWidth;
-    if (by[i] > 0 && width >= 0) tab.style.setProperty("width", `${width}px`, "important");
-    else if (inline) tab.style.setProperty("width", inline, priority);
-    else tab.style.removeProperty("width");
+    if (by[i] > 0 && width >= closed) part.style.setProperty("width", `${width}px`, "important");
+    else if (inline) part.style.setProperty("width", inline, priority);
+    else part.style.removeProperty("width");
   });
 }
 
@@ -173,7 +194,7 @@ function lastTextAfter(tab: HTMLElement, until: HTMLElement | null, paragraph: H
     let inLine = true;
     for (let el = node.parentElement; el && el !== paragraph && inLine; el = el.parentElement) {
       const position = view.getComputedStyle(el).position;
-      inLine = position !== "absolute" && position !== "fixed" && el.tagName !== "P";
+      inLine = position !== "absolute" && position !== "fixed" && !el.matches(PARAGRAPH_SELECTOR);
     }
     if (inLine) last = node;
   }

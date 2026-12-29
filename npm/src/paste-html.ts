@@ -373,6 +373,10 @@ function cleanStyle(el: Element): void {
     if (name === "vertical-align" && !/^(sub|super|baseline|top|middle|bottom)$/.test(value)) continue;
     // (transparent backgrounds are no background)
     if (name === "background-color" && /^(transparent|rgba\([^)]*,\s*0\))$/.test(value)) continue;
+    // (dAHKxodus fork: nor is white behind text, unless it stands on another color. A browser's copy of some words writes the
+    // white of the page they are on, this editor's too, and the paste made it shading: a white patch on a shaded paragraph)
+    if (name === "background-color" && /^(white|#fff(?:fff)?|rgba?\(255, 255, 255(?:, 1)?\))$/i.test(value)
+      && !/^(TABLE|TBODY|THEAD|TFOOT|TR|TD|TH)$/.test(el.tagName) && !el.parentElement?.closest('[style*="background-color"]')) continue;
     kept.push(`${name}: ${value}`);
   }
   if (kept.length) el.setAttribute("style", kept.join("; "));

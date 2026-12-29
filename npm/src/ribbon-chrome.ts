@@ -551,7 +551,9 @@ export const RIBBON_CSS = `
    draws the ring itself around both (.dxr-focusring). */
 .dxr-surface [contenteditable="true"][style*="text-indent: -"]:focus,
 .dxr-surface [contenteditable="true"][style*="text-indent:-"]:focus { outline-color: transparent; }
-@media (hover: hover) { .dxr-surface [contenteditable="true"]:hover { background: var(--dxr-wash); } }
+/* (drawn as an image: a copy takes a background color for the text's own, and Keep Source Formatting put this green in the
+   document as shading) */
+@media (hover: hover) { .dxr-surface [contenteditable="true"]:hover { background-image: linear-gradient(var(--dxr-wash), var(--dxr-wash)); } }
 
 /* Header/footer bands (continuous view): the top and bottom margin of the sheet, drawn the way
    Word draws a header that is being edited — a dashed rule with a small tag in the margin. */

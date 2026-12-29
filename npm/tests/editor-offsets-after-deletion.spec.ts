@@ -291,12 +291,34 @@ test.describe('DocxEditor — offsets to the right of a rendered deletion (#1278
     });
   }
 
+  // (dAHKxodus fork) A tab or a line break beyond the deletion goes as a letter there does, and stays shown as struck: so it
+  // is in Word (measured). The key did nothing.
+  for (const c of [
+    { key: 'Backspace', block: 'Tail4', caret: { node: 'Tail4', side: 'start' }, takes: 'a line break before', text: '\n' },
+    { key: 'Backspace', block: 'Tail6', caret: { node: 'Tail6', side: 'start' }, takes: 'a tab before', text: '\t' },
+    { key: 'Delete', block: 'Tail7', caret: { node: 'Ahead', side: 'end' }, takes: 'a tab after', text: '\t' },
+  ] as const) {
+    test(`${c.key} beside a deletion takes ${c.takes} the deletion`, async ({ page }) => {
+      await openTracked(page);
+      const state = () => page.evaluate((t) => ({
+        text: (window as any).block(t)?.textContent,
+        revisions: (window as any).editor.listRevisions().map((r: any) => `${r.type}:${r.text}`),
+      }), c.block);
+      const before = await state();
+      await caretAtEdgeOf(page, c.block, c.caret.node, c.caret.side);
+      await page.keyboard.press(c.key);
+      await blur(page);
+      const after = await state();
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      expect(after.text).toBe(before.text);
+      expect(after.revisions).toHaveLength(before.revisions.length + 1);
+      expect([...after.revisions].sort()).toEqual([...before.revisions, `delete:${c.text}`].sort());
+    });
+  }
+
   // Where the step would also cross something the text does not count, or there is no live
   // character beyond the deletion, the key does nothing rather than remove the wrong character.
   const refusedBeside = [
-    { key: 'Backspace', block: 'Tail4', caret: { node: 'Tail4', side: 'start' }, why: 'a line break before the deletion' },
-    { key: 'Backspace', block: 'Tail6', caret: { node: 'Tail6', side: 'start' }, why: 'a tab before the deletion' },
-    { key: 'Delete', block: 'Tail7', caret: { node: 'Ahead', side: 'end' }, why: 'a tab after the deletion' },
     { key: 'Delete', block: 'Keep this', caret: { node: 'Keep this', side: 'end' }, why: 'the paragraph end after the deletion' },
   ] as const;
   for (const c of refusedBeside) {

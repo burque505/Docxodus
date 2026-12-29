@@ -331,17 +331,17 @@ test.describe('a tab is one character of the session text (#1387)', () => {
   }
 
   for (const key of ['Backspace', 'Delete']) {
-    test(`${key} stays conservative across a deletion beside a tab`, async ({ page }) => {
+    // (dAHKxodus fork) As it takes a letter beyond the deletion; it did nothing at a tab.
+    test(`${key} takes a tab beyond a deletion`, async ({ page }) => {
       const deletion = '<w:del w:id="1" w:author="Counsel" w:date="2026-05-01T09:00:00Z"><w:r><w:delText>gone</w:delText></w:r></w:del>';
       const left = '<w:r><w:t>A</w:t>' + (key === 'Backspace' ? '<w:tab/>' : '') + '</w:r>';
       const right = '<w:r>' + (key === 'Delete' ? '<w:tab/>' : '') + '<w:t>Beta</w:t></w:r>';
       await openEditor(page, true, `<w:p>${left}${deletion}${right}</w:p>`);
       await caretIn(page, 'Beta', key === 'Backspace' ? 'Beta' : 'A', key === 'Backspace' ? 0 : 1);
-      const before = await saved(page);
-      await caretIn(page, 'Beta', key === 'Backspace' ? 'Beta' : 'A', key === 'Backspace' ? 0 : 1);
       await page.keyboard.press(key);
-      expect(await saved(page)).toEqual(before);
-      expect(await page.evaluate(() => (window as any).editor.listRevisions().map((r: any) => r.text))).toEqual(['gone']);
+      await saved(page);
+      expect(await page.evaluate(() => (window as any).editor.listRevisions().map((r: any) => r.text)))
+        .toEqual(key === 'Backspace' ? ['\t', 'gone'] : ['gone', '\t']);
     });
   }
 

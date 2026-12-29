@@ -6,7 +6,7 @@
  */
 
 import { drawLineNumbers, hasLineNumbers, readSectionLineNumbers, setSectionLineNumbers, type SectionLineNumbers } from "./line-numbers.js";
-import { formatPageNumber, keepPageNumbersOnTheirLine, keepTabbedTextOnItsLine, setFieldShownText, tabbedStoryParagraphs } from "./page-number-format.js";
+import { alignedTabParagraphs, formatPageNumber, keepPageNumbersOnTheirLine, keepTabbedTextOnItsLine, setFieldShownText, tabbedStoryParagraphs } from "./page-number-format.js";
 import { alignBaselinesToWord, alignExactLineBaselines, applyUnroundedNormalLineHeights, insetClipBounds, isMixedLineMetric, prepareMixedLineHeights, preserveExactLineInk, trailingLeadingPx } from "./line-metrics.js";
 import {
   DEFAULT_MARGIN,
@@ -1353,6 +1353,10 @@ export class PaginationEngine {
       prepareSectionTextWidths(this.stagingElement);
       prepareMixedLineHeights(this.stagingElement, () => this.checkpoint());
       applyUnroundedNormalLineHeights(this.stagingElement);
+      // (dAHKxodus fork) A last word wrapped to a line of its own would make its paragraph a line taller. (Not the headers
+      // and footers, nor the notes: they do not have their own width here.)
+      keepTabbedTextOnItsLine(Array.from(alignedTabParagraphs(this.stagingElement)).filter((p) =>
+        !p.closest("#pagination-hf-registry, #pagination-footnote-registry, #pagination-comment-margin-registry")));
     } finally { this.stagingElement.style.cssText = stagingStyle; endSpan(); }
     endSpan = startSpan("pass:registries-inventory");
 

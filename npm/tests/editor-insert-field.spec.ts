@@ -87,9 +87,10 @@ test('Highlight Merge Fields shades them grey and toggles off', async ({ page })
   await page.evaluate(() => (window as any).__ed.exec('insertField', { code: 'MERGEFIELD First' }));
   await page.locator(blocks).first().click({ position: { x: 2, y: 2 } });   // (caret away from the field)
   const field = page.locator('#ex-editor [data-field="MERGEFIELD"]');
-  const bg = () => field.evaluate((el) => getComputedStyle(el).backgroundColor);
+  // (dAHKxodus fork: painted as an image, which a copy of the text does not take along as its shading)
+  const bg = () => field.evaluate((el) => getComputedStyle(el).backgroundImage);
   await page.evaluate(() => (window as any).__ed.exec('highlightMergeFields', { on: true }));
-  await expect.poll(bg).toBe('rgb(217, 217, 217)');
+  await expect.poll(bg).toContain('rgb(217, 217, 217)');
   await page.evaluate(() => (window as any).__ed.exec('highlightMergeFields', {}));
-  await expect.poll(bg).not.toBe('rgb(217, 217, 217)');
+  await expect.poll(bg).toBe('none');
 });

@@ -43,7 +43,7 @@ import {
   syncPageSplits,
 } from "./page-split.js";
 import { parseSectionDimensions } from "./page-geometry.js";
-import { formatPageNumber, setFieldShownText } from "./page-number-format.js";
+import { alignedTabParagraphs, formatPageNumber, keepTabbedTextOnItsLine, setFieldShownText } from "./page-number-format.js";
 import { HeaderFooterRegion, type HeaderFooterMenuState, type MarginPoint } from "./editor-headerfooter.js";
 import { countedText, FieldTexts } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
@@ -1399,6 +1399,29 @@ function listNumberParts(block: Element): HTMLElement[] {
   return parts;
 }
 
+/** (dAHKxodus fork) Whether `point` stands before or inside the number that opens list item `block`: there the browser's
+ *  Home and its steps back end, and there is no text. Word goes no further than the start of the item's text. */
+function beforeListNumber(block: HTMLElement, point: DomSelectionPoint): boolean {
+  let last: Element | null | undefined = listNumberParts(block).pop();
+  if (!last || !block.contains(point.node)) return false;
+  if (last.nextElementSibling?.hasAttribute("data-editor-list-separator")) last = last.nextElementSibling;
+  const start = block.ownerDocument.createRange(), at = start.cloneRange();
+  start.setStartAfter(last);
+  start.collapse(true);
+  at.setStart(point.node, point.offset);
+  return at.compareBoundaryPoints(Range.START_TO_START, start) < 0;
+}
+
+/** (dAHKxodus fork) Move a caret that stands before list item `block`'s number to the start of the item's text. What was
+ *  typed there showed before the number, Delete took the number off the page, and Shift+End selected nothing. */
+function caretPastListNumber(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.focusNode
+    || !beforeListNumber(block, { node: selection.focusNode, offset: selection.focusOffset })) return false;
+  placeCaretAtStart(block);
+  return true;
+}
+
 /**
  * The converter's tab box must stay text-empty because any child changes its inline baseline.
  * Editable list items still need a textContent separator between generated marker chrome and an
@@ -1652,7 +1675,24 @@ function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void 
   const caret = caretOffsetIn(block);
   if (caret === null) return;
   const end = backward ? caret : caret + 1;
-  if (end < 1 || end > blockContentText(block).length) return;
+  const content = blockContentText(block);
+  if (end < 1 || end > content.length) return;
+  // (dAHKxodus fork) A tab or a line break right beyond the deletion goes as a character does.
+  const beyond = /[\t\n]/.test(content[end - 1]) ? whitespaceAtomAt(block, end - 1, content[end - 1]) : undefined;
+  if (beyond) {
+    const here = block.ownerDocument.defaultView?.getSelection();
+    if (!here?.rangeCount) return;
+    const gap = here.getRangeAt(0).cloneRange();
+    if (backward) gap.setStartAfter(beyond);
+    else gap.setEndBefore(beyond);
+    const between = gap.cloneContents();
+    if (between.querySelector(NOTE_CITATION_SELECTOR)) return;
+    between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
+    if (between.querySelector(STEP_BLOCKER_SELECTOR)) return;
+    beyond.remove();
+    block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
+    return;
+  }
   // contentPositionIn resolves an offset to the earliest text node reaching it, so the
   // character just before `end` is the one before this position in this node.
   const { node, offset } = contentPositionIn(block, end);
@@ -1819,6 +1859,108 @@ function withoutCaretHolderMarks(range: Range, clone: Node): void {
   });
 }
 
+/** (dAHKxodus fork) The selection each block's typing last replaced, as [from, to) in its text then (`replacedSpan`). */
+const replacedSelections = new WeakMap<HTMLElement, [number, number]>();
+
+/** Note the selection that text typed in `block` is about to replace, before the browser replaces it. */
+function noteReplacedSelection(block: HTMLElement, ev: InputEvent): void {
+  if (typingOverTabs) return;    // (noted when it was all there)
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (ev.defaultPrevented || ev.inputType !== "insertText" || !selection?.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  if (!block.contains(range.startContainer) || !block.contains(range.endContainer)) return;
+  replacedSelections.set(block, [contentOffsetOf(block, range.startContainer, range.startOffset),
+    contentOffsetOf(block, range.endContainer, range.endOffset)]);
+}
+
+/** (dAHKxodus fork) The edit that turned `old` into `next` as the span of `old` a selection typed over covered, or null when
+ *  that is not the whole edit. The texts alone tell less: "adds" typed over "accrues" keeps an a and an s, so a tracked
+ *  change struck "ccrue" and added "dd", where Word strikes the word selected and adds the one typed. */
+function replacedSpan(block: HTMLElement, old: string, next: string): [number, number, string] | null {
+  const over = replacedSelections.get(block);
+  replacedSelections.delete(block);
+  if (!over) return null;
+  const [from, to] = over, end = next.length - (old.length - to);
+  return from < to && to <= old.length && end >= from && old.slice(0, from) === next.slice(0, from) && old.slice(to) === next.slice(end)
+    ? [from, to - from, next.slice(from, end)] : null;
+}
+
+/** (dAHKxodus fork) Where the edit made in each block since its last commit starts, in its text (`plainSpan`): the first
+ *  letter typed, or what a deletion took. */
+const editStarts = new WeakMap<HTMLElement, number>();
+
+/** How much longer than when it was last committed the text of `block` is. */
+function textAdded(block: HTMLElement): number {
+  return blockContentText(block).length - stripBidi(committedTexts.get(block) ?? "").length;
+}
+
+/** (dAHKxodus fork) The edit that turned `old` into `next` as text typed, or deleted, at the place noted, or null when that
+ *  is not the whole edit. The texts alone do not tell which a of "aaccrues" was typed before "accrues", or deleted, and a
+ *  tracked change marked the other. */
+function plainSpan(block: HTMLElement, old: string, next: string): [number, number, string] | null {
+  const at = editStarts.get(block);
+  editStarts.delete(block);
+  const added = Math.max(0, next.length - old.length), gone = Math.max(0, old.length - next.length);
+  return at !== undefined && added + gone > 0 && old.slice(0, at) === next.slice(0, at) && old.slice(at + gone) === next.slice(at + added)
+    && at + gone <= old.length ? [at, gone, next.slice(at, at + added)] : null;
+}
+
+/** (dAHKxodus fork) Whether `key` goes on with the text typed in `block` since its last commit: a letter in it or at its
+ *  end, a Backspace or Delete of one of its own letters. */
+function goesOnTyping(block: HTMLElement, key: string): boolean {
+  const start = editStarts.get(block), added = textAdded(block), caret = caretOffsetIn(block);
+  if (added === 0) return true;
+  if (start === undefined || caret === null || !block.ownerDocument.defaultView?.getSelection()?.isCollapsed) return false;
+  return caret >= start + (key === "Backspace" ? 1 : 0) && caret <= start + added - (key === "Delete" ? 1 : 0);
+}
+
+/** (dAHKxodus fork) Whether the edit since `block`'s last commit took any of the text it held then. */
+function takesCommittedText(block: HTMLElement): boolean {
+  const plain = (text: string) => stripBidi(text).replace(/\u00a0/g, " ");
+  const old = plain(committedTexts.get(block) ?? ""), next = plain(blockContentText(block));
+  let head = 0, tail = 0;
+  while (head < old.length && head < next.length && old[head] === next[head]) head++;
+  while (tail < old.length - head && tail < next.length - head && old[old.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  return head + tail < old.length;
+}
+
+/**
+ * (dAHKxodus fork) Show `typed`, the text just typed at the caret of `block`, as the tracked insertion its commit will make
+ * of it: Word marks a letter as it is typed, and the commit waits for the word to end. Text typed on inside an insertion
+ * the page shows takes its mark. Only a mark: the block's text, and what is committed, are the same without it, and the
+ * commit draws the block again.
+ */
+function markTypedText(block: HTMLElement, typed: string): void {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const node = selection?.isCollapsed ? selection.focusNode : null;
+  if (!selection || !(node instanceof Text) || !block.contains(node) || !typed) return;
+  const at = selection.focusOffset, from = at - typed.length;
+  const plain = (text: string) => text.replace(/\u00a0/g, " ");
+  const inside = node.parentElement?.closest('ins, del, [data-field], [contenteditable="false"]');
+  if (from < 0 || plain(node.data.slice(from, at)) !== plain(typed) || (inside && block.contains(inside))) return;
+  const text = from > 0 ? node.splitText(from) : node;
+  if (text.data.length > typed.length) text.splitText(typed.length);
+  const mark = block.ownerDocument.createElement("ins");
+  mark.className = "rev-ins";
+  // Beside a deletion the caret stands in no run, and the text would look plain until the commit gives it the format of the
+  // text before it (that struck, if any): it takes the look of that now.
+  const before = text.parentElement === block ? text.previousElementSibling : null;
+  const run = before && (Array.from(before.querySelectorAll<HTMLElement>("span[style]")).pop() ?? (before.matches("span[style]") ? before : null));
+  text.replaceWith(mark);
+  mark.append(text);
+  if (run) {
+    const look = block.ownerDocument.createElement("span");
+    for (const name of ["font-family", "font-size", "font-style", "font-weight", "color"])
+      look.style.setProperty(name, (run as HTMLElement).style.getPropertyValue(name));
+    text.replaceWith(look);
+    look.append(text);
+    committedElements.get(block)?.add(look);
+  }
+  // (the editor's own element, not markup a paste brought: `insertedMarkup`)
+  committedElements.get(block)?.add(mark);
+  selection.collapse(text, typed.length);
+}
+
 /** Where each block's last deletion started, in its text (see `restoreCaretHolder`). */
 const deletionStarts = new WeakMap<HTMLElement, number>();
 
@@ -1966,10 +2108,38 @@ function lineBoundaryAcrossTabs(block: HTMLElement, point: DomSelectionPoint, fo
   return to;
 }
 
+/** (dAHKxodus fork) Where a word step from offset `at` of `text` ends that the browser took to `to`: a tab is a word of its
+ *  own, as in Word. The browser's step took the words on both its sides for one, or went back from before it. */
+function wordStepAmongTabs(text: string, at: number, to: number, forward: boolean): number {
+  if (forward) {
+    if (text[at] === "\t") return at + 1;
+    const tab = text.indexOf("\t", at);
+    return tab >= 0 && (to > tab || to < at) ? tab : to;
+  }
+  if (text[at - 1] === "\t") return at - 1;
+  const tab = at > 0 ? text.lastIndexOf("\t", at - 1) : -1;
+  return tab >= 0 && (to <= tab || to > at) ? tab + 1 : to;
+}
+
+/** (dAHKxodus fork) Ctrl+Left and Ctrl+Right in a paragraph with tabs (`wordStepAmongTabs`). */
+function moveByWordAmongTabs(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.metaKey || ev.altKey || ev.isComposing || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const at = caretOffsetIn(block), text = blockContentText(block), forward = ev.key === "ArrowRight";
+  if (!selection?.isCollapsed || !selection.rangeCount || at === null || !text.includes("\t") || getComputedStyle(block).direction === "rtl") return;
+  selection.modify("move", forward ? "forward" : "backward", "word");
+  ev.preventDefault();
+  const to = caretOffsetIn(block);
+  if (to === null) return;    // (it left the paragraph)
+  const step = wordStepAmongTabs(text, at, to, forward);
+  if (step !== to) collapseAtContentOffset(block, selection, step);
+}
+
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
  *  wrapper if that step did not advance in the document's content text. */
 function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
-  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+  if (ev.ctrlKey) return moveByWordAmongTabs(block, ev);
+  if (ev.defaultPrevented || ev.shiftKey || ev.metaKey || ev.altKey || ev.isComposing
     || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
   const selection = block.ownerDocument.defaultView?.getSelection();
   const at = caretOffsetIn(block);
@@ -2079,6 +2249,15 @@ function moveToLineEnd(block: HTMLElement, ev: KeyboardEvent): void {
   }
 }
 
+/** The element of the tab or line break, `text`, that stands at offset `at` of `block`'s text. (dAHKxodus fork) One in a
+ *  tracked deletion shown at the same offset is not it: it is no part of the text. */
+function whitespaceAtomAt(block: HTMLElement, at: number, text: string): HTMLElement | undefined {
+  return Array.from(block.querySelectorAll<HTMLElement>(
+    "[data-docx-tab], br, [data-page-break], [data-column-break]",
+  )).find((box) => !isInMarker(box) && !box.closest(RENDERED_TEXT_DELETION_SELECTOR) && box.parentNode && atomText(box) === text
+    && contentOffsetOf(block, box.parentNode, Array.prototype.indexOf.call(box.parentNode.childNodes, box)) === at);
+}
+
 /**
  * Backspace just after, or Delete just before, a rendered tab/break removes that atom, and so does a word
  * deletion (Ctrl+Backspace, Ctrl+Delete) that starts there: a tab is the whitespace between words.
@@ -2103,7 +2282,9 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   const text = content[at];
   // The letter after a tab: Chromium, deleting it, can take the tab's empty box too. (Not a whole word, nor a character of
   // several parts, which stay the browser's.)
-  if (text && text !== "\t" && text !== "\n" && content[at - 1] === "\t" && ev.inputType.startsWith("deleteContent")
+  // (dAHKxodus fork) And the letter after a tab just deleted: the caret is still in the layout box that held the tab, which
+  // Chromium's Delete does not reach out of.
+  if (text && text !== "\t" && text !== "\n" && (content[at - 1] === "\t" || (forward && letterInAnotherBox(block, at))) && ev.inputType.startsWith("deleteContent")
     && !/[\ud800-\udfff]/.test(text) && !/^[\p{M}\u200d]/u.test(content.slice(at + 1))) {
     const { node, offset } = contentPositionIn(block, at + 1);
     if (node.nodeType !== 3 || (node as Text).data[offset - 1] !== text || !node.parentElement?.isContentEditable) return;
@@ -2114,10 +2295,7 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
     return;
   }
   if (text !== "\t" && text !== "\n") return;
-  const atom = Array.from(block.querySelectorAll<HTMLElement>(
-    "[data-docx-tab], br, [data-page-break], [data-column-break]",
-  )).find((box) => !isInMarker(box) && box.parentNode && atomText(box) === text
-    && contentOffsetOf(block, box.parentNode, Array.prototype.indexOf.call(box.parentNode.childNodes, box)) === at);
+  const atom = whitespaceAtomAt(block, at, text);
   // With pre-wrap, Chromium writes a typed line break as an LF in the text. A direction mark beside it (one holds the
   // caret on the line a Shift+Enter starts before a field atom or a shown deletion) would take the key and leave the
   // break.
@@ -2136,6 +2314,41 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   else (lf as Text).deleteData(past - 1, 1);
   if (here.some((island) => island.matches(NOTE_CITATION_SELECTOR))) placeCaretPast(block, at, before);
   else placeCaretAtOffset(block, at);
+  block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
+/** (dAHKxodus fork) Whether the letter at text offset `at` of `block`, right after the caret, stands outside the tab's
+ *  layout box the caret is in. */
+function letterInAnotherBox(block: HTMLElement, at: number): boolean {
+  const caret = block.ownerDocument.defaultView?.getSelection()?.focusNode;
+  const letter = textStartingAt(block, at).node;
+  if (!caret || !block.contains(caret) || caret === letter) return false;
+  const flex = (el: Element | null) => !!(el as HTMLElement | null)?.style?.display.includes("flex");
+  for (let el = caret.nodeType === 1 ? caret as Element : caret.parentElement; el && el !== block; el = el.parentElement) {
+    if (!el.contains(letter) && (flex(el) || flex(el.parentElement))) return true;
+  }
+  return false;
+}
+
+/** (dAHKxodus fork) A Backspace or Delete, of a letter or a word, that takes the last of the text before a tab goes by
+ *  script: the browser put a line break in the layout box it left empty, which was saved with the document. */
+function deleteLastBeforeTab(block: HTMLElement, ev: InputEvent): void {
+  if (ev.defaultPrevented || !ev.cancelable || !ev.inputType.startsWith("delete") || typeof ev.getTargetRanges !== "function") return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const target = selection?.isCollapsed ? ev.getTargetRanges()[0] : undefined;
+  if (!target || !block.contains(target.startContainer) || !block.contains(target.endContainer)) return;
+  const from = contentOffsetOf(block, target.startContainer, target.startOffset);
+  const to = contentOffsetOf(block, target.endContainer, target.endOffset);
+  const text = blockContentText(block);
+  if (to <= from || text[to] !== "\t" || (from > 0 && !/[\t\n]/.test(text[from - 1])) || text.slice(from, to).includes("\t")) return;
+  const caret = selection!.getRangeAt(0).cloneRange();
+  selection!.setBaseAndExtent(target.startContainer, target.startOffset, target.endContainer, target.endOffset);
+  if (!takeSelectionHoldingFields(block, true)) {
+    selection!.removeAllRanges();
+    selection!.addRange(caret);
+    return;
+  }
+  ev.preventDefault();
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
@@ -2515,13 +2728,16 @@ function leaveTab(block: HTMLElement, x: number, y: number): void {
 /** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
  *  selection began, as `deleteAdjacentFieldAtom` takes an atom: what was taken and where, or null, changing nothing, when
  *  the selection is collapsed or holds no atom. */
-function takeSelectionHoldingFields(block: HTMLElement): TakenSelection | null {
+function takeSelectionHoldingFields(block: HTMLElement, besideTabs = false): TakenSelection | null {
   const selection = block.ownerDocument.defaultView?.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
   // Only a selection within the block: one reaching other paragraphs is theirs too, and only this block commits.
-  const boxes = range && !range.collapsed && block.contains(range.startContainer) && block.contains(range.endContainer)
-    ? liveFields(block).filter((field) => range.intersectsNode(field)).map((field) => atomBox(block, field)) : [];
-  if (!range || boxes.length === 0) return null;
+  const within = !!range && !range.collapsed && block.contains(range.startContainer) && block.contains(range.endContainer);
+  const fields = within ? liveFields(block).filter((field) => range.intersectsNode(field)).map((field) => atomBox(block, field)) : [];
+  const tabs = within ? tabsInSelection(block, range, besideTabs) : null;
+  const boxes = [...fields, ...tabs ?? []];
+  if (!range || (boxes.length === 0 && !tabs)) return null;
+  const from = contentOffsetOf(block, range.startContainer, range.startOffset);
   // An end inside an atom's box takes the whole box.
   for (const box of boxes) {
     if (box.contains(range.startContainer)) range.setStartBefore(box);
@@ -2542,6 +2758,8 @@ function takeSelectionHoldingFields(block: HTMLElement): TakenSelection | null {
   for (const box of boxes) if (box.isConnected && !box.textContent) box.remove();
   // The caret goes where the selection began, on its side of a shown deletion or an image there.
   collapseTo(block, range);
+  // (beside a tab, the text before it: what is typed goes on there, not in what is left of the tab's layout box)
+  if (tabs && !holdEmptyLine(block, range, from) && islandsAt(block, range).here.length === 0) placeCaretAtOffset(block, from);
   return { taken, at: range, cut };
 }
 
@@ -2627,6 +2845,58 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
   selection?.addRange(at);
 }
 
+/** (dAHKxodus fork) Where a selection taken at `at`, text offset `from`, leaves the last line of `block` empty, have a
+ *  placeholder break hold the caret there, as the browser's own deletion does. Returns whether it did. */
+function holdEmptyLine(block: HTMLElement, at: Range, from: number): boolean {
+  if (from > 0 && blockContentText(block)[from - 1] !== "\n") return false;
+  const rest = at.cloneRange();
+  rest.setEnd(block, block.childNodes.length);
+  if (showsAnything(rest.cloneContents())) return false;
+  const last = block.lastElementChild as HTMLElement | null;
+  const holder = last && isPlaceholderBreak(last) ? last : block.ownerDocument.createElement("br");
+  block.append(holder);
+  block.ownerDocument.defaultView?.getSelection()?.collapse(block, Array.prototype.indexOf.call(block.childNodes, holder));
+  return true;
+}
+
+/** (dAHKxodus fork) The boxes of the tabs the selection `range` in `block` holds, or null when it holds none; with
+ *  `beside`, null only when no tab stands beside it either. A tab is an empty box in a layout box of its own that holds
+ *  the text before it too. The browser's deletion there left a line break in a tab's place, or in that of all the text
+ *  before one, put a tab at the paragraph's end, and took the line break at the end of the line. */
+function tabsInSelection(block: HTMLElement, range: Range, beside: boolean): HTMLElement[] | null {
+  const from = contentOffsetOf(block, range.startContainer, range.startOffset);
+  const to = contentOffsetOf(block, range.endContainer, range.endOffset);
+  const near = beside ? 1 : 0;
+  if (to <= from || !blockContentText(block).slice(Math.max(0, from - near), to + near).includes("\t")) return null;
+  return Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]")).filter((tab) => {
+    const at = tab.parentNode && !isInMarker(tab) && atomText(tab) === "\t"
+      ? contentOffsetOf(block, tab.parentNode, Array.prototype.indexOf.call(tab.parentNode.childNodes, tab)) : -1;
+    return at >= from && at < to;
+  });
+}
+
+/** (dAHKxodus fork) True while text typed over a selection goes in: the browser's event for it is not a second one. */
+let typingOverTabs = false;
+
+/** (dAHKxodus fork) Of a selection that holds a tab and starts with a letter, take all but that letter, and select it: the
+ *  text typed over it takes its format, as Word's takes that of the selection's start. */
+function keepFirstOfTabSelection(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+  if (!range || !block.contains(range.startContainer) || !block.contains(range.endContainer) || !tabsInSelection(block, range, false)
+    || liveFields(block).some((field) => range.intersectsNode(field))) return false;
+  const from = contentOffsetOf(block, range.startContainer, range.startOffset);
+  const { node, offset } = textStartingAt(block, from);
+  const letter = node.nodeType === 3 && !isInMarker(node) ? /^[^\t\n]\p{M}*/u.exec((node as Text).data.slice(offset))?.[0] : undefined;
+  if (!letter) return false;
+  range.setStart(node, offset + letter.length);
+  selection!.removeAllRanges();
+  selection!.addRange(range);
+  if (!takeSelectionHoldingFields(block)) return false;
+  selection!.setBaseAndExtent(node, offset, node, offset + letter.length);
+  return true;
+}
+
 /** Join each copy a taken range made of an element it cut in two back into that element, `originals[i]` for `copies[i]`,
  *  its content after the element's (`append`, where the range started) or before it (`prepend`, where it ended). An
  *  element no longer in the page leaves its copy, and those within it, as they are. */
@@ -2651,10 +2921,15 @@ function editSelectionHoldingFields(block: HTMLElement, ev: InputEvent): void {
     || ev.inputType === "insertFromPaste";
   if (!typed && !ev.inputType.startsWith("delete")) return;
   const text = typed ? ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "" : "";
-  if (typed && !text) return;
-  if (!takeSelectedCitations(block) && !(typed && collapseEmptySelectionAtAtomLink(block)) && !takeSelectionHoldingFields(block)) return;
+  if ((typed && !text) || typingOverTabs) return;
+  if (!takeSelectedCitations(block) && !(typed && (collapseEmptySelectionAtAtomLink(block) || keepFirstOfTabSelection(block)))
+    && !takeSelectionHoldingFields(block, !typed)) return;
   ev.preventDefault();
-  if (typed) block.ownerDocument.execCommand("insertText", false, text);
+  if (typed) {
+    typingOverTabs = true;
+    try { block.ownerDocument.execCommand("insertText", false, text); }
+    finally { typingOverTabs = false; }
+  }
   else block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
@@ -3691,6 +3966,25 @@ function contentPositionIn(el: HTMLElement, offset: number): { node: Node; offse
   return { node: el, offset: el.childNodes.length };
 }
 
+/** (dAHKxodus fork) Whether what `sel`'s caret passed on its way from `from`, in `block`, is direction marks alone. */
+function passedOnlyMarks(block: HTMLElement, from: DomSelectionPoint, sel: Selection): boolean {
+  if (!sel.focusNode || !block.contains(sel.focusNode)) return false;
+  const passed = block.ownerDocument.createRange(), at = passed.cloneRange();
+  passed.setStart(from.node, from.offset);
+  at.setStart(sel.focusNode, sel.focusOffset);
+  if (at.compareBoundaryPoints(Range.START_TO_START, passed) < 0) passed.setStart(sel.focusNode, sel.focusOffset);
+  else passed.setEnd(sel.focusNode, sel.focusOffset);
+  const text = passed.toString();
+  return text.length > 0 && !stripBidi(text) && !passed.cloneContents().querySelector(STEP_BLOCKER_SELECTOR);
+}
+
+/** (dAHKxodus fork) {@link contentPositionIn}, at the start of the text that begins at `offset` where one does, not at the
+ *  end of what comes before it. */
+function textStartingAt(el: HTMLElement, offset: number): { node: Node; offset: number } {
+  const { node } = contentPositionIn(el, offset + 1);
+  return node.nodeType === 3 && contentOffsetOf(el, node, 0) === offset ? { node, offset: 0 } : contentPositionIn(el, offset);
+}
+
 /**
  * Resolve a viewport coordinate to a DOM caret. Firefox exposes the standards-track
  * caretPositionFromPoint; Chromium/WebKit expose caretRangeFromPoint. Keeping the compatibility
@@ -4132,8 +4426,9 @@ const SECTION_BREAK_CSS = `
   content: var(--docx-section-break-nextColumn, "Section break (Next column)");
 }
 .page-box [data-section-index]::before, .docx-paginated [data-section-index]::before { content: none !important; }
-[data-field-target][data-field-shaded] { background: #d9d9d9; }
-[data-highlight-merge-fields] :is([data-field="MERGEFIELD"], [data-field="IF"], [data-field="="], [data-field="FILLIN"], [data-field="ASK"], [data-field="NEXT"], [data-field="NEXTIF"], [data-field="SKIPIF"], [data-field="MERGEREC"], [data-field="MERGESEQ"]) { background: #d9d9d9; }
+/* (the gray drawn as an image: a copy would take a background color for the text's own shading) */
+[data-field-target][data-field-shaded] { background-image: linear-gradient(#d9d9d9, #d9d9d9); }
+[data-highlight-merge-fields] :is([data-field="MERGEFIELD"], [data-field="IF"], [data-field="="], [data-field="FILLIN"], [data-field="ASK"], [data-field="NEXT"], [data-field="NEXTIF"], [data-field="SKIPIF"], [data-field="MERGEREC"], [data-field="MERGESEQ"]) { background-image: linear-gradient(#d9d9d9, #d9d9d9); }
 [data-field-hyperlink]:hover { text-decoration: underline dotted; }
 `;
 const sectionBreakStyledDocuments = new WeakSet<Document>();
@@ -4767,15 +5062,19 @@ export class DocxEditor {
     // holds the caret after a Shift+Enter (#1933); and (dAHKxodus fork) a paragraph with tab stops of its own copies
     // them too, as Word's copy does.
     const blocks = this.blocksInRange(range);
-    if (this.reachesUneditedParagraphs(range)) return;
-    if (blocks.length < 2 && !blocks.some((block) => liveFields(block).length > 0)
-      && !range.cloneContents().querySelector("[data-docx-tab]") && !holdsCaretHolderMark(range)
-      && !this.rangeHasOwnTabStops(range)) return;
+    if (this.reachesUneditedParagraphs(range) || !this.clipboardIsOurs(range, blocks)) return;
     const { text, html } = this.clipboardPayload(range, blocks, true);
     ev.clipboardData.setData("text/plain", text);
     ev.clipboardData.setData("text/html", html);
     ev.preventDefault();
   };
+
+  /** Whether the editor writes the clipboard for `range`, reaching `blocks` (see `onCopy`), or the browser may. */
+  private clipboardIsOurs(range: Range, blocks: HTMLElement[]): boolean {
+    return blocks.length > 1 || blocks.some((block) => liveFields(block).length > 0)
+      || !!range.cloneContents().querySelector("[data-docx-tab]") || holdsCaretHolderMark(range)
+      || this.rangeHasOwnTabStops(range);
+  }
 
   /** Whether a copy or cut event is the editor's: heard on its container, or on the document with no element of the
    *  page's own as its target (a selection dragged from the page margin). */
@@ -5003,6 +5302,9 @@ export class DocxEditor {
     this.shadeMixedSelection();
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     if (!sel || sel.rangeCount === 0) return; // no selection info — keep the cache as-is
+    // (a click in the margin beside a list item, or the focus coming into it; moved, the caret is heard of again)
+    const item = sel.isCollapsed ? this.editableBlockOf(sel.focusNode) : null;
+    if (item && item === item.ownerDocument.activeElement && caretPastListNumber(item)) return;
     this.followVerticalGoal(sel);
     dropLeftTabHolder(sel.focusNode);
     const range = sel.getRangeAt(0);
@@ -5728,8 +6030,11 @@ export class DocxEditor {
     const place = DocxEditor.unitPlacer(flow, hosts, units, (el, unit) => {
       if (wireNow) {
         // wireBlocks wires a root's descendants; the node itself may be the unit.
-        if (el.hasAttribute("data-anchor")) this.wireBlock(el);
-        this.wireBlocks(el);
+        this.wiringMany = true;    // (`keepTabLines`: once, when all have landed)
+        try {
+          if (el.hasAttribute("data-anchor")) this.wireBlock(el);
+          this.wireBlocks(el);
+        } finally { this.wiringMany = false; }
       }
       unit && mounted.add(unit);
       el.querySelectorAll("[data-anchor]").forEach((n) => mounted.add(n.getAttribute("data-anchor")!));
@@ -5795,6 +6100,7 @@ export class DocxEditor {
       this.stampPlanState(unchanged ? planJson : undefined);
       if (this.region) this.dockBands(flow);
       this.viewport.attach(flow, true);
+      if (wireNow) this.keepTabLines(flow);
     } else {
       // (with a preview showing, the host's last progress word paints before the layout holds the page)
       if (previewShown) await yieldToEventLoop();
@@ -5964,6 +6270,7 @@ export class DocxEditor {
     container.addEventListener("cut", this.onCut);
     container.addEventListener("paste", this.onPaste);
     this.viewport.adoptHost(container);
+    if (this.options.editable && !this.options.paginated) this.keepTabLines(this.editRoot);    // (laid out where it shows)
     previous.classList.remove("docx-show-marks");
     this.applyFormattingMarks();
     this.setupBlockDrag();
@@ -6942,10 +7249,15 @@ export class DocxEditor {
     flow.innerHTML = parsed.body.innerHTML;
     this.container.appendChild(flow);
     this.editRoot = flow;
-    if (this.options.editable) this.wireBlocks(flow);
+    if (this.options.editable) {
+      this.wiringMany = true;
+      try { this.wireBlocks(flow); }
+      finally { this.wiringMany = false; }
+    }
     this.stampPlanState();
     if (this.region) this.dockBands(flow);
     this.viewport.attach(flow, true);
+    if (this.options.editable) this.keepTabLines(flow);    // (the lines have the page's width only now)
     this.container.classList.toggle("docx-outline", !!this.outlineLayer);
     this.outlineLayer?.attach(flow);
     this.keepFieldTextsNow();
@@ -7918,8 +8230,22 @@ export class DocxEditor {
       this.liftedDrawingsDuringWiring = Array.from(this.container.querySelectorAll<HTMLElement>("[data-docx-drawing-anchor]"))
         .filter((el) => liftedDrawingHomes.has(el));
     }
+    const many = this.wiringMany;
+    this.wiringMany = true;
     try { root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el)); }
-    finally { this.liftedDrawingsDuringWiring = outer; }
+    finally { this.liftedDrawingsDuringWiring = outer; this.wiringMany = many; }
+    if (!many) this.keepTabLines(root);
+  }
+
+  /** True while blocks are wired one after another: the text after their tabs is kept on its line once, at the end. */
+  private wiringMany = false;
+
+  /** (dAHKxodus fork) The text after a right or centre tab stays on the tab's line in `root` (`keepTabbedTextOnItsLine`).
+   *  A page's own copies are left as the paginator measured them, which did so before. */
+  private keepTabLines(root: HTMLElement): void {
+    if (!root.isConnected || this.linesAlreadyMeasured) return;
+    const paragraphs = alignedTabParagraphs(root);
+    if (paragraphs.size > 0) keepTabbedTextOnItsLine(paragraphs);
   }
 
   private wireBlock(el: HTMLElement): void {
@@ -7940,6 +8266,7 @@ export class DocxEditor {
     }
     if (this.options.paginated && el.isConnected && !this.linesAlreadyMeasured)
       timed("wire:line-heights", () => applyUnroundedNormalLineHeights(el));
+    if (!this.wiringMany) this.keepTabLines(el);
     const editable = this.blockEditability(el);
     if (editable === false) setContentEditable(el, "false");
     if (editable !== true) return;
@@ -7992,6 +8319,8 @@ export class DocxEditor {
       keepPlaceholderBreakLast(el, ev);
       restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
+      // (the tab keeps its width until the line is drawn again; Word's gives way with each letter)
+      this.keepTabLines(el);
       this.onTypingInput(el, ev as InputEvent);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
       if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
@@ -7999,15 +8328,21 @@ export class DocxEditor {
     el.addEventListener("beforeinput", (ev) => {
       if (!own(ev)) return;
       noteEnteredNbsp(el, ev);
+      if (this.options.trackedChanges === TrackedChangeMode.RenderInline) noteReplacedSelection(el, ev as InputEvent);
       editSelectionHoldingFields(el, ev as InputEvent);
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       deleteAdjacentFieldAtom(el, ev as InputEvent);
       stopAtCitation(el, ev as InputEvent);
+      deleteLastBeforeTab(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
       noteDeletionStart(el, ev as InputEvent);
     });
-    el.addEventListener("keydown", (ev) => { if (own(ev)) this.onKeydown(el, ev as KeyboardEvent); });
+    el.addEventListener("keydown", (ev) => {
+      if (!own(ev)) return;
+      this.storeTypingElsewhere(el, ev as KeyboardEvent);
+      this.onKeydown(el, ev as KeyboardEvent);
+    });
     el.addEventListener("dragstart", (ev) => { if (own(ev)) keepAtomsFromDrag(ev); });
     el.addEventListener("mouseup", (ev) => { if (own(ev)) keepCaretBesideFields(ev); });
     // (a header's or footer's text: the region does it, `onStoryClick`)
@@ -8149,6 +8484,7 @@ export class DocxEditor {
     const vertical = (ev.key === "ArrowUp" || ev.key === "ArrowDown")
       && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing;
     if (!vertical) this.verticalGoal = null;
+    if (!ev.isComposing) caretPastListNumber(el);
     if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
     if (vertical) this.keepColumnThroughBrowserStep(el, ev);
     moveAcrossDirectionMarks(el, ev);
@@ -8177,6 +8513,12 @@ export class DocxEditor {
           });
           if (onLine.length > 0) placeCaretPast(el, at, here.indexOf(onLine[onLine.length - 1]) + 1);
         }
+      } else if (ev.key === "Home" && sel?.isCollapsed && sel.focusNode && isListBlock(el)) {
+        // (dAHKxodus fork) on a list item's first line, after its number, as in Word; on another the browser's own
+        const from = { node: sel.focusNode, offset: sel.focusOffset };
+        (sel as Selection & { modify?: (alter: string, direction: string, granularity: string) => void }).modify?.("move", "backward", "lineboundary");
+        if (caretPastListNumber(el)) ev.preventDefault();
+        else sel.collapse(from.node, from.offset);
       }
     }
     moveToLineEnd(el, ev);
@@ -8990,7 +9332,10 @@ export class DocxEditor {
     // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
     // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
     // character of its counted text is matched with the same character beside it or typed in its place.
-    let spans = editSpans(el, old, next, fields, alive, lead);
+    // (dAHKxodus fork) Where the edit was made is known when it was one, and took no field with it.
+    const single = lead === 0 && !gone.length && !was.trailing && !now.trailing ? replacedSpan(el, old, next) ?? plainSpan(el, old, next) : null;
+    const known = single && !fields.some(([, at, n]) => at < single[0] + single[1] && at + n > single[0]);
+    let spans = known ? [single] : editSpans(el, old, next, fields, alive, lead);
     if (!spans) {
       const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
@@ -10391,13 +10736,45 @@ export class DocxEditor {
     // Where the browser's own step takes a caret at the moving end (within that block).
     const extend = sel as Selection & { modify?: (alter: string, direction: string, granularity: string) => void };
     if (typeof extend.modify !== "function") return false;
-    let moved: DomSelectionPoint | null = null;
+    let moved: DomSelectionPoint | null = null, wentOn = false;
     try {
       sel.collapse(ends.focus.node, ends.focus.offset);
       extend.modify("move", forward ? "forward" : "backward", granularity);
+      // (dAHKxodus fork) A direction mark, as the converter puts after a line break, is no character of the text: the step
+      // that only passed one goes on.
+      wentOn = granularity === "character" && passedOnlyMarks(focusBlock, ends.focus, sel);
+      if (wentOn) extend.modify("move", forward ? "forward" : "backward", granularity);
       if (sel.focusNode) moved = { node: sel.focusNode, offset: sel.focusOffset };
     } catch {
       moved = null;
+    }
+    // (dAHKxodus fork) A step back in a list item ends at the item's text, not before its number; from there it goes on
+    // into the paragraph before.
+    if (moved && !forward && beforeListNumber(focusBlock, moved)) {
+      if (granularity === "lineboundary" || contentOffsetOf(focusBlock, ends.focus.node, ends.focus.offset) > 0) {
+        ev.preventDefault();
+        const start = DocxEditor.blockEdge(focusBlock, false);
+        if (across) this.selectBetween(ends.anchor, start);
+        else sel.setBaseAndExtent(ends.anchor.node, ends.anchor.offset, start.node, start.offset);
+        return true;
+      }
+      moved = null;
+    }
+    // (dAHKxodus fork) One step takes a tab, and the next what follows it: the browser's steps stopped inside the tab's
+    // layout box too, where the page showed the tab selected and a deletion put a line break in its place. Its word step
+    // from before a tab went back.
+    if ((granularity === "character" || granularity === "word") && getComputedStyle(focusBlock).direction !== "rtl") {
+      const at = contentOffsetOf(focusBlock, ends.focus.node, ends.focus.offset), text = blockContentText(focusBlock);
+      const to = moved && this.editableBlockOf(moved.node) === focusBlock ? contentOffsetOf(focusBlock, moved.node, moved.offset) : at;
+      const tab = text[forward ? at : at - 1] === "\t";
+      const step = tab ? at + (forward ? 1 : -1) : granularity === "word" && to !== at ? wordStepAmongTabs(text, at, to, forward) : to;
+      if (tab || step !== to) {
+        ev.preventDefault();
+        const past = forward && tab ? textStartingAt(focusBlock, step) : contentPositionIn(focusBlock, step);
+        if (across) this.selectBetween(ends.anchor, past);
+        else sel.setBaseAndExtent(ends.anchor.node, ends.anchor.offset, past.node, past.offset);
+        return true;
+      }
     }
     // (a line step on a block's last or first line goes to that line's end or start instead of
     // failing: still the edge, in Word the next paragraph's line)
@@ -10408,6 +10785,11 @@ export class DocxEditor {
     if (across) setSelectionBetween(ends.anchor, ends.focus);
     else sel.setBaseAndExtent(ends.anchor.node, ends.anchor.offset, ends.focus.node, ends.focus.offset);
     // One block, and the browser can move within it: its own extend does the rest.
+    if (!across && !stayed && wentOn) {
+      ev.preventDefault();
+      sel.setBaseAndExtent(ends.anchor.node, ends.anchor.offset, moved!.node, moved!.offset);
+      return true;
+    }
     if (!across && !stayed) return false;
 
     let next: DomSelectionPoint | null = stayed ? null : moved;
@@ -10571,7 +10953,7 @@ export class DocxEditor {
       moved = null;
     }
     const stayed = !moved || (moved.node === ends.focus.node && moved.offset === ends.focus.offset)
-      || this.editableBlockOf(moved.node) !== block;
+      || this.editableBlockOf(moved.node) !== block || (!forward && beforeListNumber(block, moved));
     // (within the paragraph: the browser's own step, already taken)
     if (!stayed) {
       ev.preventDefault();
@@ -11156,7 +11538,7 @@ export class DocxEditor {
     }).join("\n");
   }
 
-  /** Cut of a selection spanning blocks, or in a block holding a field: the browser's cut would remove the focused
+  /** Cut of a selection spanning blocks, or in a block holding a field or a tab: the browser's cut would remove the focused
    *  block's part only, and would write the text the page hides into the clipboard HTML (issue #1886). The clipboard
    *  gets the selection as a copy gives it, without list numbers, then the selection goes: by the editor across the
    *  blocks it edits, a field's box with it in one block, else by the browser's own deletion. */
@@ -11177,8 +11559,8 @@ export class DocxEditor {
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     if (!range || !this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     const blocks = this.blocksInRange(range);
-    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0 && !holdsCaretHolderMark(range))
-      || this.reachesUneditedParagraphs(range)) return;
+    // (dAHKxodus fork) the same selections as a copy: the browser's own cut of a tab left it out
+    if (!blocks.length || !this.clipboardIsOurs(range, blocks) || this.reachesUneditedParagraphs(range)) return;
     ev.preventDefault();
     const { text, html } = this.clipboardPayload(range, blocks, false);
     ev.clipboardData.setData("text/html", html);
@@ -11187,7 +11569,7 @@ export class DocxEditor {
     // The deletion fires no `beforeinput`, so where it starts is noted here (see `restoreCaretHolder`).
     if (blocks.length === 1) deletionStarts.set(blocks[0], contentOffsetOf(blocks[0], range.startContainer, range.startOffset));
     if (spanning && this.crossBlockEditable(spanning)) this.replaceCrossBlockSelection("");
-    else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0])) {
+    else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0], true)) {
       blocks[0].dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));
     } else blocks[0].ownerDocument.execCommand("delete");
   };
@@ -12650,7 +13032,8 @@ export class DocxEditor {
         // (an undo with the focus outside the document, a ribbon button's, leaves the focus there: the next command acts on
         // the paragraph on screen)
         if (!focused && !this.container.contains(this.container.ownerDocument.activeElement)) return;
-        placeCaretAtOffset(at, changed.offset);
+        const was = blocksBefore![changed.index];
+        placeCaretAtOffset(at, (was && this.caretBeforeStrike(blockContentText(was), blockContentText(at))) ?? changed.offset);
         const sel = at.ownerDocument.defaultView?.getSelection();
         if (sel?.focusNode) this.revealPoint({ node: sel.focusNode, offset: sel.focusOffset } as DomSelectionPoint);
         return;
@@ -12665,6 +13048,7 @@ export class DocxEditor {
     if (story && text !== story.text) {
       offset = 0;
       while (offset < text.length && offset < story.text.length && text[offset] === story.text[offset]) offset++;
+      offset = this.caretBeforeStrike(story.text, text) ?? offset;
     }
     placeCaretAtOffset(target, Math.min(offset, text.length));
   }
@@ -12706,7 +13090,10 @@ export class DocxEditor {
     if (this.typingPause !== null) clearTimeout(this.typingPause);
     this.typingPause = null;
     this.region?.typingGoesOn();
-    if (ev.isComposing || !/^(insertText|deleteContent)/.test(ev.inputType)) return;
+    // (dAHKxodus fork) With Track Changes on and shown, every deletion is an edit of its own, as in Word (measured): it is
+    // stored and struck through at once, one undo step a key; and so is a selection typed over.
+    const tracks = this.showsTracking;
+    if (ev.isComposing || !(tracks ? /^(insertText|delete(Content|Word|SoftLine|HardLine|ByCut))/ : /^(insertText|deleteContent)/).test(ev.inputType)) return;
     const commitIfStillHere = (forward = false) => {
       this.typingPause = null;
       if (this.closed || this.replacing || !el.isConnected) return;
@@ -12717,12 +13104,50 @@ export class DocxEditor {
     const caret = caretOffsetIn(el);
     const endsWord = ev.inputType === "insertText" && typeof ev.data === "string" && /^[  ]$/.test(ev.data)
       && caret !== null && caret >= 2 && !/\s/.test(text[caret - 2] ?? " ");
+    if (tracks && caret !== null && textAdded(el) < 0) editStarts.set(el, caret);
     // (a citation deleted is committed at once, as Word shows it: its note and the numbers after it do not wait)
-    if (endsWord || lostCitation(el)) commitIfStillHere(/Forward$/.test(ev.inputType));
-    else this.typingPause = setTimeout(() => {
-      commitIfStillHere();
-      this.region?.showTyped();    // (a header's or footer's other pages: the typing has rested)
-    }, 1000);
+    if (endsWord || lostCitation(el) || (tracks && takesCommittedText(el))) commitIfStillHere(/Forward$/.test(ev.inputType));
+    else {
+      if (tracks && ev.inputType === "insertText") {
+        const typed = ev.data ?? "";
+        if (caret !== null && textAdded(el) === typed.length) editStarts.set(el, caret - typed.length);
+        markTypedText(el, typed);
+      }
+      this.typingPause = setTimeout(() => {
+        commitIfStillHere();
+        this.region?.showTyped();    // (a header's or footer's other pages: the typing has rested)
+      }, 1000);
+    }
+  }
+
+  /** (dAHKxodus fork) With Track Changes shown, text typed waits a second for its word to end. A key that edits at another
+   *  place first stores it, or the two would be one edit, which strikes and adds again all the text between them. */
+  private storeTypingElsewhere(el: HTMLElement, ev: KeyboardEvent): void {
+    if (this.typingPause === null || ev.isComposing || !this.showsTracking || this.options.typingUndo !== "word") return;
+    const erases = ev.key === "Backspace" || ev.key === "Delete", modified = ev.ctrlKey || ev.metaKey;
+    if (!erases && (ev.key.length !== 1 || (modified && !ev.getModifierState("AltGraph")))) return;
+    if (!(erases && modified) && goesOnTyping(el, ev.key)) return;
+    clearTimeout(this.typingPause);
+    this.typingPause = null;
+    this.commitTypingStep(el);
+  }
+
+  /** (dAHKxodus fork) The latest deletions Track Changes recorded a key at a time: the paragraph's text before and after
+   *  each, and where the caret stood before it. */
+  private struckSteps: { held: string; left: string; caret: number }[] = [];
+
+  /** Where the caret goes when undoing turned the text `left` back into `held`, or null when no such deletion is known. As
+   *  in Word, where it stood before the key: an undone Backspace has it after the letter, for the next to follow. */
+  private caretBeforeStrike(left: string, held: string): number | null {
+    for (let i = this.struckSteps.length - 1; i >= 0; i--) {
+      if (this.struckSteps[i].left === left && this.struckSteps[i].held === held) return this.struckSteps[i].caret;
+    }
+    return null;
+  }
+
+  /** (dAHKxodus fork) Whether an edit is recorded as a tracked change and the page shows those. */
+  private get showsTracking(): boolean {
+    return this.options.trackedChanges === TrackedChangeMode.RenderInline && this.renderTrackedChanges;
   }
 
   /**
@@ -12735,10 +13160,15 @@ export class DocxEditor {
     beside: { before: number } | { behind: number } | null = null): void {
     const fresh = this.renderInto(anchorId);
     if (!fresh || fresh.tagName !== el.tagName) return;
+    // (dAHKxodus fork) text selected since the typing stays selected, from the same end
+    const selected = el.ownerDocument.defaultView?.getSelection();
+    const ends = selected?.rangeCount && !selected.isCollapsed && el.contains(selected.anchorNode) && el.contains(selected.focusNode)
+      ? [contentOffsetOf(el, selected.anchorNode!, selected.anchorOffset), contentOffsetOf(el, selected.focusNode!, selected.focusOffset)] : null;
     el.replaceChildren(...Array.from(fresh.childNodes));
     // The contents need what wiring gives a block's (`wireBlock`): with a note's number or a shown deletion editable, text
     // typed beside one went into it, and was lost.
     if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
+    this.keepTabLines(el);
     this.markEditable(el);
     ensureListMarkerSeparator(el);
     adoptFields(el, this.fieldTexts);
@@ -12747,8 +13177,16 @@ export class DocxEditor {
     this.maybeRenumberNotes(el);
     // (and has a header's or footer's page numbers as the document holds them, not this page's)
     this.region?.afterRedraw(el);
+    if (ends) {
+      const [from, to] = ends.map((at) => contentPositionIn(el, at));
+      selected!.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+      return;
+    }
     if (caret === null || el.ownerDocument.activeElement !== el) return;
-    const at = Math.min(caret, blockContentText(el).length);
+    this.placeCaretBeside(el, Math.min(caret, blockContentText(el).length), beside);
+  }
+
+  private placeCaretBeside(el: HTMLElement, at: number, beside: { before: number } | { behind: number } | null): void {
     placeCaretAtOffset(el, at);
     const selection = beside && el.ownerDocument.defaultView?.getSelection();
     if (!beside || !selection || !selection.rangeCount) return;
@@ -12772,7 +13210,14 @@ export class DocxEditor {
     // (an edit that took a note citation off the page: the session holds it, or its deletion, or numbers the notes left
     // again, so the block is drawn again, #1940)
     const lost = lostCitation(el);
-    const there = lost ? caretIslands(el) : null;
+    // (a deleted tab leaves the room its layout box held)
+    const tabbed = !!el.querySelector("[data-docx-tab]") || (committedTexts.get(el) ?? "").includes("\t");
+    // (dAHKxodus fork) With Track Changes shown it is always drawn again: the page has the text typed without its mark, and
+    // not at all the text deleted, which the session holds as struck. Nothing else would draw it: the words are stored as
+    // they end, so leaving the paragraph has nothing to commit.
+    const tracks = this.showsTracking;
+    const took = tracks && takesCommittedText(el), held = took ? stripBidi(committedTexts.get(el) ?? "") : "";
+    const there = lost || tracks ? caretIslands(el) : null;
     const beside = there && (forward ? { behind: there.here.length - there.before } : { before: there.before });
     const domCaret = wasBlank ? caretOffsetIn(el) : null;
     const caretAfter = domCaret === null ? null : trimmedSplitOffset(el, domCaret);
@@ -12780,6 +13225,11 @@ export class DocxEditor {
     const result = this.commitOrRestore(el, fullId);
     if (!result) return null;
     if (!result.success) return false;
+    if (took) {
+      const left = blockContentText(el), caret = caretOffsetIn(el) ?? 0;
+      this.struckSteps.push({ held, left, caret: forward ? caret : caret + Math.max(0, held.length - left.length) });
+      if (this.struckSteps.length > 200) this.struckSteps.shift();
+    }
     try {
       const modified = result.modified?.[0];
       const id = modified?.id ?? fullId;
@@ -12804,7 +13254,17 @@ export class DocxEditor {
         markCommitted(el);
         // A tab's width was measured when the line was drawn: text typed before it leaves the gap as it was, and a tab
         // to a right stop then pushes what follows onto a line of its own. Drawn again, each tab reaches its stop.
-        if (!wasBlank && !lost && el.querySelector("[data-docx-tab]")) this.showCommittedText(el, id, caretOffsetIn(el), caretIslands(el));
+        // (Not one the page shows in parts, as at a page break in it: its element holds only the first. What was typed
+        // there keeps the mark it was given, `markTypedText`; what was deleted needs the pages drawn again.)
+        if (wasBlank || lost) { /* drawn above */ }
+        else if (this.spansPages(el)) {
+          const caret = caretOffsetIn(el);
+          if (took) this.showAgain(el, modified, true, caret, false);
+          if (took && caret !== null && this.activeBlock) this.placeCaretBeside(this.activeBlock, caret, beside);
+        } else if (tracks || tabbed) {
+          this.showCommittedText(el, id, caretOffsetIn(el), tracks ? beside : caretIslands(el));
+          markCommitted(el);    // (the fields and pictures it holds are new elements)
+        }
       } else this.showAgain(el, modified, true, caretOffsetIn(el), false);
       this.options.onEdit?.({ anchorId: id, unid: modified?.unid ?? oldUnid ?? "" });
       return true;

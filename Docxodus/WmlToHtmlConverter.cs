@@ -8676,8 +8676,7 @@ namespace Docxodus
                 var nextTab = content.FindIndex(tabIndex + 1, HasShownTab);
                 if (nextTab < 0) nextTab = content.Count;
                 var following = content.Skip(tabIndex + 1).Take(nextTab - tabIndex - 1).ToList();
-                var precedingWidth = preceding.Elements().Attributes(PtOpenXml.TabWidth)
-                    .Sum(a => (decimal)a);
+                var precedingWidth = MeasuredWidth(preceding);
                 // The tab aligns the text up to the paragraph's next tab or break, which can lie past this content:
                 // a link that ends after its tab while the paragraph's text goes on. That text follows the segment, so
                 // the segment ends its width before the stop (issue #1877).
@@ -8787,6 +8786,14 @@ namespace Docxodus
             return segment;
         }
 
+        /// <summary>
+        /// The width of the text and tabs in <paramref name="content"/>, as <c>CalculateSpanWidthForTabs</c> measured it. The
+        /// runs of a tracked change stand in an element of their own: counted among the paragraph's runs alone, its text took
+        /// no room, so the box before a tab was too narrow by it and what followed the tab was drawn over it.
+        /// </summary>
+        private static decimal MeasuredWidth(IEnumerable<XElement> content) =>
+            content.SelectMany(e => e.DescendantsTrimmed(W.txbxContent)).Attributes(PtOpenXml.TabWidth).Sum(a => (decimal)a);
+
         private static List<object?> TransformElementsPrecedingTab(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
             List<XElement> elementsPrecedingTab, XElement? firstTabRun, int? outerField = null)
         {
@@ -8801,12 +8808,7 @@ namespace Docxodus
             var listMarkerAttr = firstTabRun?.Attribute(PtOpenXml.ListItemRun) != null
                 ? new XAttribute("data-list-marker", "true")
                 : null;
-            var precedingElementsWidth = elementsPrecedingTab
-                .Elements()
-                .Where(c => c.Attributes(PtOpenXml.TabWidth).Any())
-                // The Where clause above already verified the attribute exists.
-                .Select(e => (decimal) e.Attribute(PtOpenXml.TabWidth)!)
-                .Sum();
+            var precedingElementsWidth = MeasuredWidth(elementsPrecedingTab);
             var totalWidth = precedingElementsWidth + tabWidth;
 
             var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab, outerField).ToList();
