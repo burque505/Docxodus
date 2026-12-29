@@ -340,6 +340,147 @@ public class DocxSessionPasteHtmlTests
         Assert.Equal(5, result.Caret!.Offset);
     }
 
+    /// <summary>(dAHKxodus fork) "Loan Agreement, page 1" in a paragraph of style <paramref name="style"/> (none when null)
+    /// in the body, the header or the footer.</summary>
+    private static byte[] StyledFixture(string where, string? style)
+    {
+        using var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            Paragraph Line() => new(
+                style is null ? new ParagraphProperties() : new ParagraphProperties(new ParagraphStyleId { Val = style }),
+                new Run(new Text("Loan Agreement, ") { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }), new Run(new Text("page 1")));
+            var body = new Body(where == "body" ? Line() : new Paragraph(new Run(new Text("Text."))), new Paragraph(new Run(new Text("End."))));
+            var sectPr = new SectionProperties();
+            if (where == "header")
+            {
+                var part = main.AddNewPart<HeaderPart>();
+                part.Header = new Header(Line());
+                sectPr.Append(new HeaderReference { Type = HeaderFooterValues.Default, Id = main.GetIdOfPart(part) });
+            }
+            if (where == "footer")
+            {
+                var part = main.AddNewPart<FooterPart>();
+                part.Footer = new Footer(Line());
+                sectPr.Append(new FooterReference { Type = HeaderFooterValues.Default, Id = main.GetIdOfPart(part) });
+            }
+            body.Append(sectPr);
+            main.Document = new Document(body);
+            var styles = DocxSessionTests.BuildHeadingStyles();
+            foreach (var id in new[] { "BodyText", "Header", "Footer" })
+                styles.Append(new Style(new StyleName { Val = id }) { Type = StyleValues.Paragraph, StyleId = id });
+            main.AddNewPart<StyleDefinitionsPart>().Styles = styles;
+            main.AddNewPart<DocumentSettingsPart>().Settings = new Settings();
+            main.Document.Save();
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>The paragraphs of the body, or of the header or footer, as saved.</summary>
+    private static XElement[] StoryParagraphs(DocxSession session, string where)
+    {
+        using var stream = new MemoryStream(session.Save(false));
+        using var doc = WordprocessingDocument.Open(stream, false);
+        var main = doc.MainDocumentPart!;
+        OpenXmlPart part = where switch { "header" => main.HeaderParts.Single(), "footer" => main.FooterParts.Single(), _ => main };
+        var root = XDocument.Load(part.GetStream()).Root!;
+        return (where == "body" ? root.Element(W + "body")! : root).Elements(W + "p").ToArray();
+    }
+
+    private static string StyledLine(DocxSession session) =>
+        session.Project().AnchorIndex.Values.First(t => t.Anchor.Kind == "p" && (session.GetAnchorInfo(t.Anchor.Id)?.TextPreview ?? "").StartsWith("Loan", StringComparison.Ordinal)).Anchor.Id;
+
+    private static string? StyleOf(XElement p) => (string?)p.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val");
+
+    public static TheoryData<string, string?, string> StyledPlaces()
+    {
+        var data = new TheoryData<string, string?, string>();
+        foreach (var (where, style) in new[] { ("body", null), ("body", "BodyText"), ("header", "Header"), ("footer", "Footer"), ("footer", null) })
+            foreach (var how in new[] { "merge", "keep", "text" })
+                data.Add(where, style, how);
+        return data;
+    }
+
+    private static EditResult Paste(DocxSession session, string id, int offset, int length, string how, params string[] lines) =>
+        how == "text" ? session.InsertPastedText(id, offset, length, string.Join("\n", lines))
+            : session.InsertHtml(id, offset, length, $"<html><body>{string.Concat(lines.Select(l => $"<p>{l}</p>"))}</body></html>",
+                new HtmlInsertOptions { Formatting = how == "keep" ? HtmlPasteFormatting.Keep : HtmlPasteFormatting.Merge });
+
+    // (dAHKxodus fork) a word pasted into a paragraph that has a style (Body Text, and every header and footer) goes into
+    // its text, as into one that has none: the style it took from there made it a paragraph of its own, and split the line.
+    [Theory]
+    [MemberData(nameof(StyledPlaces))]
+    public void PH018_OneParagraph_GoesIntoTheText_WhateverTheParagraphsStyle(string where, string? style, string how)
+    {
+        foreach (var (offset, length, expected) in new[]
+        {
+            (0, 0, "newLoan Agreement, page 1"), (5, 0, "Loan newAgreement, page 1"), (5, 9, "Loan new, page 1"),
+            (16, 0, "Loan Agreement, newpage 1"), (22, 0, "Loan Agreement, page 1new"), (0, 22, "new"),
+        })
+            foreach (var tracked in new[] { false, true })
+            {
+                if (tracked && length > 0) continue;   // (what is replaced stays, as a deletion)
+                using var session = new DocxSession(StyledFixture(where, style));
+                var count = StoryParagraphs(session, where).Length;
+                if (tracked) session.SetTrackedChanges(TrackedChangeMode.RenderInline);
+                var id = StyledLine(session);
+                var before = session.Project().Markdown;
+                var result = Paste(session, id, offset, length, how, "new");
+                Assert.True(result.Success, result.Error?.Message);
+                var paragraphs = StoryParagraphs(session, where);
+                Assert.Equal(expected, Text(paragraphs[0]));
+                Assert.Equal(count, paragraphs.Length);
+                Assert.Equal(style, StyleOf(paragraphs[0]));
+                Assert.Empty(result.Created);
+                Assert.Equal(offset + 3, result.Caret!.Offset);
+                Assert.Equal(result.Modified[0].Id, result.Caret.AnchorId);
+                Assert.True(session.Undo());
+                Assert.Equal(before, session.Project().Markdown);
+                Assert.False(session.Undo());
+            }
+    }
+
+    [Theory]
+    [MemberData(nameof(StyledPlaces))]
+    public void PH019_SeveralParagraphs_FirstAndLastJoinTheText_WhateverTheParagraphsStyle(string where, string? style, string how)
+    {
+        foreach (var (offset, expected) in new[]
+        {
+            (0, new[] { "one", "two", "threeLoan Agreement, page 1" }),
+            (5, new[] { "Loan one", "two", "threeAgreement, page 1" }),
+            (22, new[] { "Loan Agreement, page 1one", "two", "three" }),
+        })
+        {
+            using var session = new DocxSession(StyledFixture(where, style));
+            var result = Paste(session, StyledLine(session), offset, 0, how, "one", "two", "three");
+            Assert.True(result.Success, result.Error?.Message);
+            var paragraphs = StoryParagraphs(session, where).Take(3).ToArray();
+            Assert.Equal(expected, paragraphs.Select(Text).ToArray());
+            // (what stays a paragraph takes the style it lands in, but for the source's own look)
+            if (how != "keep") Assert.All(paragraphs, p => Assert.Equal(style, StyleOf(p)));
+        }
+    }
+
+    [Theory]
+    [InlineData("merge")]
+    [InlineData("text")]
+    public void PH020_AnEmptyParagraph_KeepsItsStyle_AndIsFilled(string how)
+    {
+        foreach (var lines in new[] { new[] { "one" }, new[] { "one", "two" } })
+        {
+            using var session = new DocxSession(StyledFixture("body", "BodyText"));
+            var id = StyledLine(session);
+            var emptied = session.ReplaceTextAtSpan(id, 0, 22, "");
+            Assert.True(emptied.Success);
+            var result = Paste(session, emptied.Modified[0].Id, 0, 0, how, lines);
+            Assert.True(result.Success, result.Error?.Message);
+            var paragraphs = StoryParagraphs(session, "body");
+            Assert.Equal(lines.Append("End.").ToArray(), paragraphs.Select(Text).ToArray());
+            Assert.All(paragraphs.Take(lines.Length), p => Assert.Equal("BodyText", StyleOf(p)));
+        }
+    }
+
     [Fact]
     public void PH013_BrowserCopyColors_RgbaAndFunctions_DoNotFailThePaste()
     {

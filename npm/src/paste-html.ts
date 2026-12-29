@@ -65,6 +65,7 @@ export function cleanPastedHtml(html: string, chromeSelector = ""): CleanedPaste
   const comments: Comment[] = [];
   const walker = doc.createTreeWalker(body, NodeFilter.SHOW_COMMENT);
   while (walker.nextNode()) comments.push(walker.currentNode as Comment);
+  dropSpaceAroundFragment(body, comments);
   comments.forEach((c) => c.remove());
 
   body.querySelectorAll(DROPPED_TAGS.join(",")).forEach((e) => e.remove());
@@ -294,6 +295,25 @@ function dropLayoutWhitespace(body: HTMLElement): void {
   for (const div of Array.from(body.querySelectorAll("div")).reverse()) {
     if (Array.from(div.childNodes).every((n) => isBlock(n))) div.replaceWith(...Array.from(div.childNodes));
   }
+}
+
+/**
+ * (dAHKxodus fork) On Windows the clipboard's HTML is a page with the copied part on a line of its own, between two comments:
+ * `<body>\r\n<!--StartFragment-->…<!--EndFragment-->\r\n</body>`. The line breaks around it are that page's, not the
+ * copy's: beside a copy that is all inline they were kept as spaces, so a word was pasted with one more on either side.
+ */
+function dropSpaceAroundFragment(body: HTMLElement, comments: Comment[]): void {
+  const start = comments.find((c) => /^\s*StartFragment\s*$/i.test(c.data));
+  const end = comments.filter((c) => /^\s*EndFragment\s*$/i.test(c.data)).pop();
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const drop: Text[] = [];
+  while (walker.nextNode()) {
+    const t = walker.currentNode as Text;
+    if (/[^\s]|\u00a0/.test(t.data)) continue;
+    if ((start && start.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING)
+      || (end && end.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)) drop.push(t);
+  }
+  drop.forEach((t) => t.remove());
 }
 
 /** Keep only attributes XML can carry and the converter reads; drop the rest. */

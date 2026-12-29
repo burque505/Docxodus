@@ -7,6 +7,8 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
  * bold. There a click on the second company put the caret before the tabs, so its text was typed after the first one.
  */
 
+test.describe.configure({ mode: 'parallel' });
+
 const HOST = '#tab-host';
 const B = '<w:rPr><w:b/></w:rPr>';
 const T = (text: string) => `<w:r>${B}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -17,6 +19,8 @@ const FIRST = `${T('First Signer, authorized signatory')}${TABS(1)}${T('Second S
 const LAYOUTS: Record<string, string> = {
   'after a line break': `<w:p>${FIRST}${LINE}</w:p>`,
   'in a paragraph of its own': `<w:p>${LINE}</w:p>`,
+  // (a paste there split the line, as it did in every paragraph that has a style)
+  'in a Body Text paragraph': `<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr>${LINE}</w:p>`,
   'at a tab stop': `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="5040"/></w:tabs></w:pPr>${T('Cedar Holdings LLC')}${TABS(1)}${T('Maple Harbor LLC ')}</w:p>`,
   'all in one run, after a line break': `<w:p><w:r>${B}<w:t>First Signer</w:t><w:tab/><w:t>Second Signer</w:t><w:br/><w:t>Cedar Holdings LLC</w:t><w:tab/><w:tab/><w:tab/><w:tab/><w:t xml:space="preserve">Maple Harbor LLC </w:t></w:r></w:p>`,
   'in a paragraph with a tracked insertion': `<w:p><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${T('Dated: ')}</w:ins>${T('Cedar Holdings LLC')}${TABS(2)}${T('Maple Harbor LLC ')}</w:p>`,
@@ -30,7 +34,7 @@ function docx(body: string): Uint8Array {
     '_rels/.rels': rels('d', 'officeDocument', 'word/document.xml'),
     'word/_rels/document.xml.rels': rels('s', 'styles', 'styles.xml'),
     'word/document.xml': `<w:document xmlns:w="${W_NS}"><w:body><w:p>${T('IN WITNESS WHEREOF')}</w:p>${body}<w:p>${T('The end.')}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`,
-    'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
+    'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="BodyText"><w:name w:val="Body Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="120"/></w:pPr></w:style></w:styles>`,
   }).map(([name, v]) => ({ name, data: xml(v) })));
 }
 
@@ -112,6 +116,9 @@ const clickInLastTab = async (page: Page, across: number) => {
 /** Longer than the pause after which what was typed is committed, and the paragraph drawn again. */
 const pause = (page: Page) => page.waitForTimeout(1300);
 
+/** The clipboard's HTML for `text` copied in dAHKxodus on Windows, as the program was given it. */
+const WINDOWS_COPY = (text: string) => `<html>\r\n<body>\r\n<!--StartFragment--><span style="color: rgb(0, 0, 0); font-family: &quot;Times New Roman&quot;, serif; font-size: 16px; font-weight: 400; white-space: pre-wrap; display: inline !important; float: none;">${text}</span><!--EndFragment-->\r\n</body>\r\n</html>`;
+
 /** What a person does (`right`: where the text after the tabs begins, `all`: the line's length), and the line it leaves. */
 type Edit = [name: string, act: (page: Page, right: number, all: number) => Promise<void>, left: (line: string, right: number) => string];
 /** `text` in place of the characters from `from` to `to` after the tabs (all of them without `to`). */
@@ -143,6 +150,11 @@ const EDITS: Edit[] = [
   ['a click in the left half of the last tab, typing', async (p) => { await clickInLastTab(p, 0.2); await p.keyboard.type('Xy'); }, instead('Xy', -1, -1)],
   ['a click in the right half of the last tab, typing', async (p) => { await clickInLastTab(p, 0.8); await p.keyboard.type('Xy'); }, instead('Xy', 0, 0)],
   ['its first word cut and pasted back', async (p) => { await drag(p, 0, WORD); await press(p, 'Control+x'); await p.waitForTimeout(150); await press(p, 'Control+v'); await p.waitForTimeout(150); }, (line) => line],
+  ['a word copied from it pasted at its start, typing', async (p) => { await drag(p, 0, WORD); await press(p, 'Control+c'); await clickAt(p, 'Maple', 0); await press(p, 'Control+v'); await p.waitForTimeout(150); await p.keyboard.type('Xy'); }, instead('Maple Xy', 0, 0)],
+  ['a word pasted as plain text in the first company, typing', async (p) => { await p.evaluate(() => navigator.clipboard.writeText('Hill ')); await clickAt(p, 'Cedar', 'Cedar '.length); await press(p, 'Control+v'); await p.waitForTimeout(150); await p.keyboard.type('Xy '); }, (line) => line.replace('Cedar ', 'Cedar Hill Xy ')],
+  // (as Windows has a word copied from a page: that page's line breaks came along, a space either side of the word)
+  ['a word pasted as Windows hands it over', async (p) => { await clickAt(p, 'Maple', 0); await p.evaluate((html) => (window as any).__ribbon.editor.pasteContent({ html, text: 'Hill ' }), WINDOWS_COPY('Hill ')); await p.keyboard.type('Xy'); }, instead('Hill Xy', 0, 0)],
+  ['a word pasted inside another as Windows hands it over', async (p) => { await clickAt(p, 'Maple', 2); await p.evaluate((html) => (window as any).__ribbon.editor.pasteContent({ html, text: 'Hill' }), WINDOWS_COPY('Hill')); await p.keyboard.type('Xy'); }, instead('HillXy', 2, 2)],
   ['its first word deleted, Undo', async (p) => { await drag(p, 0, WORD); await press(p, 'Delete'); await press(p, 'Control+z'); }, (line) => line],
 ];
 

@@ -188,6 +188,9 @@ export class HeaderFooterRegion {
   private readonly pageListeners = new Map<HTMLElement, (event: Event) => void>();
   /** The page showing the hint that a double-click adds a header or footer, or null. */
   private hintPage: HTMLElement | null = null;
+  /** The story whose typing is stored while its other pages still show the text before it (`storyTyped`), or null. */
+  private typedHost: HTMLElement | null = null;
+  private typedTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(bridge: HeaderFooterBridge, handle: number, callbacks: HeaderFooterRegionCallbacks) {
     this.bridge = bridge;
@@ -689,8 +692,58 @@ export class HeaderFooterRegion {
   afterStoryEdit(el: HTMLElement): void {
     const host = this.bandOf(el);
     if (!host || !this.pageRoot) return;
-    this.substituteFields(host);
+    this.substituteFields([host]);
     this.propagate(host);
+  }
+
+  /** The story paragraph `el` was drawn again in place, its page numbers as the document has them: show its page's own. */
+  afterRedraw(el: HTMLElement): void {
+    const host = this.bandOf(el);
+    if (host && this.pageRoot) this.substituteFields([host]);
+  }
+
+  /**
+   * Text typed in the story paragraph `el` was stored, and its own page left as it is (a finished word, a pause, a save, a
+   * command that then changed nothing). Its other pages show the text once the typing rests, as Word's do, or at once as
+   * the caret leaves the paragraph (`showTyped`); not at each word, as a long document has hundreds of pages to show it on.
+   */
+  storyTyped(el: HTMLElement): void {
+    const host = this.bandOf(el);
+    if (!host || !this.pageRoot) return;
+    this.typedHost = host;
+    this.typingGoesOn();
+  }
+
+  /** The typing did not rest yet: the other pages wait again. */
+  typingGoesOn(): void {
+    if (!this.typedHost) return;
+    if (this.typedTimer !== null) clearTimeout(this.typedTimer);
+    this.typedTimer = setTimeout(() => this.showTyped(), TYPING_RESTS_MS);
+  }
+
+  /** Show the typing `storyTyped` told of on the story's other pages, now. */
+  showTyped(): void {
+    const host = this.typedHost;
+    this.forgetTyped();
+    if (host && this.pageRoot?.contains(host)) this.propagate(host);
+  }
+
+  /** The caret is about to go from the open story to `area`, on another page: what was typed is stored and shown there
+   *  first. Done as the focus moved, it drew `area` again under the click, and the caret, and the typing after it, was lost.
+   *  True when that drew `area` again. */
+  private leaveFor(area: HTMLElement): boolean {
+    if (!this.activeHost || this.activeHost === area) return false;
+    const block = area.querySelector("[data-anchor]");
+    const focused = area.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && this.activeHost.contains(focused)) focused.blur();
+    this.showTyped();
+    return block !== area.querySelector("[data-anchor]");
+  }
+
+  private forgetTyped(): void {
+    if (this.typedTimer !== null) clearTimeout(this.typedTimer);
+    this.typedTimer = null;
+    this.typedHost = null;
   }
 
   // ─── page view: edit in place ────────────────────────────────────────
@@ -707,8 +760,9 @@ export class HeaderFooterRegion {
       area.setAttribute("data-hf-inert", "");
       area.title = this.text(area.classList.contains("page-footer") ? HEADER_FOOTER_TEXTS.clickFooter : HEADER_FOOTER_TEXTS.clickHeader);
       const listener = (event: Event) => {
-        if (this.pageHosts.has(area)) return; // already live — the click lands in a block
         if ((event as MouseEvent).button !== 0) return; // (a right click opens its menu, not the story)
+        // Already live: the click lands in a block, unless what was typed on another page has just drawn it again.
+        if (this.pageHosts.has(area) && !this.leaveFor(area)) return;
         event.preventDefault();
         this.editInPage(area, "point", event as MouseEvent);
       };
@@ -740,6 +794,7 @@ export class HeaderFooterRegion {
 
   /** Release a page stack (before a remount replaces it). */
   detachPages(): void {
+    this.forgetTyped();
     for (const [area, listener] of this.pageListeners) area.removeEventListener("mousedown", listener);
     this.pageListeners.clear();
     this.showHint(null);
@@ -771,6 +826,7 @@ export class HeaderFooterRegion {
    */
   private editInPage(area: HTMLElement, caret: "point" | "start", event?: MouseEvent, framed?: string): void {
     if (!this.pageRoot) return;
+    this.leaveFor(area);
     const which: BandWhich = area.getAttribute("data-hf-page") === "footer" ? "footer" : "header";
     const kind = (area.dataset.hfType as HeaderFooterKind | undefined) ?? "default";
     const page = area.closest<HTMLElement>(".page-box");
@@ -862,7 +918,7 @@ export class HeaderFooterRegion {
       this.seedStory(which, kind);
     }
     this.fillStoryBody(body, which, kind);
-    this.substituteFields(host);
+    this.substituteFields([host]);
   }
 
   /** Repaint the page story `which` (active host first, then every clone of the same story). */
@@ -871,7 +927,7 @@ export class HeaderFooterRegion {
     if (host) {
       const body = host.querySelector<HTMLElement>(":scope > [data-hf-body]");
       if (body) this.fillStoryBody(body, which, this.kindOf(which));
-      this.substituteFields(host);
+      this.substituteFields([host]);
       this.propagate(host);
       return;
     }
@@ -887,7 +943,9 @@ export class HeaderFooterRegion {
     const partUri = this.partUriFor(which, kind);
     const sourceBody = host.querySelector<HTMLElement>(":scope > [data-hf-body]");
     if (!sourceBody) return;
+    if (host === this.typedHost) this.forgetTyped();
     const sectionParts = new Map<string, string | null>();
+    const shown: HTMLElement[] = [];
     for (const area of Array.from(this.pageRoot.querySelectorAll<HTMLElement>(`.page-${which}`))) {
       if (area === host) continue;
       if ((area.dataset.hfType ?? "default") !== kind) continue;
@@ -911,29 +969,36 @@ export class HeaderFooterRegion {
         area.replaceChildren();
         for (const child of Array.from(sourceBody.children)) area.appendChild(inertClone(child as HTMLElement));
       }
-      this.substituteFields(area);
+      shown.push(area);
     }
+    this.substituteFields(shown);
   }
 
-  /** Substitute PAGE / NUMPAGES markers in a page area from the page's own numbering; the area's frames shown in it,
+  /** Substitute PAGE / NUMPAGES markers in page areas from each page's own numbering; an area's frames shown in it,
    *  in place of the copies the paginator lifted onto its page (`showFramesInArea`). */
-  private substituteFields(area: HTMLElement): void {
-    const page = area.closest<HTMLElement>(".page-box");
-    if (!page || !this.pageRoot) return;
-    showFramesInArea(area, page);
+  private substituteFields(areas: HTMLElement[]): void {
+    if (!this.pageRoot) return;
     const total = this.pageRoot.querySelectorAll(".page-box:not([data-section-filler])").length;
-    const displayed = parseInt(page.dataset.displayedPageNumber || page.dataset.pageNumber || "1", 10);
     const format = this.sectionInfo?.pageNumberFormat;
-    for (const marker of Array.from(area.querySelectorAll<HTMLElement>("[data-field]"))) {
-      const kind = marker.dataset.field;
-      if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
-      // Keep the session's cached result for the element: the editor's offset space counts THAT,
-      // not the per-page number shown here, so a later edit diffs against the right text.
-      this.callbacks.keepFieldText(marker);
-      setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format));
+    const tabbed = new Set<HTMLElement>();
+    for (const area of areas) {
+      const page = area.closest<HTMLElement>(".page-box");
+      if (!page) continue;
+      showFramesInArea(area, page);
+      const displayed = parseInt(page.dataset.displayedPageNumber || page.dataset.pageNumber || "1", 10);
+      for (const marker of Array.from(area.querySelectorAll<HTMLElement>("[data-field]"))) {
+        const kind = marker.dataset.field;
+        if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
+        // Keep the session's cached result for the element: the editor's offset space counts THAT,
+        // not the per-page number shown here, so a later edit diffs against the right text.
+        this.callbacks.keepFieldText(marker);
+        setFieldShownText(marker, formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format));
+      }
+      for (const paragraph of tabbedStoryParagraphs(area)) tabbed.add(paragraph);
     }
-    // (the story drawn here, not by the paginator: the text after its tabs kept on their lines too)
-    keepTabbedTextOnItsLine(tabbedStoryParagraphs(area));
+    // (the stories drawn here, not by the paginator: the text after their tabs kept on their lines too; every page's in
+    // one go, which lays them out once, not once a page)
+    keepTabbedTextOnItsLine(tabbed);
   }
 
   private deactivateHost(host: HTMLElement): void {
@@ -1175,6 +1240,9 @@ export class HeaderFooterRegion {
     return el;
   }
 }
+
+/** How long typing in a header or footer rests before its other pages show it. */
+const TYPING_RESTS_MS = 500;
 
 /** A presentation-only copy of a live story block for another page. */
 function inertClone(el: HTMLElement): HTMLElement {

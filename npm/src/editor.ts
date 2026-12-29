@@ -7766,6 +7766,7 @@ export class DocxEditor {
   /** Put the pages `fresh` (laid out off screen) in place of `stale`, wired as a mount wires them. */
   private splicePages(pageRoot: HTMLElement, stale: HTMLElement[], fresh: HTMLElement[],
     units: readonly RenderUnit[], indexOf: ReadonlyMap<string, number>): void {
+    this.region?.showTyped();    // (the pages that stay are not drawn again)
     this.region?.detachPages();
     const replacing = this.replacing;
     this.replacing = true;    // (a focused block going away must not commit again)
@@ -8068,6 +8069,9 @@ export class DocxEditor {
   private commitBlock(el: HTMLElement, focusTarget: EventTarget | null): void {
     try {
       this.commitBlockNow(el, focusTarget);
+      // (dAHKxodus fork) what was typed in a header or footer and stored word by word leaves nothing to commit here: its
+      // other pages show it all the same, now that the caret leaves
+      if (!this.closed && !this.replacing) this.region?.showTyped();
     } finally {
       this.reportFinishedCommit();
     }
@@ -9354,6 +9358,7 @@ export class DocxEditor {
       }
       if (result && !result.success) this.restoreBlock(el, fullId);
       else if (result?.success && elsewhere) this.notesDeleted();
+      if (result?.success) this.region?.storyTyped(el);
       return result;
     } finally {
       this.heldFailures = outer;
@@ -12557,7 +12562,8 @@ export class DocxEditor {
     const el = this.activeBlock;
     const focused = !!el && el.isConnected && el.contains(el.ownerDocument.activeElement);
     let caret: { index: number; offset: number } | null = null;
-    let story: { which: BandWhich; offset: number; text: string } | null = null;
+    let story: { which: BandWhich; page: number; offset: number; text: string } | null = null;
+    const pageBoxes = () => Array.from(this.editRoot.querySelectorAll<HTMLElement>(".page-box"));
     if (this.typingPause !== null) clearTimeout(this.typingPause); // (committed below, if anything)
     this.typingPause = null;
     // A block that took a note citation off the page, or one left active without the focus (a replacement selected), is
@@ -12568,7 +12574,7 @@ export class DocxEditor {
     if (focused && el) {
       const offset = caretOffsetIn(el) ?? 0;
       const band = this.region?.bandOf(el);
-      if (band) story = { which: this.region!.whichOf(band), offset, text: blockContentText(el) };
+      if (band) story = { which: this.region!.whichOf(band), page: pageBoxes().indexOf(band.closest<HTMLElement>(".page-box")!), offset, text: blockContentText(el) };
       else {
         const index = this.editableList().indexOf(el);
         if (index >= 0) caret = { index, offset };
@@ -12617,7 +12623,8 @@ export class DocxEditor {
     timed("undo:bands", () => this.region?.refreshAll());
     let target: HTMLElement | undefined;
     if (story) {
-      if (!this.region?.focusStory(story.which, null)) return;
+      // (on the page it was on, not the one most in view)
+      if (!this.region?.focusStory(story.which, pageBoxes()[story.page] ?? null)) return;
       const active = el?.ownerDocument.activeElement;
       target = active instanceof HTMLElement && active.isContentEditable ? active : undefined;
     } else {
@@ -12698,6 +12705,7 @@ export class DocxEditor {
     if (this.options.typingUndo !== "word" || this.closed) return;
     if (this.typingPause !== null) clearTimeout(this.typingPause);
     this.typingPause = null;
+    this.region?.typingGoesOn();
     if (ev.isComposing || !/^(insertText|deleteContent)/.test(ev.inputType)) return;
     const commitIfStillHere = (forward = false) => {
       this.typingPause = null;
@@ -12711,7 +12719,10 @@ export class DocxEditor {
       && caret !== null && caret >= 2 && !/\s/.test(text[caret - 2] ?? " ");
     // (a citation deleted is committed at once, as Word shows it: its note and the numbers after it do not wait)
     if (endsWord || lostCitation(el)) commitIfStillHere(/Forward$/.test(ev.inputType));
-    else this.typingPause = setTimeout(commitIfStillHere, 1000);
+    else this.typingPause = setTimeout(() => {
+      commitIfStillHere();
+      this.region?.showTyped();    // (a header's or footer's other pages: the typing has rested)
+    }, 1000);
   }
 
   /**
@@ -12734,6 +12745,8 @@ export class DocxEditor {
     this.placeholderSpaceToBreak(el);
     // The render of the block alone numbers its citations from 1.
     this.maybeRenumberNotes(el);
+    // (and has a header's or footer's page numbers as the document holds them, not this page's)
+    this.region?.afterRedraw(el);
     if (caret === null || el.ownerDocument.activeElement !== el) return;
     const at = Math.min(caret, blockContentText(el).length);
     placeCaretAtOffset(el, at);

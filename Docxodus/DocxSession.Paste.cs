@@ -363,11 +363,13 @@ public sealed partial class DocxSession
                 "the paste lands inside a revision or another inline container; paste before or after it", anchorId);
 
         var blocks = pasted.Blocks;
+        // (dAHKxodus fork) Told by the source, before the merge gives a plain paragraph the style it lands in: with that
+        // style it counted as a paragraph of its own, and a word pasted into Body Text, a header or a footer split the line.
+        var plain = blocks.Where(block => block.Name == W.p
+            && block.Element(W.pPr)?.Element(W.pStyle) is null && block.Element(W.pPr)?.Element(W.numPr) is null).ToHashSet();
+        bool IsPlain(XElement block) => plain.Contains(block);
         if (formatting == HtmlPasteFormatting.Merge) ApplyMergeFormatting(blocks, paragraph, offset);
         else KeepSourceFonts(blocks);
-
-        static bool IsPlain(XElement block) => block.Name == W.p
-            && block.Element(W.pPr)?.Element(W.pStyle) is null && block.Element(W.pPr)?.Element(W.numPr) is null;
         bool inline = blocks.Count == 1 && IsPlain(blocks[0]);
 
         // In the middle of the text, split first (its own undo snapshot; the transaction squashes it).
