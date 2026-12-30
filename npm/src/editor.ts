@@ -41,6 +41,7 @@ import {
   scrollPageSplit,
   splitParagraphOf,
   syncPageSplits,
+  partAt,
 } from "./page-split.js";
 import { parseSectionDimensions } from "./page-geometry.js";
 import { alignedTabParagraphs, formatPageNumber, keepTabbedTextOnItsLine, setFieldShownText } from "./page-number-format.js";
@@ -1367,8 +1368,26 @@ interface CrossBlockDragSelection {
   crossedBlockBoundary: boolean;
   /** Begun beside a cell's text, where the browser selects nothing itself: selected here from the start. */
   own?: boolean;
+  /** Begun in the left margin, where a drag takes whole lines: the first one. */
+  line?: { start: DomSelectionPoint; end: DomSelectionPoint };
   focus: DomSelectionPoint | null;
   frame: number | null;
+}
+
+/** (dAHKxodus fork) How far left of the text column a click still means the start of the line, in screen pixels; farther
+ *  out it selects the line, as measured in Word. */
+const LINE_START_REACH = 12;
+
+/** (dAHKxodus fork) A line of text a mouse point stands beside, and which side of it: over or under it (`text`), left,
+ *  right, or so far left that a click selects it (`margin`). */
+interface LineBeside {
+  block: HTMLElement;
+  side: "text" | "left" | "right" | "margin";
+  point: DomSelectionPoint;
+  start: DomSelectionPoint;
+  end: DomSelectionPoint;
+  /** Left of a table: a cell of the row there. */
+  rowCell: HTMLTableCellElement | null;
 }
 
 /** True if `block` renders as a list item (has a generated marker as its first child). */
@@ -2707,22 +2726,46 @@ function leaveTab(block: HTMLElement, x: number, y: number): void {
   const selection = block.ownerDocument.getSelection();
   const node = selection?.isCollapsed ? selection.focusNode : null;
   if (!selection || !node || !block.contains(node)) return;
+  const at = offsetBesideTab(block, { node, offset: selection.focusOffset }, x, y);
+  if (at !== null) collapseAtContentOffset(block, selection, at);
+}
+
+/** The content offset a click at (x, y) means where the browser took it for `point`: a tab's nearer side in the room it
+ *  takes, and past the tabs that end a line right of them, where the browser stops before the last. Null: `point` is right. */
+function offsetBesideTab(block: HTMLElement, point: DomSelectionPoint, x: number, y: number): number | null {
   const tabs = Array.from(block.querySelectorAll<HTMLElement>("[data-docx-tab]")).filter((tab) => !isInMarker(tab));
+  if (tabs.length === 0) return null;
   // (by the click's place first: the browser can name the tab before the one clicked. A tab's own box has no height; the
   // one around it is as high as its line, and the paragraph can have tabs on other lines)
   const all = block.getBoundingClientRect(), on = Math.max(all.top, Math.min(y, all.bottom));
-  const tab = tabs.find((t) => {
-    const room = t.getBoundingClientRect();
+  const onLine = tabs.filter((t) => {
     let line: HTMLElement = t;
     while (line !== block && line.getBoundingClientRect().height === 0) line = line.parentElement!;
     const { top, bottom } = line.getBoundingClientRect();
-    return x > room.left && x < room.right && on >= top - 2 && on <= bottom + 2;
-  }) ?? tabs.find((t) => t.contains(node));
-  if (!tab?.parentNode) return;
+    return on >= top - 2 && on <= bottom + 2;
+  });
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(tabs[0]).direction === "rtl";
+  const offsetOf = (t: HTMLElement) => contentOffsetOf(block, t.parentNode!, Array.prototype.indexOf.call(t.parentNode!.childNodes, t));
+  const under = onLine.find((t) => { const room = t.getBoundingClientRect(); return x > room.left && x < room.right; });
+  const passed = under ? undefined : onLine.filter((t) => { const room = t.getBoundingClientRect(); return rtl ? x <= room.left : x >= room.right; }).pop();
+  if (passed && offsetOf(passed) >= contentOffsetOf(block, point.node, point.offset)) return offsetOf(passed) + 1;
+  const tab = under ?? tabs.find((t) => t.contains(point.node));
+  if (!tab) return null;
   const room = tab.getBoundingClientRect();
-  const rtl = block.ownerDocument.defaultView!.getComputedStyle(tab).direction === "rtl";
-  const at = contentOffsetOf(block, tab.parentNode, Array.prototype.indexOf.call(tab.parentNode.childNodes, tab));
-  collapseAtContentOffset(block, selection, (x > (room.left + room.right) / 2) !== rtl ? at + 1 : at);
+  return (x > (room.left + room.right) / 2) !== rtl ? offsetOf(tab) + 1 : offsetOf(tab);
+}
+
+/** (dAHKxodus fork) A caret just put where a line wraps names two places, the end of that line and the start of the next,
+ *  and shows at the second: draw it at the first, as the browser does for its own click there. */
+function drawCaretAtLineEnd(block: HTMLElement, selection: Selection): void {
+  const offset = caretOffsetIn(block), text = blockContentText(block);
+  if (!offset || offset >= text.length || text[offset] === "\n" || text[offset - 1] === "\n") return;
+  const kept = selection.getRangeAt(0).cloneRange();
+  selection.modify("move", "backward", "character");
+  selection.modify("move", "forward", "lineboundary");
+  if (caretOffsetIn(block) === offset) return;
+  selection.removeAllRanges();
+  selection.addRange(kept);
 }
 
 /** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
@@ -5399,6 +5442,8 @@ export class DocxEditor {
       const at = event.target instanceof Element ? event.target : null;
       if (this.cellSel && at && this.cellSel.cells.some((cell) => cell.contains(at))) event.preventDefault();
       else this.clearCellSelection();
+      // (beside the text the caret and the selection stay as they are: the browser would drop them)
+      if (this.isBarePaper(event)) event.preventDefault();
       return;
     }
     if (event.button !== 0) return;
@@ -5435,6 +5480,7 @@ export class DocxEditor {
       this.dragSelection = { anchor: beside, origin, crossedBlockBoundary: false, own: true, focus: null, frame: null };
       return;
     }
+    if (!origin && this.pressBesideText(event)) return;
     // A list item's number is no place for the caret, and text typed after a click on it went nowhere: the caret goes to
     // the start of the item's text instead (issue #1928).
     if (origin && target instanceof Element && target.closest("[data-list-marker]")) {
@@ -5455,10 +5501,148 @@ export class DocxEditor {
     };
   };
 
-  /** The caret point a mouse event stands for: the text's under it, or in the empty part of a table
-   *  cell the nearest in that cell. */
+  /** The caret point a mouse event stands for: the text's under it, in the empty part of a table
+   *  cell the nearest in that cell, or beside the text the nearest in the line there. */
   private mousePoint(event: MouseEvent): DomSelectionPoint | null {
-    return this.pointInCell(event) ?? caretPointFromClient(document, event.clientX, event.clientY);
+    return this.pointInCell(event) ?? (this.isBarePaper(event) ? this.lineBeside(event)?.point : null)
+      ?? caretPointFromClient(document, event.clientX, event.clientY);
+  }
+
+  /**
+   * (dAHKxodus fork) Whether a mouse event is where the page shows nothing of its own: a side margin, the gray around the
+   * paper, the room between two paragraphs, beside an indented one or a table. Not a header, a footer or the margin that
+   * is theirs, a note, a text box, a cell, a scroll bar, or anything drawn on the page.
+   */
+  private isBarePaper(event: MouseEvent): boolean {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || !this.container.contains(target) || this.editableBlockOf(target)) return false;
+    if (!target.matches(".page-container, .page-box, .page-content")
+      && !target.querySelector('[data-anchor][contenteditable="true"]')) return false;
+    if (target.closest(`td, th, .page-header, .page-footer, .page-footnotes, ${TEXT_BOX_SELECTOR}`)) return false;
+    if (this.region && (this.region.contains(target) || this.region.ownsMargin(event))) return false;
+    if (target !== this.scroller()) return true;
+    const box = target.getBoundingClientRect();
+    return event.clientX < box.left + target.clientLeft + target.clientWidth && event.clientY < box.top + target.clientTop + target.clientHeight;
+  }
+
+  /**
+   * (dAHKxodus fork) A press beside the text, where the browser took the caret away and what was typed next was lost. As
+   * measured in Word: right of a line the caret goes to the line's end, just left of it to its start, between two
+   * paragraphs into the nearer one; farther left the press selects the line (a double-click the paragraph, a triple-click
+   * the document), and left of a table its row. Right of a table it goes to the end of the row's last cell, as the editor
+   * has no place after a row. With a header or footer open it changes nothing. False when the press is somewhere else.
+   */
+  private pressBesideText(event: MouseEvent): boolean {
+    if (event.defaultPrevented || !this.isBarePaper(event)) return false;
+    event.preventDefault();
+    const line = this.activeStory && this.region?.inPageMode ? null : this.lineBeside(event);
+    if (!line) return true;
+    this.clearDragSelection();
+    if (line.rowCell) {
+      const table = line.rowCell.closest("table")!, grid = new TableGrid(table), row = grid.of(line.rowCell)?.row;
+      if (row !== undefined) this.selectCellRect(grid, { r0: row, r1: row, c0: 0, c1: grid.columns - 1 });
+      return true;
+    }
+    const { block, side } = line;
+    // (as offsets too: moving the focus commits the paragraph left, which can draw blocks afresh)
+    const kept = (point: DomSelectionPoint) => ({ point, offset: contentOffsetOf(block, point.node, point.offset) });
+    const at = kept(line.point), start = kept(line.start), end = kept(line.end);
+    const unid = block.getAttribute("data-anchor");
+    if (document.activeElement !== block) block.focus({ preventScroll: true });
+    const live = block.isConnected ? block : this.editableList().find((b) => b.getAttribute("data-anchor") === unid);
+    const selection = document.getSelection();
+    if (!live || !selection) return true;
+    const now = (k: ReturnType<typeof kept>) => live === block && k.point.node.isConnected ? k.point : contentPositionIn(live, k.offset);
+    this.activeBlock = live;
+    if (side === "margin") {
+      if (event.detail >= 3 && this.storyBlocks(live).length > 1) { this.selectStory(live); return true; }
+      const whole = event.detail >= 2;
+      const from = whole ? DocxEditor.blockEdge(live, false) : now(start), to = whole ? DocxEditor.blockEdge(live, true) : now(end);
+      this.selectBetween(from, to);
+      this.dragSelection = { anchor: from, origin: live, crossedBlockBoundary: false, own: true, line: { start: from, end: to }, focus: null, frame: null };
+      return true;
+    }
+    const to = now(at);
+    if (side === "left" && at.offset === 0) placeCaretAtStart(live);
+    else {
+      selection.collapse(to.node, to.offset);
+      // (just after a tab that point is in the tab's own box, and what is typed there goes before the tab)
+      if (at.offset > 0 && blockContentText(live)[at.offset - 1] === "\t") collapseAtContentOffset(live, selection, at.offset);
+      if (side !== "text" && (side === "right") !== (getComputedStyle(live).direction === "rtl")) drawCaretAtLineEnd(live, selection);
+    }
+    const anchor = selection.focusNode ? { node: selection.focusNode, offset: selection.focusOffset } : to;
+    this.dragSelection = { anchor, origin: live, crossedBlockBoundary: false, own: true, focus: null, frame: null };
+    return true;
+  }
+
+  /** (dAHKxodus fork) The line of the body's text nearest a mouse event, on the page there in page view; left or right of
+   *  a table, the line in the first or the last cell of the row there. Null where there is no text. */
+  private lineBeside(event: MouseEvent): LineBeside | null {
+    const { clientX: x, clientY: y } = event;
+    const away = (box: { left: number; right: number; top: number; bottom: number }) =>
+      ({ dx: Math.max(box.left - x, 0, x - box.right), dy: Math.max(box.top - y, 0, y - box.bottom) });
+    const nearest = <T extends { dx: number; dy: number }>(all: T[]): T | null =>
+      all.reduce<T | null>((best, it) => !best || it.dy < best.dy || (it.dy === best.dy && it.dx < best.dx) ? it : best, null);
+    const over = event.target instanceof Element ? event.target.closest<HTMLElement>(".page-box") : null;
+    const page = !this.options.paginated ? null : over ?? nearest(Array.from(
+      this.editRoot.querySelectorAll<HTMLElement>(".page-box:not([data-section-filler])")).map((box) => ({ box, ...away(box.getBoundingClientRect()) })))?.box ?? null;
+    const content = page?.querySelector<HTMLElement>(":scope > .page-content") ?? null;
+    if (this.options.paginated && !content) return null;
+    const area = content?.getBoundingClientRect();
+    const level = area ? Math.max(area.top, Math.min(y, area.bottom)) : y;
+    const linesOf = (blocks: HTMLElement[]) => blocks.flatMap((block) => {
+      if (textBoxOf(block) || (this.outlineLayer && isOutlineHidden(block))) return [];
+      const parts = block.hasAttribute(PAGE_SPLIT_ATTRIBUTE) ? [partAt(block, level)] : Array.from(block.getClientRects());
+      return parts.filter((part) => part.height > 0).map((part) => ({ block, part, ...away(part) }));
+    });
+    const rest = page ? pageSplitRestOn(page) : null, carried = rest ? splitParagraphOf(this.editRoot, rest) : null;
+    let at = nearest(linesOf(content ? [...(carried ? [carried] : []),
+      ...Array.from(content.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))] : this.editableList()));
+    if (!at) return null;
+    let rowCell: HTMLTableCellElement | null = null;
+    let table: HTMLTableElement | null = null;
+    for (let t = at.block.closest("table"); t && this.editRoot.contains(t); t = t.parentElement?.closest("table") ?? null) table = t;
+    const sides = table?.getBoundingClientRect();
+    if (table && sides && (x < sides.left || x > sides.right)) {
+      const right = x > sides.right, height = Math.max(at.part.top, Math.min(y, at.part.bottom));
+      const cells = Array.from(table.querySelectorAll<HTMLTableCellElement>("td, th")).filter((cell) => cell.closest("table") === table)
+        .map((cell) => ({ cell, box: cell.getBoundingClientRect() })).filter(({ box }) => box.top <= height && box.bottom >= height)
+        .sort((a, b) => right ? b.box.right - a.box.right : a.box.left - b.box.left);
+      if (!right) rowCell = cells.find(({ cell }) => cell.rowSpan === 1)?.cell ?? cells[0]?.cell ?? null;
+      const last = cells[0] && nearest(linesOf(Array.from(cells[0].cell.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))));
+      if (last) at = last;
+    }
+    const { block, part } = at;
+    const inset = Math.min(4, part.height / 2), lineY = Math.max(part.top + inset, Math.min(y, part.bottom - inset));
+    const hit = (to: number): DomSelectionPoint => {
+      const point = caretPointFromClient(document, to, lineY);
+      if (!point || this.editableBlockOf(point.node) !== block || isInMarker(point.node) || beforeListNumber(block, point))
+        return DocxEditor.blockEdge(block, to > (part.left + part.right) / 2);
+      const beside = offsetBesideTab(block, point, to, lineY);
+      return beside === null ? point : contentPositionIn(block, beside);
+    };
+    const start = hit(part.left + 1), end = hit(part.right - 1);
+    // The text column: the page's, or in the continuous view the section's (its margins are padding).
+    let column: HTMLElement = content ?? block;
+    if (!content) while (column.parentElement && column !== this.editRoot && column.parentElement !== this.editRoot) column = column.parentElement;
+    const columnBox = column.getBoundingClientRect();
+    const columnLeft = columnBox.left + (parseFloat(getComputedStyle(column).paddingLeft) || 0) * (columnBox.width / (column.offsetWidth || columnBox.width || 1));
+    const side = x > part.right ? "right" : x >= part.left ? "text"
+      : !block.closest("td, th") && x < Math.min(columnLeft, part.left) - LINE_START_REACH ? "margin" : "left";
+    const point = side === "right" ? end : side === "text" ? hit(Math.max(part.left + 1, Math.min(x, part.right - 1))) : start;
+    return { block, side, point, start, end, rowCell };
+  }
+
+  /** Where a drag has got to: the text under the mouse, or, begun in the left margin, the far end of the line there; the
+   *  first line stays selected whole, whichever way the drag goes. */
+  private dragPoint(drag: CrossBlockDragSelection, event: MouseEvent): DomSelectionPoint | null {
+    const line = drag.line ? this.lineBeside(event) : null;
+    if (!drag.line || !line) return drag.line ? null : this.mousePoint(event);
+    const range = document.createRange();
+    range.setStart(drag.line.start.node, drag.line.start.offset);
+    const up = range.comparePoint(line.start.node, line.start.offset) < 0;
+    drag.anchor = up ? drag.line.end : drag.line.start;
+    return up ? line.start : line.end;
   }
 
   /** Over the empty part of a table cell (below, above or beside its paragraphs): the nearest place in
@@ -5526,9 +5710,12 @@ export class DocxEditor {
       this.clearDragSelection();
       return;
     }
-    const focus = this.mousePoint(event);
+    const focus = this.dragPoint(drag, event);
     if (!focus || isInMarker(focus.node)) return;
     const focusBlock = this.editableBlockOf(focus.node);
+    // (a hand's tremble while it clicks is no drag: the caret stays where the press put it)
+    if (drag.own && !drag.focus && !drag.line && focusBlock === drag.origin
+      && contentOffsetOf(focusBlock, focus.node, focus.offset) === contentOffsetOf(focusBlock, drag.anchor.node, drag.anchor.offset)) return;
     if (!focusBlock || this.ownerRoot(focusBlock) !== this.ownerRoot(drag.origin)) return;
     if (focusBlock !== drag.origin) drag.crossedBlockBoundary = true;
     if (!drag.crossedBlockBoundary) {
@@ -5562,7 +5749,7 @@ export class DocxEditor {
     } else if (!drag.crossedBlockBoundary) {
       if (drag.own && drag.focus) setSelectionBetween(drag.anchor, drag.focus);
     } else {
-      const focus = this.mousePoint(event);
+      const focus = this.dragPoint(drag, event);
       const focusBlock = focus ? this.editableBlockOf(focus.node) : null;
       if (focus && focusBlock && this.ownerRoot(focusBlock) === this.ownerRoot(drag.origin)) {
         event.preventDefault();

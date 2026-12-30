@@ -612,6 +612,11 @@ export class HeaderFooterRegion {
     };
   }
 
+  /** Whether a mouse point is in a page's top or bottom margin, which this region takes the press of. */
+  ownsMargin(at: MarginPoint): boolean {
+    return this.marginAt(at) !== null;
+  }
+
   /** The page margin at a mouse point, over its header or footer or the empty paper around it, or null. */
   private marginAt(at: MarginPoint): { which: BandWhich; page: HTMLElement } | null {
     const target = at.target instanceof Element ? at.target : null;
