@@ -566,6 +566,7 @@ internal static class DocxSessionOps
             RenderTrackedChanges = o.RenderTrackedChanges,
             StampAnchors = true,
             StampReferenceFields = o.ReferenceFields,
+            StampContentControls = o.ContentControls,
             MarkPageBreaks = o.PageBreaks,
             CommentRenderMode = o.Comments ? (int)CommentRenderMode.Inline : -1,
             CommentCssClassPrefix = EditorCommentCssPrefix,
@@ -624,6 +625,7 @@ internal static class DocxSessionOps
             StampPageNumberFields = o.Paginated,
             StampPageNumberFieldsInRunningStories = true,
             StampReferenceFields = o.ReferenceFields,
+            StampContentControls = o.ContentControls,
             MarkPageBreaks = o.PageBreaks,
             // Page view also changes how a block itself renders — an anchored picture or text
             // box is positioned absolutely inside its page box — so a block re-rendered into
@@ -801,18 +803,22 @@ internal static class DocxSessionOps
     }
 
     /// <summary><paramref name="deletedTextSide"/> places a zero-length insertion beside content that
-    /// takes no room in the offsets (see <see cref="DeletedTextSide"/>); null keeps the engine's own placement.</summary>
+    /// takes no room in the offsets (see <see cref="DeletedTextSide"/>); null keeps the engine's own placement.
+    /// <paramref name="contentControlId"/> names the content control the text goes into or beside, empty for none
+    /// (<see cref="DocxSession.ReplaceTextAtSpan(string, int, int, string, DeletedTextSide?, string?)"/>); null leaves that
+    /// to the offset.</summary>
     public static string ReplaceTextAtSpan(int handle, string anchorId, int spanStart, int spanLength,
-        string replace, MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null) =>
+        string replace, MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null,
+        string? contentControlId = null) =>
         Mutate(handle, preconditions, anchorId,
-            s => deletedTextSide is { } side
-                ? s.ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, side)
-                : s.ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace));
+            s => s.ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, deletedTextSide, contentControlId));
 
     public static string ReplaceTextAtSpanWithFormat(int handle, string anchorId, int spanStart, int spanLength,
-        string replace, FormatOp? format, MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null) =>
+        string replace, FormatOp? format, MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null,
+        string? contentControlId = null) =>
         Mutate(handle, preconditions, anchorId,
-            s => s.ReplaceTextAtSpanWithFormat(anchorId, spanStart, spanLength, replace, format ?? new FormatOp(), deletedTextSide));
+            s => s.ReplaceTextAtSpanWithFormat(anchorId, spanStart, spanLength, replace, format ?? new FormatOp(), deletedTextSide,
+                contentControlId));
 
     /// <summary>
     /// Bracket-aware variant of <see cref="ReplaceTextAtSpan"/>. Parses the brackets out

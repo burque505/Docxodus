@@ -160,11 +160,13 @@ internal static partial class Dispatcher
             Handle(args), Str(args, "anchorId"), Str(args, "find"), Str(args, "replace"), ParseReplaceOptions(args)),
         "replace_text_at_span" => DocxSessionOps.ReplaceTextAtSpan(
             Handle(args), Str(args, "anchorId"), Int(args, "spanStart"), Int(args, "spanLength"), Str(args, "replace"),
-            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide"))),
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide")),
+            contentControlId: OptStr(args, "contentControlId")),
         "replace_text_at_span_with_format" => DocxSessionOps.ReplaceTextAtSpanWithFormat(
             Handle(args), Str(args, "anchorId"), Int(args, "spanStart"), Int(args, "spanLength"),
             Str(args, "replace"), ParseFormatOp(args, "format"),
-            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide"))),
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide")),
+            contentControlId: OptStr(args, "contentControlId")),
         "replace_inner" => DocxSessionOps.ReplaceInner(
             Handle(args), Str(args, "matchText"), Str(args, "anchorId"),
             Int(args, "spanStart"), Int(args, "spanLength"), Str(args, "newInner")),

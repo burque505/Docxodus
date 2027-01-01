@@ -37,6 +37,9 @@ internal sealed record EditorRenderOptions
     /// <summary>Mark REF / PAGEREF / NOTEREF results with <c>data-field</c> (and their target
     /// bookmark) so the editor keeps each cross-reference whole and can follow it.</summary>
     public bool ReferenceFields { get; init; }
+    /// <summary>Mark the text of content controls with <c>data-sdt</c>, the controls it is in, and
+    /// <c>data-sdt-kind</c>, so the editor knows where each one starts and ends and what it allows.</summary>
+    public bool ContentControls { get; init; }
     /// <summary>Mark page breaks with <c>data-docx-page-break</c> in a render that does not
     /// paginate, so the editor's continuous view can find where pages start.</summary>
     public bool PageBreaks { get; init; }
@@ -822,6 +825,7 @@ internal static class DocxSessionJson
         var revisionAuthor = TryGetString(root, "revisionAuthor", null);
         bool persistAnchorIds = TryGetBool(root, "persistAnchorIds", false);
         bool smartQuotes = TryGetBool(root, "smartQuotes", false);
+        bool maintainContentControls = TryGetBool(root, "maintainContentControls", false);
         bool emitMarkdownPatch = TryGetBool(root, "emitMarkdownPatch", true);
         bool captureInitialProjection = TryGetBool(root, "captureInitialProjection", true);
         bool warmAnchorIndex = TryGetBool(root, "warmAnchorIndex", false);
@@ -840,6 +844,8 @@ internal static class DocxSessionJson
                 ? ParseRevisionIdentities(identities) : null,
             PersistAnchorIds = persistAnchorIds,
             SmartQuotes = smartQuotes,
+            MaintainContentControls = maintainContentControls,
+            NeighboringRevisionsAsOne = TryGetBool(root, "neighboringRevisionsAsOne", false),
             EmitMarkdownPatch = emitMarkdownPatch,
             CaptureInitialProjection = captureInitialProjection,
             WarmAnchorIndex = warmAnchorIndex,
@@ -1049,6 +1055,7 @@ internal static class DocxSessionJson
             Comments = TryGetBoolNullable(root, "comments") ?? options.Comments,
             StampAnchors = TryGetBoolNullable(root, "stampAnchors") ?? options.StampAnchors,
             ReferenceFields = TryGetBoolNullable(root, "referenceFields") ?? options.ReferenceFields,
+            ContentControls = TryGetBoolNullable(root, "contentControls") ?? options.ContentControls,
             PageBreaks = TryGetBoolNullable(root, "pageBreaks") ?? options.PageBreaks,
         };
     }
@@ -1752,6 +1759,11 @@ internal static class DocxSessionJson
         sb.Append(",\"created\":"); AppendAnchorArray(sb, r.Created);
         sb.Append(",\"removed\":"); AppendAnchorArray(sb, r.Removed);
         sb.Append(",\"modified\":"); AppendAnchorArray(sb, r.Modified);
+        if (r.SettledBlocks.Count > 0)
+        {
+            sb.Append(",\"settledBlocks\":");
+            AppendAnchorArray(sb, r.SettledBlocks);
+        }
         if (r.TableAnchors is not null)
         {
             sb.Append(",\"tableAnchors\":");
@@ -2179,8 +2191,10 @@ internal static class DocxSessionJson
               .Append(",\"canMutate\":").Append(control.CanMutate ? "true" : "false")
               .Append(",\"canDetachTargetBinding\":").Append(control.CanDetachTargetBinding ? "true" : "false");
             AppendString(sb, "unsupportedReason", control.UnsupportedReason);
-            sb.Append(",\"text\":").Append(JsonString(control.Text))
-              .Append(",\"itemValues\":");
+            sb.Append(",\"text\":").Append(JsonString(control.Text));
+            AppendString(sb, "dateValue", control.DateValue);
+            AppendString(sb, "dateText", control.DateText);
+            sb.Append(",\"itemValues\":");
             AppendStringArray(sb, control.ItemValues);
             sb.Append(",\"nestedControlAnchorIds\":");
             AppendStringArray(sb, control.NestedControlAnchorIds);

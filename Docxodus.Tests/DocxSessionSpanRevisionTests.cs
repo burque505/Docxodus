@@ -486,6 +486,56 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal("\"Fee \" ins:Alex[\"amo\"] ins:Pat[\"XY\"] ins:Alex[\"unt\"] \" due\"", Shape(session, p));
     }
 
+    // (dAHKxodus fork) As in Word: the insertion says all of the new text.
+    [Theory]
+    [InlineData(4, 0)]    // in plain text
+    [InlineData(4, 2)]    // over struck text
+    [InlineData(1, 0)]    // inside a run
+    public void Tracked_FormattedTextTyped_HasNoFormatChangeOfItsOwn(int start, int length)
+    {
+        var (session, p) = Open(TrackedChangeMode.RenderInline, "Pat", Run("Fee "), Run("amount", bold: true), Run(" due"));
+
+        Assert.True(session.ReplaceTextAtSpanWithFormat(p, start, length, "X", new FormatOp { Italic = true }).Success);
+        Assert.True(session.ReplaceTextAtSpanWithFormat(p, start + 1, 0, "Y", new FormatOp { Bold = false, Italic = false }).Success);
+
+        var xml = XElement.Parse(session.Raw.GetXml(p));
+        Assert.Empty(xml.Descendants(W.rPrChange));
+        Assert.Equal("XY", string.Concat(xml.Descendants(W.ins).Select(i => i.Value)));
+        Assert.Equal("X", string.Concat(session.GetFormatting(p)!.Runs.Where(r => r.Effective.Italic is true).Select(r => r.Text)));
+        Assert.Equal("Fee amount due", Rejected(session));
+    }
+
+    // (dAHKxodus fork) As in Word: text typed right after struck text goes on in its formatting, before it in that of the
+    // text there.
+    [Theory]
+    [InlineData(DeletedTextSide.After, false)]
+    [InlineData(DeletedTextSide.Before, true)]
+    public void Tracked_TextTypedBesideStruckText_TakesTheFormattingBeforeIt(DeletedTextSide side, bool bold)
+    {
+        var (session, p) = Open(TrackedChangeMode.RenderInline, "Pat", Run("Rent", bold: true), Run(" is due."));
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 3, "").Success);
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", side).Success);
+
+        Assert.Equal("RentX due.", Accepted(session));
+        Assert.Equal(bold, session.GetFormatting(p)!.Runs.Single(r => r.Text.Contains('X')).Effective.Bold is true);
+        Assert.Equal("Rent is due.", Rejected(session));
+    }
+
+    // (dAHKxodus fork) A format change in the text it goes in is not the new text's; one to other text still is a change.
+    [Fact]
+    public void Tracked_FormattedTextTypedInOwnReformattedInsertion_DoesNotTakeItsFormatChange()
+    {
+        var (session, p) = Open(TrackedChangeMode.RenderInline, "Pat", FeeAmountDue("Pat", twoRuns: false));
+        Assert.True(session.ApplyFormat(p, new CharSpan(4, 6), new FormatOp { Bold = true }).Success);
+
+        Assert.True(session.ReplaceTextAtSpanWithFormat(p, 7, 0, "XY", new FormatOp { Italic = true }).Success);
+
+        var runs = XElement.Parse(session.Raw.GetXml(p)).Descendants(W.r).ToList();
+        Assert.Equal(new[] { "amo", "unt" }, runs.Where(r => r.Descendants(W.rPrChange).Any()).Select(r => r.Value));
+        Assert.NotNull(runs.Single(r => r.Value == "XY").Element(W.rPr)?.Element(W.i));
+    }
+
     [Fact]
     public void Control_TrackedTextAtTheEndOfAnotherAuthorsInsertion_IsASiblingInsertion()
     {

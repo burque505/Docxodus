@@ -2921,6 +2921,10 @@ class ContentControlInfo:
     #: Per-operation support, including nested-policy variants of a fill when the target
     #: contains nested controls and the session's tracked-change mode.
     operations: tuple[ContentControlOperationSupport, ...] = ()
+    #: The day a date control stands for, as yyyy-MM-dd; None for one with no day set, and for other controls.
+    date_value: str | None = None
+    #: That day in the control's own format and language.
+    date_text: str | None = None
 
     @classmethod
     def _from_wire(cls, d: Mapping[str, Any]) -> "ContentControlInfo":
@@ -2944,6 +2948,7 @@ class ContentControlInfo:
             operations=tuple(
                 ContentControlOperationSupport._from_wire(entry) for entry in d.get("operations", ())
             ),
+            date_value=d.get("dateValue"), date_text=d.get("dateText"),
         )
 
 
@@ -3829,6 +3834,9 @@ class EditResult:
     hyperlink_id: str | None = None
     bookmark_name: str | None = None
     image_id: str | None = None
+    #: Paragraphs changed beside the edit itself to keep content controls in order
+    #: (``DocxSessionSettings.maintain_content_controls``).
+    settled_blocks: tuple[Anchor, ...] = ()
 
     @classmethod
     def _from_wire(cls, d: Mapping[str, Any]) -> "EditResult":
@@ -3847,6 +3855,7 @@ class EditResult:
             hyperlink_id=d.get("hyperlinkId"),
             bookmark_name=d.get("bookmarkName"),
             image_id=d.get("imageId"),
+            settled_blocks=tuple(Anchor._from_wire(a) for a in d.get("settledBlocks", ())),
         )
 
 
@@ -5338,6 +5347,13 @@ class DocxSessionSettings:
     revision_identities: Sequence[RevisionIdentity] | None = None
     persist_anchor_ids: bool = False
     smart_quotes: bool = False
+    #: Leave content controls as the desktop word processor would after an edit of the text in or
+    #: around them: placeholders, dates, stored values and the other controls showing them, locks.
+    #: ``EditResult.settled_blocks`` names the other paragraphs changed for that.
+    maintain_content_controls: bool = False
+    #: List an author's neighboring marks of one kind as one revision whatever their dates, as the
+    #: desktop word processor counts, accepts and rejects them.
+    neighboring_revisions_as_one: bool = False
     #: Capture the initial projection for ``get_diff`` and retain exact opening
     #: package bytes for ``get_semantic_changes``. Disable to avoid both costs.
     capture_initial_projection: bool = True
@@ -5357,6 +5373,8 @@ class DocxSessionSettings:
             "trackedChanges": self.tracked_changes.value,
             "persistAnchorIds": self.persist_anchor_ids,
             "smartQuotes": self.smart_quotes,
+            "maintainContentControls": self.maintain_content_controls,
+            "neighboringRevisionsAsOne": self.neighboring_revisions_as_one,
             "captureInitialProjection": self.capture_initial_projection,
             "captureDeliveryEvidence": self.capture_delivery_evidence,
         }

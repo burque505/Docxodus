@@ -124,7 +124,7 @@ public sealed partial class DocxSession
                 UpdatePageReferences(body, inRange, update);
                 UpdateReferences(body, inRange, update);
             }
-            if (update.Changed) InvalidateProjectionCache();
+            if (update.Changed) InvalidateProjectionCache(controls: ControlUpkeep.SettleOnly);
             foreach (var toc in ScanFields(body).Where(f => f.Kind == "TOC" && f.StartsIn(inRange)).ToList())
                 RebuildTableOfContents(body, toc, update);
             RebuildTablesOfAuthorities(body, inRange, update);
@@ -136,7 +136,7 @@ public sealed partial class DocxSession
             }
 
             if (!update.Changed) return new EditResult { Success = true };
-            InvalidateProjectionCache();
+            InvalidateProjectionCache(controls: ControlUpkeep.SettleOnly);
             var anchors = BodyAnchors();
             Anchor[] Anchors(IEnumerable<XElement> paragraphs) => paragraphs.Distinct()
                 .Where(p => p.Ancestors(W.body).Any()).Select(p => AnchorIn(anchors, p)).OfType<Anchor>().ToArray();
@@ -705,7 +705,7 @@ public sealed partial class DocxSession
         foreach (var p in region.Paragraphs)
             if (!keepsClosing || !ReferenceEquals(p, last)) p.Remove();
 
-        InvalidateProjectionCache();
+        InvalidateProjectionCache(controls: ControlUpkeep.SettleOnly);
         foreach (var p in built) update.Created.Add(p);
         if (keepsClosing) update.Modified.Add(last);
         return begin;

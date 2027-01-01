@@ -2108,9 +2108,11 @@ export interface DocxodusWasmExports {
     Grep: (handle: number, pattern: string, optionsJson: string) => string;
     GrepCrossBlock: (handle: number, pattern: string, optionsJson: string) => string;
     ReplaceTextRange: (handle: number, anchor: string, find: string, replace: string, optionsJson: string) => string;
-    /** `deletedTextSide`: "before" | "after" | "" (see {@link DeletedTextSide}); an engine older than issue #1290 ignores it. */
-    ReplaceTextAtSpan: (handle: number, anchor: string, spanStart: number, spanLength: number, replace: string, deletedTextSide?: string) => string;
-    ReplaceTextAtSpanWithFormat?: (handle: number, anchor: string, spanStart: number, spanLength: number, replace: string, formatJson: string, deletedTextSide?: string) => string;
+    /** `deletedTextSide`: "before" | "after" | "" (see {@link DeletedTextSide}); an engine older than issue #1290 ignores it.
+     *  `contentControlId`: the content control the text goes into, "" for none of those in the paragraph, or "after " or
+     *  "before " and the control it goes beside; left out, the offset decides. */
+    ReplaceTextAtSpan: (handle: number, anchor: string, spanStart: number, spanLength: number, replace: string, deletedTextSide?: string, contentControlId?: string) => string;
+    ReplaceTextAtSpanWithFormat?: (handle: number, anchor: string, spanStart: number, spanLength: number, replace: string, formatJson: string, deletedTextSide?: string, contentControlId?: string) => string;
     ReplaceInner: (
       handle: number,
       matchText: string,
@@ -2522,6 +2524,10 @@ export interface EditResult {
   caret?: { anchorId: string; offset: number };
   /** Set by `setStyle` with the id of the style created or changed. */
   styleId?: string;
+  /** The paragraphs that changed beside what the edit was asked for, to keep the document's content controls in order
+   *  ({@link DocxSessionSettings.maintainContentControls}): with the edited paragraph among them when its text or
+   *  formatting is no longer what was typed. Absent when there are none. */
+  settledBlocks?: AnchorRef[];
 }
 
 export type HyperlinkKind = "external" | "internal";
@@ -2752,6 +2758,11 @@ export interface ContentControlInfo {
   canDetachTargetBinding: boolean;
   unsupportedReason?: string;
   text: string;
+  /** The day a date control stands for, as yyyy-MM-dd; absent for one with no day set, and for other controls. */
+  dateValue?: string;
+  /** That day in the control's own format and language, which is what the control shows once its text is not being typed
+   *  any more. */
+  dateText?: string;
   itemValues: string[];
   /** Anchors of the controls nested anywhere inside this control's payload, in story order. */
   nestedControlAnchorIds: string[];
@@ -3357,6 +3368,13 @@ export interface EditorRenderOptions {
   /** Wrap REF / PAGEREF / NOTEREF results in `data-field` spans that name their bookmark
    *  (`data-field-target`), so an editor can keep each reference whole and follow it. Default false. */
   referenceFields?: boolean;
+  /** Mark the text of content controls: `data-sdt` on its span is the ids of the controls it is in, outermost first,
+   *  and `data-sdt-kind`, for each, its kind and flags joined by dots (`text`, `rich`, `date`, `list`, `combo`, `check`,
+   *  `picture`, `repeat`, `item`, `group`, `other`; `hint` while it shows its placeholder, `multi` for several lines,
+   *  `locked` for content that cannot be changed, `kept` for a control that cannot be deleted, `block` for one around
+   *  the paragraph). An empty list item whose mark has formatting then has a placeholder in that formatting, as other
+   *  empty paragraphs do, for the text typed there. */
+  contentControls?: boolean;
 }
 
 /** Options for `DocxSession.insertTable`. */
@@ -3610,6 +3628,19 @@ export interface DocxSessionSettings {
    * straight-quoted text adjacent to surrounding already-curly text. Default false.
    */
   smartQuotes?: boolean;
+  /**
+   * When true, an edit of the text in or around a content control leaves the control as the desktop word processor
+   * would: text replaces a shown placeholder and an emptied control shows it again, a date control reads its date, the
+   * value a control is bound to is stored and shown in every other control bound to it, and an edit its lock or kind
+   * does not allow is refused. {@link EditResult.settledBlocks} names the other paragraphs changed for that. Default false.
+   */
+  maintainContentControls?: boolean;
+  /**
+   * When true, `listRevisions` gives an author's neighboring marks of one kind as one revision whatever their dates, as
+   * the desktop word processor counts, accepts and rejects them: text typed with pauses, a paragraph added after it, an
+   * added row with the text typed in it. Default false: marks of different dates are revisions of their own.
+   */
+  neighboringRevisionsAsOne?: boolean;
   /**
    * When false, mutation EditResults omit the markdown patch and skip the per-op
    * scope re-projection that builds it — the fast path for clients that re-render

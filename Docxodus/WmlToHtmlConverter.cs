@@ -246,6 +246,15 @@ namespace Docxodus
         public bool StampReferenceFields;
 
         /// <summary>
+        /// If true, the text of a content control (<c>w:sdt</c>) carries which controls it is in: <c>data-sdt</c> on the
+        /// run's span, the controls' ids outermost first, and <c>data-sdt-kind</c>, for each its kind and what it allows
+        /// (see <see cref="Internal.ContentControlMarks"/>). An empty list item whose mark has formatting of its own then has
+        /// the placeholder other empty paragraphs have, in that formatting, for the text typed there. For an editor. Default
+        /// false: the output is unchanged.
+        /// </summary>
+        public bool StampContentControls;
+
+        /// <summary>
         /// If true, a page break (<c>w:br w:type="page"</c>) rendered outside paginated mode, where it
         /// is a line break like any other, also carries <c>data-docx-page-break="true"</c>, so an
         /// editor showing the document as one flow can still find where its pages start. Default
@@ -438,6 +447,7 @@ namespace Docxodus
             IncludeCommentMetadata = true;
             StampPageNumberFields = false;
             StampReferenceFields = false;
+            StampContentControls = false;
             MarkPageBreaks = false;
             RenderPagination = PaginationMode.None;
             PaginationScale = 1.0;
@@ -485,6 +495,7 @@ namespace Docxodus
             IncludeCommentMetadata = htmlConverterSettings.IncludeCommentMetadata;
             StampPageNumberFields = htmlConverterSettings.StampPageNumberFields;
             StampReferenceFields = htmlConverterSettings.StampReferenceFields;
+            StampContentControls = htmlConverterSettings.StampContentControls;
             MarkPageBreaks = htmlConverterSettings.MarkPageBreaks;
             RenderPagination = htmlConverterSettings.RenderPagination;
             PaginationScale = htmlConverterSettings.PaginationScale;
@@ -619,6 +630,15 @@ namespace Docxodus
         public bool StampReferenceFields;
 
         /// <summary>
+        /// If true, the text of a content control (<c>w:sdt</c>) carries which controls it is in: <c>data-sdt</c> on the
+        /// run's span, the controls' ids outermost first, and <c>data-sdt-kind</c>, for each its kind and what it allows
+        /// (see <see cref="Internal.ContentControlMarks"/>). An empty list item whose mark has formatting of its own then has
+        /// the placeholder other empty paragraphs have, in that formatting, for the text typed there. For an editor. Default
+        /// false: the output is unchanged.
+        /// </summary>
+        public bool StampContentControls;
+
+        /// <summary>
         /// If true, a page break (<c>w:br w:type="page"</c>) rendered outside paginated mode, where it
         /// is a line break like any other, also carries <c>data-docx-page-break="true"</c>, so an
         /// editor showing the document as one flow can still find where its pages start. Default
@@ -740,6 +760,7 @@ namespace Docxodus
             IncludeCommentMetadata = true;
             StampPageNumberFields = false;
             StampReferenceFields = false;
+            StampContentControls = false;
             MarkPageBreaks = false;
             RenderPagination = PaginationMode.None;
             PaginationScale = 1.0;
@@ -1219,11 +1240,30 @@ namespace Docxodus
             }
         }
 
+        private static readonly XName FormattedEmptyParagraphAttribute = XNamespace.Get("urn:docxodus:rendering") + "formattedEmptyParagraph";
+
+        /// <summary>Note on each paragraph without a run that its mark has formatting of its own, which assembly mixes with that
+        /// of its styles.</summary>
+        private static void MarkFormattedEmptyParagraphs(WordprocessingDocument wordDoc)
+        {
+            foreach (var part in wordDoc.ContentParts())
+            foreach (var paragraph in part.GetXDocument().Descendants(W.p))
+                if (!paragraph.Descendants(W.r).Any() && DocxSession.FormatOfMark(paragraph) != null)
+                    paragraph.SetAttributeValue(FormattedEmptyParagraphAttribute, true);
+        }
+
         private static readonly XName IgnoreFitText = XNamespace.Get("urn:docxodus:rendering") + "ignoreFitText";
 
-        internal static void StampFitTextExclusions(XElement source, XElement clone)
+        private static readonly XName ControlMarks = XNamespace.Get("urn:docxodus:rendering") + "contentControls";
+        private static readonly XName ContentControlsAttribute = PtOpenXml.pt + "ContentControls";
+
+        /// <param name="markControls">Note on each run in a content control which controls it is in
+        /// (<see cref="WmlToHtmlConverterSettings.StampContentControls"/>).</param>
+        internal static void StampFitTextExclusions(XElement source, XElement clone, bool markControls)
         {
             var insideControl = source.AncestorsAndSelf(W.sdt).Any();
+            var around = markControls ? Internal.ContentControlMarks.Around(source) : [];
+            var marks = new Dictionary<XElement, string?>(ReferenceEqualityComparer.Instance);
             foreach (var run in clone.DescendantsAndSelf(W.r).Where(r => insideControl || r.Ancestors(W.sdt).Any()))
             {
                 var props = run.Element(W.rPr);
@@ -1231,6 +1271,11 @@ namespace Docxodus
                 // Properties survive run splitting and prevent merging with an
                 // otherwise identically formatted fitted neighbor outside the control.
                 if (props.Element(IgnoreFitText) == null) props.Add(new XElement(IgnoreFitText));
+                // (one marked before its block was cloned out of its controls keeps that mark)
+                if (!markControls || props.Element(ControlMarks) != null) continue;
+                if (!marks.TryGetValue(run.Parent ?? run, out var mark))
+                    marks[run.Parent ?? run] = mark = Internal.ContentControlMarks.Of(run, around);
+                if (mark != null) props.Add(new XElement(ControlMarks, mark));
             }
         }
 
@@ -1244,6 +1289,11 @@ namespace Docxodus
                 foreach (var marker in exclusions)
                 {
                     marker.Parent!.Element(W.fitText)?.Remove();
+                    if (marker.Parent.Element(ControlMarks) is { } controls)
+                    {
+                        marker.Parent.Parent!.SetAttributeValue(ContentControlsAttribute, controls.Value);
+                        controls.Remove();
+                    }
                     marker.Remove();
                 }
                 // Removing controls should not split ordinary prose. Restore only merges
@@ -1361,7 +1411,7 @@ namespace Docxodus
             // Word ignores fitText inside content controls. Preserve that boundary
             // before the simplifier removes the controls, including inherited fitText.
             foreach (var part in wordDoc.ContentParts())
-                StampFitTextExclusions(part.GetXDocument().Root!, part.GetXDocument().Root!);
+                StampFitTextExclusions(part.GetXDocument().Root!, part.GetXDocument().Root!, htmlConverterSettings.StampContentControls);
 
             SimplifyMarkupSettings simplifyMarkupSettings = new SimplifyMarkupSettings
             {
@@ -1387,6 +1437,7 @@ namespace Docxodus
                 && htmlConverterSettings.RenderFootnotesAndEndnotes)
                 AddImpliedFootnoteSeparators(wordDoc);
             MarkStructuralTableEndParagraphs(wordDoc);
+            if (htmlConverterSettings.StampContentControls) MarkFormattedEmptyParagraphs(wordDoc);
             ResolveTableIndentInputs(wordDoc);
             UnwrapLegacyHeaderFooterObjects(wordDoc);
             ResolveRubySizes(wordDoc);
@@ -7569,7 +7620,9 @@ namespace Docxodus
                 var rowIns = trPr?.Element(W.ins);
                 var rowDel = trPr?.Element(W.del);
 
-                if (settings.ShowInsertionsAndDeletions && rowIns != null)
+                // A row one author added and another deleted is both, and reads as deleted, as in Word: its class says both,
+                // the deletion last, and the metadata tells of the deletion.
+                if (settings.ShowInsertionsAndDeletions && rowIns != null && rowDel == null)
                 {
                     var className = (settings.RevisionCssClassPrefix ?? "rev-") + "row-ins";
                     htmlRow.Add(new XAttribute("class", className));
@@ -7586,8 +7639,9 @@ namespace Docxodus
                 }
                 else if (settings.ShowInsertionsAndDeletions && rowDel != null)
                 {
-                    var className = (settings.RevisionCssClassPrefix ?? "rev-") + "row-del";
-                    htmlRow.Add(new XAttribute("class", className));
+                    var rowPrefix = settings.RevisionCssClassPrefix ?? "rev-";
+                    var className = rowPrefix + "row-del";
+                    htmlRow.Add(new XAttribute("class", rowIns != null ? rowPrefix + "row-ins " + className : className));
 
                     if (settings.IncludeRevisionMetadata)
                     {
@@ -9419,13 +9473,15 @@ namespace Docxodus
             XEntity? runEndMark;
             DetermineRunMarks(run, rPr, style, out runStartMark, out runEndMark);
 
-            if (style.Any() || langAttribute != null || runStartMark != null || isListMarker)
+            var controlMarks = (string?)run.Attribute(ContentControlsAttribute);
+            if (style.Any() || langAttribute != null || runStartMark != null || isListMarker || controlMarks != null)
             {
                 style.AddIfMissing("margin", "0");
                 style.AddIfMissing("padding", "0");
                 var xe = new XElement(Xhtml.span,
                     paragraphHasExactLineHeight ? new XAttribute("data-docx-exact-run", "true") : null,
                     isListMarker ? new XAttribute("data-list-marker", "true") : null,
+                    Internal.ContentControlMarks.Attributes(controlMarks),
                     langAttribute,
                     runStartMark,
                     content,
@@ -11707,6 +11763,14 @@ namespace Docxodus
                         element.Elements().Where(e => e.Name != W.pPr).SelectMany(e => InFlowDescendantsAndSelf(e))
                             .Any(e => e.Name == W.br && (string?)e.Attribute(W.type) == "page"
                                 && e.Ancestors(W.p).FirstOrDefault() == element));
+                    // (dAHKxodus fork) A list item shows its number, so it needs no placeholder for its line. For an editor,
+                    // one whose mark has formatting gets it all the same: text typed there takes that formatting.
+                    if (hasContent && element.Attribute(FormattedEmptyParagraphAttribute) != null
+                        && element.Descendants(W.r).All(r => r.Attribute(PtOpenXml.ListItemRun) != null))
+                        return new XElement(element.Name,
+                            element.Attributes().Where(a => a.Name != FormattedEmptyParagraphAttribute),
+                            element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, paginated, math)),
+                            new XElement(W.r, element.Elements(W.pPr).Elements(W.rPr), new XElement(W.t, "\u00A0")));
                     // Structural paragraphs get a one-twip minimum box in ConvertParagraph.
                     // A full-size placeholder would extend beyond it and trip export clipping checks.
                     var sectionMark = hasContent == false && IsSectionMarkOnly(element);

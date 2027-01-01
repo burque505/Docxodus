@@ -320,8 +320,8 @@ test.describe('Placeholder spaces and the document\'s own spaces (issue #1940)',
     await page.keyboard.type('abc ');
     await page.keyboard.press('Shift+Enter');
     await page.keyboard.type('d');
-    // (The text typed after the break is not italic: the browser types it outside the italic run, as on main.)
-    expect(await saved(page)).toEqual({ paragraphs: ['Before', '_abc _|d', 'After'], refused: 0 });
+    // (dAHKxodus fork: the text typed after the break is italic too, as the paragraph's mark is and as Word has it.)
+    expect(await saved(page)).toEqual({ paragraphs: ['Before', '_abc |d_', 'After'], refused: 0 });
   });
 
   test('a space typed at the end of an empty paragraph whose mark is bold stays bold, once', async ({ page }) => {

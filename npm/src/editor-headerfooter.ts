@@ -27,6 +27,7 @@
  * page 1 with no footer.
  */
 
+import { CONTROL_HERE_ATTRIBUTE } from "./content-controls.js";
 import { formatPageNumber, keepTabbedTextOnItsLine, setFieldShownText, tabbedStoryParagraphs } from "./page-number-format.js";
 import type { HeaderFooterKind, NumberFormat } from "./types.js";
 
@@ -161,7 +162,7 @@ const KIND_LABELS: Record<HeaderFooterKind, { header: string; footer: string }> 
 /** Attributes the editor stamps on live story blocks and that a page clone must not carry. */
 const LIVE_BLOCK_ATTRS = [
   "contenteditable", "data-anchor", "data-hf-anchor", "data-hf-adopted", "data-hf-focused",
-  "data-committed-text", "data-render-sig", "tabindex",
+  "data-committed-text", "data-render-sig", "tabindex", CONTROL_HERE_ATTRIBUTE,
 ];
 
 export class HeaderFooterRegion {
@@ -731,6 +732,25 @@ export class HeaderFooterRegion {
     const host = this.typedHost;
     this.forgetTyped();
     if (host && this.pageRoot?.contains(host)) this.propagate(host);
+  }
+
+  /**
+   * The paragraph `anchorId` of a story not open changed: a content control in it shows the same value as one just typed
+   * into. Every page that shows it as the paginator drew it shows its new text, each with its own page numbers.
+   */
+  storyChanged(anchorId: string): void {
+    const shown = Array.from(this.pageRoot?.querySelectorAll<HTMLElement>(`[data-source-anchor-id="${CSS.escape(anchorId)}"]`) ?? []);
+    const fresh = shown.length > 0 ? this.callbacks.renderBlock(anchorId) : null;
+    if (!fresh) return;
+    const numbers = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('[data-field="PAGE"], [data-field="NUMPAGES"]'));
+    const tabbed = new Set<HTMLElement>();
+    for (const el of shown) {
+      const own = numbers(el);
+      el.replaceChildren(...Array.from(inertClone(fresh).childNodes));
+      numbers(el).forEach((number, i) => { if (own[i]?.dataset.field === number.dataset.field) number.replaceWith(own[i]); });
+      for (const paragraph of tabbedStoryParagraphs(el.closest<HTMLElement>(".page-header, .page-footer") ?? el)) tabbed.add(paragraph);
+    }
+    keepTabbedTextOnItsLine(tabbed);
   }
 
   /** The caret is about to go from the open story to `area`, on another page: what was typed is stored and shown there

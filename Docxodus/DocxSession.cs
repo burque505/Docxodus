@@ -1245,7 +1245,7 @@ public sealed partial class DocxSession : IDisposable
             }
             part.PutXDocument();
         }
-        if (removed > 0) InvalidateProjectionCache();
+        if (removed > 0) InvalidateProjectionCache(controls: ControlUpkeep.SettleOnly);
         else _ = _history.PopForUndo();
         return new CompactResult { RunsRemoved = removed };
     }
@@ -1345,8 +1345,10 @@ public sealed partial class DocxSession : IDisposable
     /// must not have it swept out from under a restore.
     /// </para>
     /// </remarks>
-    internal void InvalidateProjectionCache(bool sweepOrphanedImages = true)
+    internal void InvalidateProjectionCache(bool sweepOrphanedImages = true, ControlUpkeep controls = ControlUpkeep.Settle)
     {
+        // Before anything reads the edited tree: upkeep is part of the edit, and may refuse it.
+        if (_settings.MaintainContentControls) KeepControls(controls);
         if (sweepOrphanedImages)
             SweepOrphanedStoryImageRelationships();
         MarkProjectionStale();
@@ -1441,6 +1443,11 @@ public sealed partial class DocxSession : IDisposable
 
         internal long? LastFormatRevisionTicks { get; init; }
 
+        /// <summary>The parts whose values content controls show, by URI, as they were: only those content-control upkeep
+        /// has written by then. One it wrote later is given back what it held before
+        /// (<see cref="_storesBeforeWrite"/>).</summary>
+        internal IReadOnlyDictionary<string, PartSnapshot>? Stores { get; init; }
+
         /// <summary>
         /// Approximate retained heap this snapshot holds alone — its package bytes, for a package
         /// checkpoint — for the undo ring's memory budget. Everything an XML snapshot holds is
@@ -1457,7 +1464,7 @@ public sealed partial class DocxSession : IDisposable
             get
             {
                 foreach (var image in ImageParts) yield return (image.Bytes, image.Bytes.Length);
-                foreach (var part in Parts)
+                foreach (var part in Stores is null ? Parts : Parts.Concat(Stores.Values))
                     foreach (var payload in part.Payloads) yield return payload;
             }
         }
@@ -1475,6 +1482,7 @@ public sealed partial class DocxSession : IDisposable
             // Take, which attaches the part's change tracker first.
             Internal.PartDepthWatch.Attach(part);
         }
+        if (_settings.MaintainContentControls) WatchControls();
 
         var hyperlinkRelationships = new System.Collections.Generic.List<(string, string, string, bool)>();
         var imageParts = new System.Collections.Generic.List<(string, string, byte[])>();
@@ -1498,7 +1506,7 @@ public sealed partial class DocxSession : IDisposable
                 linkedImageRelationships.Add((owner.PartUri, relationship.Id, relationship.Uri.OriginalString));
         }
         return new DocumentSnapshot(_version, parts, CapturePartRelationships(parts), hyperlinkRelationships, imageParts,
-            imageRelationships, linkedImageRelationships);
+            imageRelationships, linkedImageRelationships) { Stores = CaptureStores() };
     }
 
     /// <summary>
@@ -1661,6 +1669,8 @@ public sealed partial class DocxSession : IDisposable
         // next use. Seeding only ever raises the counter, so this can never hand out an id
         // that is already live.
         _revisionCounterSeeded = false;
+        // (its trees are other trees: what their controls hold is read again before the next edit)
+        _controlWatches.Clear();
         if (snapshot.RevisionCounter is { } revisionCounter)
             _revisionCounter = revisionCounter;
         if (snapshot.LastFormatRevisionTicks is { } formatTicks)
@@ -1700,6 +1710,7 @@ public sealed partial class DocxSession : IDisposable
             // reuses this one rather than copying the whole part again.
             xml.MaterializeInto(part, flushToStream: !flushedBySave.Contains(uri));
         }
+        RestoreStores(snapshot);
 
         // Recreate optional parts at their recorded URIs before restoring owner-local links and
         // images. A fresh SDK-assigned filename would make later snapshots miss the same part.
@@ -2182,10 +2193,13 @@ public sealed partial class DocxSession : IDisposable
     /// Marks a whole table as a tracked deletion: every row gets a <c>w:trPr/w:del</c>
     /// marker (Word's row-deletion convention — there is no table-level "delete" markup),
     /// and every paragraph inside every cell is treated like
-    /// <see cref="MarkParagraphAsTrackedDeleted"/>. Nested tables recurse.
+    /// <see cref="MarkParagraphAsTrackedDeleted"/>. Nested tables recurse. A row that is wholly the
+    /// author's own insertion goes, unless the whole table is: its caller removes that one, or keeps it
+    /// as marked rows where something must stay.
     /// </summary>
     private void MarkTableAsTrackedDeleted(XElement table, RevisionStamp stamp)
     {
+        foreach (var row in OwnRowsToRemove(table, stamp.Author)) row.Remove();
         foreach (var row in WordprocessingMLUtil.TableRows(table).ToList())
         {
             MarkRowAsTrackedRevision(row, inserted: false, stamp.Author, stamp.Date, markContent: false);
@@ -2244,7 +2258,8 @@ public sealed partial class DocxSession : IDisposable
         }
         if (child.Name == W.tbl)
         {
-            MarkTableAsTrackedDeleted(child, stamp);
+            if (child.Parent!.Name == W.tc && IsWhollyOwnInsertedTable(child, stamp.Author)) child.Remove();
+            else MarkTableAsTrackedDeleted(child, stamp);
             return;
         }
         if (child.Name == W.sdt || child.Name == W.customXml)

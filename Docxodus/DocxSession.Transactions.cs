@@ -100,9 +100,8 @@ public sealed partial class DocxSession
             // Refuse before the mutation runs, so a corrupted session reports SessionCorrupted even
             // from an op whose own result cannot say so (undo/redo answer only true or false).
             var error = MutationRefusal() ?? EvaluatePreconditions(preconditions);
-            return error is null
-                ? mutation(this)
-                : new EditResult { Success = false, Error = error };
+            return error is not null ? new EditResult { Success = false, Error = error }
+                : _settings.MaintainContentControls ? WithSettledBlocks(mutation) : mutation(this);
         }
     }
 
@@ -754,6 +753,8 @@ public sealed partial class DocxSession
             RevisionAuthor = _settings.RevisionAuthor,
             PersistAnchorIds = _settings.PersistAnchorIds,
             SmartQuotes = _settings.SmartQuotes,
+            MaintainContentControls = _settings.MaintainContentControls,
+            NeighboringRevisionsAsOne = _settings.NeighboringRevisionsAsOne,
             EmitMarkdownPatch = _settings.EmitMarkdownPatch,
             CaptureInitialProjection = _settings.CaptureInitialProjection,
             ProjectionSettings = new WmlToMarkdownConverterSettings

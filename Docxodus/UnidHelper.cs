@@ -189,7 +189,11 @@ internal static class UnidHelper
                     && string.Equals(ContentSignature(preceding), signature, StringComparison.Ordinal))
                     duplicateIndex++;
             }
-            parentUnid = DeriveUnid(parentUnid, current.Name.LocalName, signature, duplicateIndex);
+            string derived;
+            do derived = DeriveUnid(parentUnid, current.Name.LocalName, signature, duplicateIndex++);
+            while ((current.Ancestors(W.p).FirstOrDefault()?.Descendants() ?? current.Parent!.Elements())
+                .Any(e => (string?)e.Attribute(PtOpenXml.Unid) == derived));
+            parentUnid = derived;
         }
 
         return parentUnid;
@@ -236,6 +240,25 @@ internal static class UnidHelper
     }
 
     /// <summary>
+    /// Drop the Unids that <paramref name="arrivals"/>, about to join <paramref name="paragraph"/> from another paragraph,
+    /// share with an element there: the next assignment gives them their own. A paragraph's Unids differ only from each
+    /// other, and a run keeps its own when a split moves it on, so the same text put again where that run was gets the same
+    /// one there; joined again, an edit of the one went to the other.
+    /// </summary>
+    internal static void KeepDistinct(XElement paragraph, IEnumerable<XNode> arrivals)
+    {
+        var taken = UnidsOf(paragraph.Descendants());
+        foreach (var arrival in arrivals.OfType<XElement>()) Walk(arrival);
+
+        void Walk(XElement e)
+        {
+            if (e.Attribute(PtOpenXml.Unid) is { } unid && taken.Contains(unid.Value)) unid.Remove();
+            // (a text box's paragraphs are paragraphs of their own)
+            if (e.Name != W.txbxContent) foreach (var child in e.Elements()) Walk(child);
+        }
+    }
+
+    /// <summary>
     /// Content hash of an element's full subtree — names, attributes (minus the
     /// <c>PtOpenXml.Unid</c> bookkeeping) and text — for change DETECTION, not identity.
     /// In-session a block element keeps its Unid attribute across edits (ops rebuild
@@ -277,9 +300,27 @@ internal static class UnidHelper
 
     // ─── Deterministic derivation internals ──────────────────────────────
 
+    private static readonly HashSet<string> NoUnids = new();
+
+    private static HashSet<string> UnidsOf(IEnumerable<XElement> elements)
+    {
+        HashSet<string>? unids = null;
+        foreach (var e in elements)
+            if ((string?)e.Attribute(PtOpenXml.Unid) is { } unid) (unids ??= new(StringComparer.Ordinal)).Add(unid);
+        return unids ?? NoUnids;
+    }
+
+    /// <remarks>
+    /// A derived Unid that an element of the same paragraph (outside one, a sibling) already has is passed over. An element
+    /// keeps its Unid while an edit changes its content or puts it in another container, so one made later with the content
+    /// the first had when its Unid was derived would get the same Unid: a run opened as "End", grown to "The End" by typing
+    /// and cut again by typing between the words, left two runs with one Unid, and an edit of one of them went to the other.
+    /// </remarks>
+    /// <param name="paragraph">The Unids the paragraph around <paramref name="parent"/> had before this walk, whose own
+    /// differ from each other; null outside a paragraph.</param>
     private static void AssignDescendantsDeterministic(
         XElement parent, string parentUnid, HashSet<XElement> live, Dictionary<string, string> sigCache,
-        bool prune)
+        bool prune, HashSet<string>? paragraph = null)
     {
         // Signature/dup-index bookkeeping is only needed when THIS parent has a child
         // to assign — for fully-assigned parents (the overwhelming majority after the
@@ -291,6 +332,8 @@ internal static class UnidHelper
             if (c.Attribute(PtOpenXml.Unid) == null) { anyMissing = true; break; }
         }
 
+        if (parent.Name == W.p) paragraph = UnidsOf(parent.Descendants());
+        var taken = anyMissing ? paragraph ?? UnidsOf(parent.Elements()) : NoUnids;
         var dup = anyMissing ? new Dictionary<(string Tag, string Sig), int>() : null;
         foreach (var child in parent.Elements())
         {
@@ -300,9 +343,11 @@ internal static class UnidHelper
                 var sig = ContentSignature(child, sigCache);
                 var key = (child.Name.LocalName, sig);
                 dup!.TryGetValue(key, out var dupIndex);
-                dup[key] = dupIndex + 1;
-                child.Add(new XAttribute(PtOpenXml.Unid,
-                    DeriveUnid(rootSeed: parentUnid, tag: child.Name.LocalName, sig: sig, dupIndex: dupIndex)));
+                string unid;
+                do unid = DeriveUnid(rootSeed: parentUnid, tag: child.Name.LocalName, sig: sig, dupIndex: dupIndex++);
+                while (taken.Contains(unid));
+                dup[key] = dupIndex;
+                child.Add(new XAttribute(PtOpenXml.Unid, unid));
             }
             else if (anyMissing)
             {
@@ -323,7 +368,7 @@ internal static class UnidHelper
             if (live.Contains(child))
             {
                 var childUnid = (string)child.Attribute(PtOpenXml.Unid)!;
-                AssignDescendantsDeterministic(child, childUnid, live, sigCache, prune);
+                AssignDescendantsDeterministic(child, childUnid, live, sigCache, prune, paragraph);
             }
         }
     }

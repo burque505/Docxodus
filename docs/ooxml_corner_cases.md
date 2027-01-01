@@ -1615,6 +1615,29 @@ stateless `RevisionProcessor` reverses `w:del` only under `w:p`, `w:hyperlink`, 
 deletions are written per run inside their carriers and never as `w:del > w:sdt` or under
 `w:customXml`.
 
+### Deleting a row a tracked change added (dAHKxodus fork)
+
+The same holds for table rows. Measured in Word 16.0.20625 with changes tracked, reading the document's XML after each
+deletion (`w:trPr/w:ins` marks a row added, `w:trPr/w:del` one deleted):
+
+| The row deleted | What Word leaves |
+|---|---|
+| An old one | `w:del` in `w:trPr`, on the text and on the paragraph marks |
+| The author's own new one, empty or with the author's text, added today or before | Nothing: the row is gone |
+| Someone else's new one | `w:ins` and `w:del` in `w:trPr`, on the text and on the paragraph marks. The author's own text in it goes. |
+| An old one and the author's own new one, selected together | The old one marked, the new one gone |
+| All rows of a table that is the author's own insertion, or that table | No table |
+| A table with the author's own new row in it | The old rows marked, the new one gone |
+| The author's own new one with text in it that is not the author's insertion | The row is gone, and that text, struck, is put in the next row's first cell |
+
+Docxodus does as Word (`DeleteTableRow`, `DeleteBlock` on the table, `DeleteRange`), except in the last case: it marks
+the row deleted, beside its `w:ins`, and moves no text into another row. So it does where the row holds a comment, or a
+bookmark something else in the document refers to. A row with both marks is drawn as deleted, with both classes
+(`rev-row-ins rev-row-del`) and the deletion's author and date.
+
+Code: `DocxSession.IsWhollyOwnInsertedRow`. Tests: `Docxodus.Tests/DocxSessionOwnInsertedRowTests.cs`,
+`npm/tests/fork-tracked-rows.spec.ts`.
+
 ## Office Math: revision wrappers nested inside `m:r` are invalid, and the engine preserves them
 
 **Status:** Deliberate — not repaired (decided 2026-09-02, issue #642)
@@ -6749,9 +6772,9 @@ Reproducer (authored for this entry, LibreOffice 25.8.7.3, `soffice --headless -
 | same bound controls, no custom XML part | unverified | cached text | cached text |
 
 Analysis: LibreOffice resolves the binding against the store when the part exists and falls back
-to the cached runs when it does not. Word may likewise refresh a bound control from its custom XML
-part when it opens the document; that was not verified here. Docxodus does
-not evaluate data bindings anywhere: the projection, `Grep` and the HTML render all read the cached
+to the cached runs when it does not. Word shows the stored value too when it opens the document
+("Typing in content controls" below). Docxodus does
+not evaluate data bindings when it reads: the projection, `Grep` and the HTML render all read the cached
 content, so they show the same value, though a bound control whose store disagrees with its cache can
 render differently in LibreOffice. (They are not identical strings in every shape: `Grep`'s flat text
 also counts a text box anchored inside a control's run, which the projection keeps out of the
@@ -10516,3 +10539,212 @@ Text before a tab that a break ends a line of is now laid out in normal flow, as
 (`ConvertLinkTabs`), and the aligned-segment path (`ConvertAlignedTabRuns`) leaves a run holding a break to these paths.
 In the editor, the box put the last character of the paragraph on its first line, so ArrowDown from that line took it for
 the paragraph's last and went on to the next paragraph.
+
+## Typing in content controls (dAHKxodus fork)
+
+What Word does when a person types, deletes and moves the caret in and beside a content control. None of it is in
+ECMA-376. Measured in Word 16.0.20625 with real keys and clicks on small documents of this shape, reading the document's
+XML and the selection after each step:
+
+```xml
+<w:p><w:r><w:t xml:space="preserve">Sold to </w:t></w:r>
+  <w:sdt><w:sdtPr><w:rPr><w:b/></w:rPr><w:id w:val="1"/>
+      <w:placeholder><w:docPart w:val="NamePrompt"/></w:placeholder><w:text/></w:sdtPr>
+    <w:sdtContent><w:r><w:rPr><w:i/></w:rPr><w:t>Ada Lovelace</w:t></w:r></w:sdtContent></w:sdt>
+  <w:r><w:t xml:space="preserve"> of Paris.</w:t></w:r></w:p>
+```
+
+"In" and "beside" below are places in the XML: in `w:sdtContent`, or next to the `w:sdt`. On the screen they are the same
+place.
+
+**The caret at an edge**
+
+| | Word |
+|---|---|
+| A click near an edge, on either side of it | In the control. Between two controls side by side, the side clicked decides. |
+| A click far right of a line the control ends; End or Home where it ends or starts the paragraph | In the control |
+| An arrow key | One more stop at each edge: in the control, then beside it |
+| Right at the end of the paragraph before one that starts with a control | Beside the control first, then in it. Left is the mirror of it. |
+| Double-click on the control's last word | The word, without the space after the control |
+
+**Deleting**
+
+| | Word |
+|---|---|
+| All its text, by any key | The control stays, empty, and the next text goes in |
+| Backspace in an empty control | The control goes. One around a paragraph leaves the empty paragraph. |
+| Leaving an empty control | It shows its placeholder |
+| Backspace just after a control, Delete just before one | Selects what it holds; the same key again empties it |
+| Backspace first in it, Delete last in it | Nothing |
+| Ctrl+Backspace, Ctrl+Delete | Stop at the edge |
+
+**A selection, deleted or typed over**
+
+| The selection | What is left | Typed text goes |
+|---|---|---|
+| All the control holds | The control, empty | In it |
+| Past both ends | No control | Where it was |
+| From before the control to its end | The control, empty | Before it |
+| From its start to past it | The control, empty | In it |
+| From before it to its middle | The control with the rest | Before it |
+| From its middle to past it | The control with the rest | After it |
+| From in it to the text of a later paragraph | The control with the rest | In it; after it when it is bound |
+| From in it into a control of a later paragraph | The text, no longer in a control, and the other control with its rest | Between them |
+
+**Placeholders and formatting**
+
+| | Word |
+|---|---|
+| The caret put in a placeholder | Selects all of it; an arrow key selects it, and the next one passes it |
+| Text typed or pasted | Replaces all of it. A single space counts as text. |
+| Delete | Empties the control; Backspace then deletes it |
+| The formatting of text that replaces a placeholder, or typed after all was deleted | `w:sdtPr/w:rPr` alone. So too for an item picked from a list and a date written again. |
+| Typed over text selected in the control | That text's formatting |
+| Typed first in the control, or just after it | `w:sdtPr/w:rPr` |
+| Typed last in the control | The formatting of the text before it |
+| The placeholder shown again | The first paragraph of the building block `w:placeholder` names, with `w:showingPlcHdr`. A control that names none shows five spaces. |
+
+**Locks and kinds**
+
+| | Word |
+|---|---|
+| `sdtLocked` | Its text can be changed and emptied; a deletion past both ends is refused |
+| `contentLocked` | Its text cannot be changed; the control can be deleted with the text around it |
+| `sdtContentLocked` | Neither |
+| `w:group`, with a `w:lock` or without | As `contentLocked` for its own text. A control in it that is not locked stays open; Backspace does not delete it. |
+| Drop-down list | Takes no typed text. A combo box takes any. |
+| Check box | Takes no typed text; a click or the space bar turns it |
+| Enter or Shift+Enter in plain text, or in formatted text in a paragraph | Nothing. With `w:multiLine` a `w:br`. |
+| Tab in plain text, a date, a list or a locked control, in a table too | To the next control, what it holds selected; after the last to the first |
+| Tab in formatted text | A tab |
+| `w:temporary` | The control goes with the first edit, its text stays |
+
+**Dates**, when the caret leaves the control: a day typed out in full is written again in the control's format
+(`1/15/2027` becomes `January 15, 2027`) and stored in `w:fullDate` as `2027-01-15T00:00:00Z`. Other words stay, and
+`w:fullDate` goes. An emptied control keeps its old `w:fullDate`.
+
+**Bound values.** The value and the other controls bound to it change when the caret leaves the control; one Undo takes back
+all of it. What is stored:
+
+| Control | Stored |
+|---|---|
+| Plain text | The text; line breaks as line feeds |
+| Date, `w:storeMappedDataAs` `dateTime`, `date`, `text` | `2027-01-15T00:00:00`, `2027-01-15`, the text |
+| Drop-down list, combo box | The item's `w:value`; text that is no item as typed |
+| Check box | `true`, `false` |
+| Formatted text (`w15:dataBinding`) | A package with the content as its document, written as one XML text |
+| One that shows its placeholder | The empty string |
+
+On opening a document the stored value wins over the text in the control.
+
+**With changes tracked** a placeholder replaced leaves only an insertion. A control whose whole text is deleted keeps it
+struck, shows no placeholder, and stores the empty string. The other controls with the value get their old text struck
+and the new inserted. A control deleted past both ends stands between `w:customXmlDelRangeStart` and `w:customXmlDelRangeEnd`,
+its text in `w:del`; the stored value stays.
+
+Struck text stays in its place, so with changes tracked the rules for a selection are others:
+
+| The selection | Typed text, and the caret after Delete | The caret after Backspace |
+|---|---|---|
+| All the control holds | In it, after the struck text | The same |
+| Any other in one paragraph | Where the selection ends, after the struck text: in the control it ends in, or outside | Where the selection starts |
+| Over several paragraphs | The same, so in the last paragraph | The same |
+
+**Find and Replace All** changes ordinary text and the text of controls that are not locked. It leaves placeholders, locked
+content and drop-down lists.
+
+Docxodus follows these rules in a session that maintains controls
+([Maintained controls](architecture/native_content_controls.md#maintained-controls)), and in its editor. It differs in a few:
+
+- An emptied control shows its placeholder at once, selected, not only when the caret leaves it.
+- A bound value is stored, and shown elsewhere, with each pause in typing.
+- An emptied control loses its `w:fullDate` when it is typed in again without a day, not before, as in Word; with changes
+  tracked a typed date stays as it was typed.
+- Text deleted from the middle of one paragraph's control to the middle of the next paragraph's joins the two paragraphs
+  and keeps both controls. Word keeps the paragraphs apart and unwraps the first control.
+- Text typed over a selection that starts in a control and ends in a later paragraph goes after the control, bound or not;
+  with changes tracked it goes after the struck text of the first paragraph, not of the last.
+- A whole paragraph deleted with changes tracked has its controls in `w:del`, a form Word reads as its own.
+- A check box takes no click yet, and a list no pick.
+
+Not measured: Shift+Tab in a control (in ordinary text it types a tab), and several paragraphs pasted into a control in a
+paragraph.
+
+Code: `Docxodus/DocxSession.ControlUpkeep.cs`, `Docxodus/Internal/ContentControlDateText.cs`,
+`Docxodus/Internal/StoredValuePath.cs`, `npm/src/content-controls.ts`. Tests:
+`Docxodus.Tests/DocxSessionMaintainedControlTests.cs`, `npm/tests/fork-content-controls.spec.ts`.
+
+## Text typed in an empty paragraph (dAHKxodus fork)
+
+An empty paragraph has no run, but its mark can have formatting (`w:pPr/w:rPr`): a blank line in a larger size, a bold line
+to be filled in. Measured in Word 16.0.20625, two spaces and two letters typed in one, reading the text's formatting after:
+
+| The mark has | The text gets |
+|---|---|
+| Bold, a size, a color, an underline, a highlight, a character style | The same |
+| Hidden | Hidden |
+
+It is the same with changes tracked and in a list item, and the spaces typed first stay. The paragraph Enter makes after bold
+text gets its look from the mark of the one before: where only the text was bold and not the mark, the next line is plain.
+
+Docxodus does as Word (`ReplaceTextAtSpan` in a paragraph with no text), but for a hidden mark: the text is not hidden, so
+that what is typed can be seen. The marks of tracked changes in it (`w:ins`, `w:del`, `w:rPrChange`) are not taken over.
+
+Spaces that are all a line holds, or that end it, are text to Word: Backspace after them and Delete before them take one, and
+only where none is left on that side is the line joined to its neighbor.
+
+Code: `DocxSession.FormatOfMark`. Tests: `Docxodus.Tests/DocxSessionEmptyParagraphFormatTests.cs`,
+`npm/tests/fork-empty-paragraphs.spec.ts`.
+
+## Formatting with nothing selected (dAHKxodus fork)
+
+Measured in Word 16.0.20625 with real keys ("When selecting, automatically select entire word" off; with it on, a caret
+inside a word formats the word). `{b}` is bold from there on, `{}` plain, `¶` the paragraph's mark; the text is
+"Rent is due.", the caret after "Rent" or at the end.
+
+| Keys | After "Rent" | At the end |
+|---|---|---|
+| Ctrl+B, x | `Rent{b}x{} is due.¶` | `Rent is due.{b}x¶` |
+| Ctrl+B, Ctrl+B, x | `Rentx is due.¶` | `Rent is due.x¶` |
+| Ctrl+B, Left, Right, x | `Rentx is due.¶` | `Rent is due.x{b}¶` |
+| Ctrl+B, x, Left, Right, y | `Rent{b}xy{} is due.¶` | `Rent is due.{b}xy¶` |
+| Ctrl+B, Backspace, x | | `Rent is duex{b}¶` |
+| Ctrl+B, Delete, x | `Rentxis due.¶` | |
+| Ctrl+B, x, Backspace, z | `Rent{b}z{} is due.¶` | |
+| Ctrl+B, Enter, x | `Rent{b}¶ / {b}x{} is due.¶` | `Rent is due.{b}¶ / {b}x¶` |
+| Ctrl+B, x, Enter, z | `Rent{b}x¶ / {b}z{} is due.¶` | `Rent is due.{b}x¶ / {b}z¶` |
+| Ctrl+B, Tab, x | `Rent{b}\tx{} is due.¶` | |
+| q, Ctrl+B, Ctrl+Z, x | `Rentx is due.¶` | `Rent is due.qx¶` |
+
+So no text already there changes: the look waits at the caret for what is typed next, and goes with the caret. At a
+paragraph's end, and in an empty paragraph, its mark (`w:pPr/w:rPr`) takes the look at once, an undo step of its own (and,
+with changes tracked, a change); inside the text it is no step, and Undo takes back what came before it. In or at the end of
+bold text Ctrl+B is for plain text. It is the same in a table, a heading, a list, a link and a content control, a plain-text one too.
+
+Code: `npm/src/typing-look.ts`, `DocxEditor.formatNext` (`formatAtCaret: "typing"`), `DocxSession.ApplyFormatToMark`. Tests:
+`npm/tests/fork-format-at-caret.spec.ts`, `Docxodus.Tests/DocxSessionEmptyParagraphFormatTests.cs`.
+
+## Neighboring changes of different dates (dAHKxodus fork)
+
+Every tracked change has a date to the second or the minute, so text typed over a while with changes tracked is a row of
+`w:ins` with different dates. Word 16.0.20625 counts them by place and author, not by date (`Revisions.Count`):
+
+| Marks | Word counts |
+|---|---|
+| Two insertions, or two deletions, of one author, minutes or days apart | 1 |
+| The same, one bold, or a bookmark between them | 1 |
+| Typed over Enter (text, the added paragraph mark, text) | 1 |
+| Several added paragraphs, empty ones too | 1 |
+| Two neighboring runs made bold | 1 |
+| An added row, with text typed in its cells later | 1 |
+| Two added rows, or two deleted rows | 1 |
+| Two authors; other text between; a deletion beside an insertion | Each its own |
+| The end of a paragraph and the start of the next, its mark unchanged | 2 |
+| Typed in two neighboring cells | 2 |
+| Beside a content control or a link, one in it and one outside | Each its own |
+
+Docxodus does so with `DocxSessionSettings.NeighboringRevisionsAsOne`. Two cases differ: an empty run between two insertions
+parts them here, and an added row that holds text of someone else is 2, then 1 once that text is accepted (in Word 1, then 1).
+
+Code: `Docxodus/Internal/RevisionOps.cs`. Tests: `Docxodus.Tests/DocxSessionNeighboringRevisionsTests.cs`,
+`npm/tests/fork-review-count.spec.ts`.

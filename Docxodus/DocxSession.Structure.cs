@@ -1655,6 +1655,7 @@ public sealed partial class DocxSession
             // order — runs, hyperlinks, sdts, fldSimples, bookmarkStart/End, comment
             // range markers, etc. The old implementation only moved direct <w:r>
             // children which silently discarded everything else.
+            UnidHelper.KeepDistinct(firstEl, secondEl.Elements().Where(e => e.Name != W.pPr));
             foreach (var child in secondEl.Elements().ToList())
             {
                 if (child.Name == W.pPr) continue; // other properties come from the first

@@ -791,12 +791,12 @@ public sealed partial class DocxSession
         return BuildRevisionRegistry(parts);
     }
 
-    private static Internal.RevisionRegistry BuildRevisionRegistry(
+    private Internal.RevisionRegistry BuildRevisionRegistry(
         IReadOnlyList<(OpenXmlPart Part, XElement Root, string Scope)> parts)
     {
         var registry = Internal.RevisionRegistry.Build(parts.Select(p =>
             new Internal.RevisionRegistry.Part(
-                p.Part.Uri.ToString(), p.Scope, p.Root)).ToList());
+                p.Part.Uri.ToString(), p.Scope, p.Root)).ToList(), _settings.NeighboringRevisionsAsOne);
         foreach (var group in registry.Entries.Where(group => group.Scope is
                      "glossary" or "stylesWithEffects" or "glossaryStyles"
                      or "glossaryStylesWithEffects" or "glossaryNumbering"))

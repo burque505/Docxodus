@@ -118,6 +118,14 @@ public sealed record ContentControlInfo
     public bool CanDetachTargetBinding { get; init; }
     public string? UnsupportedReason { get; init; }
     public string Text { get; init; } = string.Empty;
+
+    /// <summary>The day a date control stands for, as yyyy-MM-dd; null for one with no day set, and for other controls.</summary>
+    public string? DateValue { get; init; }
+
+    /// <summary>That day in the control's own format and language, which is what the control shows once its text is not
+    /// being typed any more.</summary>
+    public string? DateText { get; init; }
+
     public IReadOnlyList<string> ItemValues { get; init; } = Array.Empty<string>();
 
     /// <summary>Anchors of the controls nested anywhere inside this control's payload, in story order.</summary>
@@ -227,8 +235,8 @@ public sealed partial class DocxSession
                 checkbox.AddFirst(checkedElement);
             }
             checkedElement.SetAttributeValue(ContentControlW14 + "val", isChecked ? "1" : "0");
-            ReplaceControlWithPlainText(candidate.Element, glyph, stateFont);
-        });
+            ReplaceControlWithPlainText(candidate.Element, glyph, stateFont, _settings.MaintainContentControls);
+        }, setsState: true);
     }
 
     public EditResult SetContentControlDate(string anchorId, DateTimeOffset value,
@@ -249,8 +257,8 @@ public sealed partial class DocxSession
         return MutateContentControl(candidate, options, () =>
         {
             date.SetAttributeValue(W.fullDate, day + "T00:00:00Z");
-            ReplaceControlWithPlainText(candidate.Element, shown);
-        });
+            ReplaceControlWithPlainText(candidate.Element, shown, inOwnFormat: _settings.MaintainContentControls);
+        }, setsState: true);
     }
 
     public EditResult SelectContentControlItem(string anchorId, string value,
@@ -280,8 +288,8 @@ public sealed partial class DocxSession
         return MutateContentControl(candidate, options, () =>
         {
             list.SetAttributeValue(W.lastValue, selectedValue);
-            ReplaceControlWithPlainText(candidate.Element, display);
-        });
+            ReplaceControlWithPlainText(candidate.Element, display, inOwnFormat: _settings.MaintainContentControls);
+        }, setsState: true);
     }
 
     public EditResult FillContentControlPicture(string anchorId, byte[] imageBytes,
@@ -1011,7 +1019,10 @@ public sealed partial class DocxSession
 
     private EditResult? ValidateEffectiveLocks(ContentControlCandidate candidate, bool removingWrapper)
     {
-        foreach (var control in candidate.Element.AncestorsAndSelf(W.sdt))
+        // (a session that maintains controls follows the desktop word processor, where a locked control leaves the controls
+        // in it open)
+        foreach (var control in _settings.MaintainContentControls
+            ? candidate.Element.AncestorsAndSelf(W.sdt).Take(1) : candidate.Element.AncestorsAndSelf(W.sdt))
         {
             var token = (string?)control.Element(W.sdtPr)?.Element(ContentControlW + "lock")?.Attribute(W.val);
             if (token is "contentLocked" or "sdtContentLocked")
@@ -1028,6 +1039,8 @@ public sealed partial class DocxSession
     private EditResult? ValidateBindingPolicy(ContentControlCandidate candidate,
         ContentControlFillOptions? options)
     {
+        // (then the stored value follows the control, so there is nothing to protect)
+        if (_settings.MaintainContentControls) return null;
         var boundControls = candidate.Element.AncestorsAndSelf(W.sdt).Where(control =>
             FindDataBinding(control.Element(W.sdtPr)) is not null).ToList();
         if (boundControls.Count == 0) return null;
@@ -1046,11 +1059,12 @@ public sealed partial class DocxSession
 
     private EditResult MutateContentControl(ContentControlCandidate candidate,
         ContentControlFillOptions? options, Action mutation,
-        IReadOnlyList<Anchor>? removed = null, IReadOnlyList<Anchor>? alsoModified = null)
+        IReadOnlyList<Anchor>? removed = null, IReadOnlyList<Anchor>? alsoModified = null, bool setsState = false)
     {
         _history.RecordPreOp(TakeSnapshot());
         try
         {
+            _controlBeingSet = setsState ? candidate.Element : null;
             DetachTargetBindingIfRequested(candidate.Element, options);
             mutation();
             PromoteHyperlinkRelationships(candidate.Element);
@@ -1068,6 +1082,10 @@ public sealed partial class DocxSession
         {
             return FailInternal(ex, candidate.Info.AnchorId);
         }
+        finally
+        {
+            _controlBeingSet = null;
+        }
     }
 
     private static void DetachTargetBindingIfRequested(XElement control,
@@ -1078,14 +1096,16 @@ public sealed partial class DocxSession
                 binding.Remove();
     }
 
+    /// <param name="inOwnFormat">Give the text the formatting the control sets for its text, as the desktop word processor
+    /// does, instead of that of the text it replaces.</param>
     private static void ReplaceControlWithPlainText(XElement control, string text,
-        string? stateFont = null)
+        string? stateFont = null, bool inOwnFormat = false)
     {
         var content = control.Element(W.sdtContent)
             ?? throw new InvalidOperationException("content control has no w:sdtContent");
         var placement = DetectContentControlPlacement(control);
-        var oldRunProperties = content.Descendants(W.r).Select(run => run.Element(W.rPr))
-            .FirstOrDefault(value => value is not null);
+        var oldRunProperties = inOwnFormat ? OwnFormat(control.Element(W.sdtPr))
+            : content.Descendants(W.r).Select(run => run.Element(W.rPr)).FirstOrDefault(value => value is not null);
         var run = new XElement(W.r,
             oldRunProperties is null ? null : new XElement(oldRunProperties),
             TextContent(text, W.t));
@@ -1206,10 +1226,12 @@ public sealed partial class DocxSession
                 else if (placement == ContentControlPlacement.Unknown) unsupported = "unsupported or malformed OOXML placement";
                 else if (type == ContentControlType.Unsupported) unsupported = "unsupported content-control family";
 
-                bool targetBound = binding is not null;
-                bool ancestorBound = element.Ancestors(W.sdt).Any(ancestor =>
+                // (as ValidateBindingPolicy and ValidateEffectiveLocks have it)
+                bool maintained = _settings.MaintainContentControls;
+                bool targetBound = binding is not null && !maintained;
+                bool ancestorBound = !maintained && element.Ancestors(W.sdt).Any(ancestor =>
                     FindDataBinding(ancestor.Element(W.sdtPr)) is not null);
-                bool locked = element.AncestorsAndSelf(W.sdt).Any(control =>
+                bool locked = element.AncestorsAndSelf(W.sdt).Take(maintained ? 1 : int.MaxValue).Any(control =>
                     (string?)control.Element(W.sdtPr)?.Element(ContentControlW + "lock")?.Attribute(W.val)
                         is "contentLocked" or "sdtContentLocked");
                 bool wrapperLocked = type == ContentControlType.RepeatingSectionItem
@@ -1239,6 +1261,8 @@ public sealed partial class DocxSession
                     ?.Elements(W.listItem)
                     .Select(value => (string?)value.Attribute(ContentControlW + "value") ?? string.Empty).ToList()
                     ?? (IReadOnlyList<string>)Array.Empty<string>();
+                var date = type == ContentControlType.Date ? props?.Element(W.date) : null;
+                var day = date is null ? null : ContentControlDateText.DayOf((string?)date.Attribute(W.fullDate));
                 var info = new ContentControlInfo
                 {
                     AnchorId = anchorByElement[element],
@@ -1261,13 +1285,15 @@ public sealed partial class DocxSession
                     HasValidNativeId = identity.HasValidNativeId,
                     HasDuplicateNativeId = identity.IsDuplicateNativeId,
                     CanMutate = defaultMutable,
-                    CanDetachTargetBinding = unsupported is null && targetBound && !ancestorBound
+                    CanDetachTargetBinding = unsupported is null && binding is not null && !ancestorBound
                         && !locked && !wrapperLocked,
                     UnsupportedReason = unsupported ?? (locked ? "content locked by target or ancestor"
                         : wrapperLocked ? "content-control wrapper is locked"
                         : ancestorBound ? "inside a data-bound ancestor"
                         : targetBound ? "target is data-bound; explicit detach_target is required" : null),
                     Text = element.Element(W.sdtContent) is { } sdtContent ? VisibleText(sdtContent) : string.Empty,
+                    DateValue = day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    DateText = day is { } shown ? ContentControlDateText.Format(shown, date!) : null,
                     ItemValues = items,
                 };
                 result.Add(new ContentControlCandidate(owner, element, byElement[element], info,
@@ -1358,7 +1384,7 @@ public sealed partial class DocxSession
         _ => false,
     };
 
-    private static ContentControlType ClassifyContentControl(XElement? props)
+    internal static ContentControlType ClassifyContentControl(XElement? props)
     {
         if (props is null) return ContentControlType.Unsupported;
         var family = props.Elements().Where(element =>

@@ -138,6 +138,38 @@ for (const paginated of [true, false]) test.describe(paginated ? 'in page view' 
     });
   }
 
+  test('tracked: typed over from a table into the text after it, then more typed', async ({ page }) => {
+    // (the caret went to a paragraph before the text typed: what is struck stays on the page)
+    await open(page, P('First one here') + TABLE + P('Between') + P('Third one here'), { paginated, trackedChanges: 1, revisionAuthor: 'R' });
+    const before = await saved(page);
+    await select(page, ['cell c', 2], ['Third', 6]);
+    await press(page, 'X');
+    await expect.poll(() => saved(page)).toEqual(['First one here', 'cell a', 'cell b', '-cell c-¶-', '-cell d-¶-', '-Between-¶-', '-Third -+X+one here']);
+    await page.keyboard.type('yz ');
+    expect(await saved(page, 'accepted')).toEqual(['First one here', 'cell a', 'cell b', 'Xyz one here']);
+    expect(await saved(page, 'rejected')).toEqual(before);
+    expect(await failures(page)).toEqual([]);
+  });
+  test('Backspace joins two paragraphs that hold the same word, and the word deleted is the one at the caret', async ({ page }) => {
+    await open(page, P('ab') + P('last'), { paginated });
+    await select(page, ['ab', 2], ['ab', 2]);
+    await page.keyboard.type('one');
+    await press(page, 'Home');
+    await press(page, 'Delete');
+    await press(page, 'Delete');
+    await press(page, 'Enter');
+    await press(page, 'ArrowUp');
+    await page.keyboard.type('one');
+    await press(page, 'ArrowDown');
+    await press(page, 'Home');
+    await press(page, 'Backspace');
+    await expect.poll(() => saved(page)).toEqual(['one one', 'last']);
+    await press(page, 'Control+Backspace');
+    await page.keyboard.type('two');
+    await expect.poll(() => saved(page)).toEqual(['two one', 'last']);
+    expect(await failures(page)).toEqual([]);
+  });
+
   for (const [between, middle, struck] of [['paragraph', P('Second one here'), ['-Second one here-¶-']], ['table', TABLE, STRUCK]] as const) {
     const body = P('First one here') + middle + P('Third one here');
     test(`tracked: typed over with a ${between} between, then more typed`, async ({ page }) => {

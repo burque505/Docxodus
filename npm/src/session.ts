@@ -2180,20 +2180,25 @@ export class DocxSession {
    * deleted text, a picture, a field that counts no text, or a note citation when it is the only such
    * content at the offset), `deletedTextSide` puts the new text
    * immediately before or after that content; omit it for the default placement.
+   *
+   * `contentControlId` is the content control in the paragraph that the text goes into, or `""` for text beside it,
+   * directly in the paragraph: at a control's edge the offset alone does not say. Beside a control that holds no text, as
+   * when all of it is struck, one offset names both its sides: `"after <id>"` and `"before <id>"` say which. Omit it to
+   * leave that to the offset.
    */
-  replaceMatch(match: TextMatch, replace: string, format?: FormatOp, deletedTextSide?: DeletedTextSide): EditResult {
+  replaceMatch(match: TextMatch, replace: string, format?: FormatOp, deletedTextSide?: DeletedTextSide, contentControlId?: string): EditResult {
     if (format !== undefined) {
       if (!this.wasm.ReplaceTextAtSpanWithFormat) {
         throw new Error("This WASM bundle predates atomic text-plus-format edits; rebuild docxodus.");
       }
       return JSON.parse(this.wasm.ReplaceTextAtSpanWithFormat(
         this.handle, match.enclosingAnchor.id, match.span.start, match.span.length, replace,
-        JSON.stringify(format), deletedTextSide ?? "",
+        JSON.stringify(format), deletedTextSide ?? "", contentControlId,
       )) as EditResult;
     }
     return JSON.parse(
       this.wasm.ReplaceTextAtSpan(
-        this.handle, match.enclosingAnchor.id, match.span.start, match.span.length, replace, deletedTextSide ?? "")
+        this.handle, match.enclosingAnchor.id, match.span.start, match.span.length, replace, deletedTextSide ?? "", contentControlId)
     ) as EditResult;
   }
 

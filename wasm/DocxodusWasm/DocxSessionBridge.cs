@@ -1462,19 +1462,22 @@ public static partial class DocxSessionBridge
     /// ("before" | "after"; empty or omitted for the engine's own placement) puts a zero-length
     /// insertion beside content that takes no room in the offsets (tracked deleted text, a picture,
     /// a field that counts no text, a note citation alone at the offset) on the side the caret was on.
+    /// <paramref name="contentControlId"/> is the content control the text goes into, empty for text that goes in none of
+    /// those in the paragraph, or "after " or "before " and the control it goes beside; omitted, the offset decides.
     /// </summary>
     [JSExport]
     public static string ReplaceTextAtSpan(
-        int h, string anchor, int spanStart, int spanLength, string replace, string? deletedTextSide) =>
+        int h, string anchor, int spanStart, int spanLength, string replace, string? deletedTextSide, string? contentControlId) =>
         DocxSessionOps.ReplaceTextAtSpan(h, anchor, spanStart, spanLength, replace,
-            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(deletedTextSide));
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(deletedTextSide), contentControlId: contentControlId);
 
     [JSExport]
     public static string ReplaceTextAtSpanWithFormat(
-        int h, string anchor, int spanStart, int spanLength, string replace, string formatJson, string? deletedTextSide) =>
+        int h, string anchor, int spanStart, int spanLength, string replace, string formatJson, string? deletedTextSide,
+        string? contentControlId) =>
         DocxSessionOps.ReplaceTextAtSpanWithFormat(
             h, anchor, spanStart, spanLength, replace, DocxSessionJson.ParseFormatOp(formatJson),
-            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(deletedTextSide));
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(deletedTextSide), contentControlId: contentControlId);
 
     /// <summary>
     /// Bridge for <see cref="DocxSession.ReplaceInner(TextMatch, string)"/>. Takes the

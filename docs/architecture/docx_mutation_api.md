@@ -153,7 +153,9 @@ The text and formatting commit atomically as one version and undo/redo unit. A f
 restores both edits and the prior history. Formatting applies only to the replacement;
 an empty replacement only deletes. Text replacement, insertion inside ordinary text runs
 or at run boundaries, smart quotes, and tracked changes follow the existing
-`ReplaceTextAtSpan` / `ApplyFormat` semantics.
+`ReplaceTextAtSpan` / `ApplyFormat` semantics, but for one: with changes tracked, the
+insertion says all of the new text, which gets no format change (`w:rPrChange`) of its
+own, as when Word types in a formatting chosen before.
 Python accepts `format=FormatOp(bold=True)` on `replace_match` and `replace_text_at_span`;
 MCP exposes `docxodus_edit` action `replace_text_at_span_with_format` with `anchorId`,
 `spanStart`, `spanLength`, `replace`, and `format`.
@@ -2052,6 +2054,14 @@ session.FindByKind("h", scope: "body")            // direct read over AnchorInde
 
 `DocxSessionSettings.SmartQuotes = true` makes every text-modifying op (`ReplaceText`, `ReplaceTextRange`, `ReplaceMatch`, `ReplaceTextAtSpan`) convert ASCII `"` and `'` in the payload to typographic curly quotes based on context — open at start/after-whitespace/after-open-bracket, close elsewhere. Avoids the cosmetic regression where a fill lands as `"foo"` next to surrounding already-curly `"foo"` text. Default off (pass payloads through unchanged).
 
+## NeighboringRevisionsAsOne
+
+(dAHKxodus fork.) `DocxSessionSettings.NeighboringRevisionsAsOne = true` lists, accepts and rejects tracked changes of one author and kind that have nothing between them as one change, whatever their dates, as Word does. By default marks of different dates are different changes, which makes text typed over several seconds several of them. Default off. See [Neighboring changes of different dates](../ooxml_corner_cases.md#neighboring-changes-of-different-dates-dahkxodus-fork).
+
+## MaintainContentControls
+
+(dAHKxodus fork.) `DocxSessionSettings.MaintainContentControls = true` makes every edit in or around a content control follow Word's rules: a placeholder is replaced as a whole and comes back when the control is emptied, a bound control's stored value and the other controls that show it follow, and an edit a lock or the control's kind forbids is refused. `EditResult.SettledBlocks` names the paragraphs changed beyond the edit itself. Default off. See [Maintained controls](native_content_controls.md#maintained-controls).
+
 ## Switching tracked-changes mode mid-session (issue #304)
 
 `Settings.TrackedChanges` and `Settings.RevisionAuthor` seed the session but do
@@ -2623,6 +2633,8 @@ Text inserted at the edge of a tracked insertion, hyperlink or smart tag lands o
 
 **Beside a note citation.** A note's citation (`w:footnoteReference`, `w:endnoteReference`, also in a tracked insertion of its own, as a note inserted with tracking on is cited) takes no room in the offsets either, but it shows its number, so it is content of its own (issue #1940): the side passes a citation only when it is the only such content at the offset. In `Lead`, a citation and ` rest`, offset 4 is both before and after the citation, and `After` puts the text after it, where the default puts it before. Beside any other such content, another citation included, a side of two values cannot name a place among them, so it stops before the citation, as it did before: text typed between a deletion and a citation stays between them, and text at two citations takes the default placement. The browser editor sends the side for a citation only when nothing else that takes no room touches the typed text.
 
+**At a content control's edge** (dAHKxodus fork). An offset at the edge of an inline content control is both in the control and beside it. By default the text follows the run that ends there, so after a control's last letter it goes into the control, and before its first letter beside it. The optional `contentControlId` (`content_control_id` in Python) says which: the anchor id of a control in the paragraph puts the text in that control, and the empty string puts it directly in the paragraph. Text put first in a control, or right after one, takes the formatting the control sets for its text (`w:sdtPr/w:rPr`), as in Word. A control that holds no text, as when all of it is struck through, has both its sides at one offset: `"after <id>"` and `"before <id>"` put the text beside it, and `deletedTextSide` then tells its side of the struck text up to the next control. An id that names no control of the paragraph, or one that does not reach the offset, leaves it to the offset. The browser editor sends it for every edit of a paragraph with controls.
+
 **Splitting beside such content.** `SplitParagraph` takes the same optional side (issue #1958), for an offset next to content that takes no room in the offsets: deleted text, a picture, a field that counts no text, note citations. A split cannot put its new paragraph mark between items at one offset, so the side moves all of it or keeps all of it. With no side, or `Before`, all of it goes into the new paragraph with the text after it, as before and as Enter just before a deletion does (issue #1926). `After` keeps all of it, several citations included, at the end of the first paragraph, as Enter right after a footnote's citation keeps the citation in Word: in `Keep this.` and a citation, a split at 10 with `After` leaves the citation where it was and an empty new paragraph. A field is kept or moved whole, so a field whose result has text at the offset goes with the text after it. Range markers past the kept content go with the text after it, as an insertion keeps markers with the live text. A run that holds both such content and the text beside it is cut between them first, under the split's undo step, so the side can place the content. Accepting a move deletes everything in its source range, so `After` keeps a move source's range end too, and is refused with `unsupported_inline_boundary`, without changes, when the range goes on past the content. The browser editor sends the side of the caret: `Before` with the caret before all such content at its offset, `After` when any of it is before the caret.
 
 ### Recipe: enumerate-and-fill via Grep + ReplaceMatch
@@ -2896,7 +2908,7 @@ way — extend, narrow, or repair, never tear:
 | Op | Against a merge |
 |---|---|
 | `InsertTableRow` | Mirrors the reference row's grid shape (widths + `w:gridSpan`), never its merge markup. Where a vertical merge *crosses* the insertion boundary — the row on the far side of it carries a continuation — the new row joins the run as a continuation, so the merge extends instead of being punched through |
-| `DeleteTableRow` | Deleting a merge's lead row promotes the next row's continuation to the new `w:vMerge w:val="restart"`, so the run is never left headless |
+| `DeleteTableRow` | Deleting a merge's lead row promotes the next row's continuation to the new `w:vMerge w:val="restart"`, so the run is never left headless. With `RenderInline` the row is marked deleted; a row that is wholly the session author's own pending insertion is removed, as in Word, and so is a table of such rows by `DeleteBlock` |
 | `InsertTableColumn` | A cell straddling the new boundary widens by one column (`gridSpan + 1`, width grown by the new `w:gridCol`) instead of gaining a sibling; rows whose cells end at the boundary get an ordinary new cell |
 | `DeleteTableColumn` | A cell spanning the doomed column narrows by one (`gridSpan - 1`, width shrunk by the column) instead of disappearing; unit cells covering it are removed as before |
 

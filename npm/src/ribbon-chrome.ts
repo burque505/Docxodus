@@ -469,6 +469,7 @@ export const RIBBON_CSS = `
   border-right: 1px solid var(--dxr-rule);
   white-space: nowrap;
 }
+.dxr-rail .dxr-cell[hidden] { display: none; }
 .dxr-rail .dxr-cell:first-child { padding-left: 0; }
 .dxr-rail .dxr-cell.dxr-cell-end { margin-left: auto; border-right: none; padding-right: 0; }
 .dxr-rail .dxr-k {
@@ -1954,6 +1955,7 @@ ${MERGE_FIELDS_PANE_HTML}
   <span class="dxr-cell"><span class="dxr-k">last op</span><span class="dxr-v" data-dxr="railOp">&#8212;</span></span>
   <span class="dxr-cell"><span class="dxr-v dxr-plain" data-dxr="pageinfo">&#8212;</span></span>
   <span class="dxr-cell"><span class="dxr-v dxr-plain" data-dxr="wordcount">&#8212;</span></span>
+  <span class="dxr-cell" hidden><span class="dxr-v dxr-plain" data-dxr="railChanges"></span></span>
   <span class="dxr-cell dxr-cell-end">
     <span class="dxr-zoom">
       <button type="button" data-dxr="zoomout" title="Zoom out" aria-label="Zoom out">&#8722;</button>

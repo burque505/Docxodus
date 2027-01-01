@@ -297,6 +297,32 @@ test('text typed beside a deletion looks as it will be stored', async ({ page })
   expect(await look()).toBe(typed);
 });
 
+for (const layout of ['a plain paragraph', 'a list item']) test(`two spaces typed before struck text, in ${layout}, are two spaces in the file`, async ({ page }) => {
+  await open(page, docx(LAYOUTS[layout].xml));
+  await clickAt(page, 'Interest', 0);
+  await press(page, 'Control+Delete');
+  await press(page, 'Home');
+  await type(page, '  ');
+  await page.waitForTimeout(1200);
+  expect((await state(page)).saved).toBe('{+  +}{~Interest ~}accrues daily.');
+  // (the browser writes one of the two as a no-break space, which in the file would be one)
+  expect(await page.evaluate(() => {
+    const w = window as any, s = w.Docxodus.openTypedSession(w.__ribbon.editor.save());
+    try { return Object.keys(s.project().anchorIndex).map((id) => s.raw.getXml(id)).join('').includes('\u00a0'); } finally { s.close(); }
+  })).toBe(false);
+});
+
+// The browser steps to before the item's struck number, which is no text of the item.
+for (const key of ['ArrowDown', 'ArrowUp']) test(`an empty list item that is deleted, reached with ${key}: typing with a pause`, async ({ page }) => {
+  await open(page, docx(`<w:p>${T('One above')}</w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:del ${REV}/></w:rPr></w:pPr></w:p><w:p>${T('One below')}</w:p>`));
+  await clickAt(page, key === 'ArrowDown' ? 'above' : 'below', 0);
+  await press(page, key);
+  await type(page, 'q');
+  await page.waitForTimeout(1200);
+  await type(page, 'rs');
+  expect((await state(page)).saved).toBe('One above¶{+qrs+}¶One below');
+});
+
 test('tracked words before a tab leave the text after it at its stop', async ({ page }) => {
   const line = (inner: string) => `<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr>${inner}<w:r><w:tab/></w:r><w:r><w:tab/></w:r>${T('Maple')}</w:p>`;
   await open(page, docx(line(T('Interest accrues'))));
@@ -327,5 +353,102 @@ for (const back of [false, true]) {
     expect(await page.evaluate(() => getSelection()!.toString())).toBe(back ? 'rues' : 'accr');
     await press(page, 'Delete');
     expect((await state(page)).saved).toBe(back ? 'Interest {+now+}acc{~rues~} daily.' : 'Interest {+now+}{~accr~}ues daily.');
+  });
+}
+
+// Saved, or stored after a pause, with a selection on from the typing into the next paragraph: it stays as it was. Before, it
+// went back to the start of the paragraph typed in, and the next Delete took all of that too.
+for (const how of ['a pause', 'saving']) test(`a selection from what was typed into the next paragraph stays after ${how}`, async ({ page }) => {
+  await open(page, docx(`<w:p>${T(LINE)}</w:p><w:p>${T('The second line.')}</w:p>`));
+  await clickAt(page, 'accrues', 0);
+  await type(page, 'now');
+  await press(page, 'Shift+ArrowDown');
+  /** The text before each end of the selection, in its paragraph. */
+  const selected = () => page.evaluate(() => {
+    const s = getSelection()!;
+    return ([[s.anchorNode!, s.anchorOffset], [s.focusNode!, s.focusOffset]] as [Node, number][]).map(([node, offset]) => {
+      const range = document.createRange();
+      range.setStart((node instanceof Element ? node : node.parentElement!).closest('[data-anchor]')!, 0);
+      range.setEnd(node, offset);
+      return range.toString().replace(/[\u200e\u200f]/g, '').replace(/\u00a0/g, ' ');
+    });
+  });
+  const before = await selected();
+  expect(before[0]).toBe('Interest now');
+  expect(before[1]).toMatch(/^The /);
+  if (how === 'saving') await page.evaluate(() => { (window as any).__ribbon.editor.save(); });
+  else await page.waitForTimeout(1300);
+  expect(await selected()).toEqual(before);
+  await press(page, 'Delete');
+  expect((await state(page)).saved).toMatch(/^Interest \{\+now\+\}\{~accrues daily\.~\}/);
+});
+
+// Whole paragraphs deleted, then Delete again: the key steps on over what is struck. Before, the second one took the space
+// that held the place, the engine refused the third, the caret was gone, and what was typed next went nowhere.
+for (const [name, second] of Object.entries({ 'another': T('Middle'), 'an empty one': '' })) for (const more of [1, 2, 3]) {
+  test(`a paragraph and ${name} deleted, Delete ${more} more, typing`, async ({ page }) => {
+    const warned: string[] = [];
+    page.on('console', (m) => { if (m.type() === 'warning') warned.push(m.text()); });
+    await open(page, docx(`<w:p>${T(LINE)}</w:p><w:p>${second}</w:p><w:p>${T('Next one')}</w:p>`));
+    await page.evaluate((host) => {
+      const [, from, , to] = Array.from(document.querySelectorAll<HTMLElement>(`${host} .page-content [data-anchor][contenteditable="true"]`));
+      from.focus();
+      getSelection()!.setBaseAndExtent(from, 0, to.querySelector('span')!.firstChild!, 0);
+    }, HOST);
+    await press(page, 'Delete', 1 + more);
+    await type(page, 'XY');
+    const { shown, saved } = await state(page);
+    expect(saved).toContain('XY');
+    expect(shown.replace(/[|\n]/g, '').replace(/ ?¶¶?/g, '¶')).toBe(saved);    // (the page shows a deleted paragraph mark too)
+    expect(saved).toContain(`{~${LINE}~}`);
+    expect(warned).toEqual([]);
+  });
+}
+
+// The number of changes on the Review tab follows the edits made while it is open. Before, it said "No tracked changes" until
+// the tab was opened again.
+test('the Review tab counts the changes as they are made, undone and accepted', async ({ page }) => {
+  await open(page, docx(`<w:p>${T(LINE)}</w:p><w:p>${T('Next one')}</w:p>`));
+  const count = page.locator(`${HOST} [data-dxr="revcount"]`);
+  await page.locator(`${HOST} .dxr-tab[data-tab="review"]`).click();
+  await expect(count).toHaveText('No tracked changes');
+  await clickAt(page, LINE, 9);
+  await type(page, 'now ');
+  await expect(count).toHaveText('1 change');
+  await clickAt(page, 'Next one', 8);
+  await press(page, 'Backspace', 3);
+  await expect(count).toHaveText('2 changes');
+  await page.waitForTimeout(1300);
+  await press(page, 'Control+z', 3);    // (a letter each)
+  await expect(count).toHaveText('1 change');
+  await page.locator(`${HOST} .dxr-tab[data-tab="home"]`).click();
+  await clickAt(page, 'Next one', 8);
+  await type(page, 's');
+  await page.locator(`${HOST} .dxr-tab[data-tab="review"]`).click();
+  await expect(count).toHaveText('2 changes');
+  await page.locator(`${HOST} [data-rev="acceptall"]`).click();
+  await expect(count).toHaveText('No tracked changes');
+});
+
+// All changes accepted or rejected just after typing: the word typed last is one of them. Before, it was stored after the
+// others were resolved, and stayed marked.
+for (const [how, line] of [['accept', 'Interest now accrues daily.'], ['reject', LINE]] as const) {
+  test(`${how} all just after typing takes the last word too`, async ({ page }) => {
+    await open(page, docx(`<w:p>${T(LINE)}</w:p>`));
+    await page.locator(`${HOST} .dxr-tab[data-tab="review"]`).click();
+    await clickAt(page, LINE, 9);
+    await type(page, 'now ');
+    await clickAt(page, 'accrues', 0);
+    await page.keyboard.type('it ');
+    await press(page, 'Backspace', 3);
+    await page.keyboard.type('x');
+    await press(page, 'Backspace');
+    await clickAt(page, 'daily.', 6);
+    await page.keyboard.type(' So');
+    await page.locator(`${HOST} [data-rev="${how}all"]`).click();
+    expect((await state(page)).saved).toBe(how === 'accept' ? `${line} So` : line);
+    await page.waitForTimeout(1300);
+    expect((await state(page)).saved).toBe(how === 'accept' ? `${line} So` : line);
+    await expect(page.locator(`${HOST} [data-dxr="revcount"]`)).toHaveText('No tracked changes');
   });
 }

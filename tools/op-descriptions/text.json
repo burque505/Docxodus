@@ -45,7 +45,8 @@
         { "name": "spanStart", "type": "int", "required": true },
         { "name": "spanLength", "type": "int", "required": true },
         { "name": "replace", "type": "string", "required": true },
-        { "name": "deletedTextSide", "type": "string", "required": false }
+        { "name": "deletedTextSide", "type": "string", "required": false },
+        { "name": "contentControlId", "type": "string", "required": false }
       ],
       "transports": {
         "wasm": { "method": "ReplaceTextAtSpan" },
@@ -65,7 +66,8 @@
         { "name": "spanLength", "type": "int", "required": true },
         { "name": "replace", "type": "string", "required": true },
         { "name": "format", "type": "object", "required": false, "default": {} },
-        { "name": "deletedTextSide", "type": "string", "required": false }
+        { "name": "deletedTextSide", "type": "string", "required": false },
+        { "name": "contentControlId", "type": "string", "required": false }
       ],
       "transports": {
         "wasm": { "method": "ReplaceTextAtSpanWithFormat" },

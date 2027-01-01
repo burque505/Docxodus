@@ -287,7 +287,10 @@ du -sh "$WASM_DIST"
 # 2026-12-28 (dAHKxodus fork): the table cell operations (InsertCells, DeleteCells, SplitCell, SetCellBorders,
 # SetCellTextDirection, AutoFitTable) and turned cell text measured 6,328,965 bytes, 4,741 over 6176 KiB; 16 KiB
 # more covers them and the spread between builds. Assembly roots, dependencies and the AOT profile are unchanged.
-WIRE_BUDGET_BYTES=$((6192 * 1024))
+# 2026-12-30 (dAHKxodus fork): content controls kept in order (stored values, placeholders, typed dates) and their marks for
+# the editor measured 6,345,238 bytes, 4,630 over 6192 KiB; 16 KiB more covers them and the spread between builds.
+# Assembly roots, dependencies and the AOT profile are unchanged.
+WIRE_BUDGET_BYTES=$((6208 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

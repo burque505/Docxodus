@@ -70,7 +70,11 @@ public sealed partial class DocxSession
             op);
     }
 
-    public EditResult ApplyFormat(string anchorId, CharSpan? span, FormatOp op)
+    public EditResult ApplyFormat(string anchorId, CharSpan? span, FormatOp op) => ApplyFormat(anchorId, span, op, newText: false);
+
+    /// <param name="newText">(dAHKxodus fork) The span is text the same edit put in: tracked, the insertion says all of it, as when
+    /// Word types in a formatting chosen before. It gets no format change of its own, nor keeps one of the text it went in.</param>
+    private EditResult ApplyFormat(string anchorId, CharSpan? span, FormatOp op, bool newText)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         if (op is null) return EditResult.Fail(EditErrorCode.MalformedMarkdown, "null format op", anchorId);
@@ -127,9 +131,18 @@ public sealed partial class DocxSession
             // begin, code, separator and end runs hold no text, so the span never reached them, and Word formats an
             // updated result from the code's run (a page number made smaller came back at its old size after F9).
             formatted.UnionWith(FieldChromeOfWhollyFormattedFields(runs, formatted));
+            // (dAHKxodus fork) No text at the paragraph's end is its mark, whose formatting the next paragraph takes, and what
+            // is typed in this one when it is empty.
+            if (actualSpan.Length == 0 && actualSpan.Start == totalText.Length)
+                ApplyFormatToMark(element, op, revisionAuthor, revisionDate);
             foreach (var run in runs.Where(formatted.Contains))
             {
-                if (trackFormatChanges)
+                if (trackFormatChanges && newText && run.Ancestors(W.ins).Any(i => (string?)i.Attribute(W.author) == revisionAuthor))
+                {
+                    run.Element(W.rPr)?.Elements(W.rPrChange).Remove();
+                    ApplyFormatToRun(run, op);
+                }
+                else if (trackFormatChanges)
                     ApplyFormatToRunTracked(run, op, revisionAuthor, revisionDate!);
                 else
                     ApplyFormatToRun(run, op);
@@ -178,6 +191,24 @@ public sealed partial class DocxSession
             else top.Chrome.Add(run);
         }
         return chrome;
+    }
+
+    /// <summary>(dAHKxodus fork) Format the mark of <paramref name="paragraph"/>. <paramref name="revisionDate"/> null: with no
+    /// tracked change; nor is there one for the mark of a paragraph a tracked change added or took away.</summary>
+    private void ApplyFormatToMark(XElement paragraph, FormatOp op, string revisionAuthor, string? revisionDate)
+    {
+        var pPr = paragraph.Element(W.pPr);
+        if (pPr is null) paragraph.AddFirst(pPr = new XElement(W.pPr));
+        var mark = GetOrCreatePPrChild(pPr, W.rPr);
+        var changes = mark.Elements().Where(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo).ToList();
+        foreach (var change in changes) change.Remove();
+        // (a run's formatting functions, on a run that has the mark's)
+        var run = new XElement(W.r, new XElement(mark));
+        if (revisionDate is null || changes.Count > 0) ApplyFormatToRun(run, op);
+        else ApplyFormatToRunTracked(run, op, revisionAuthor, revisionDate);
+        mark.ReplaceNodes(changes, run.Element(W.rPr)?.Elements());
+        if (!mark.HasElements) mark.Remove();
+        if (!pPr.HasElements) pPr.Remove();
     }
 
     private string NextTrackedFormatRevisionDate()

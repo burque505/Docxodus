@@ -274,7 +274,7 @@ internal static class RevisionOps
     // ─── Enumeration ────────────────────────────────────────────────────
 
     internal static List<RevisionGroup> Enumerate(
-        IReadOnlyList<(string PartUri, string Scope, XElement Root)> parts)
+        IReadOnlyList<(string PartUri, string Scope, XElement Root)> parts, bool anyDate = false)
     {
         var groups = new List<RevisionGroup>();
         for (int pi = 0; pi < parts.Count; pi++)
@@ -282,7 +282,7 @@ internal static class RevisionOps
             var ctx = new WalkCtx();
             var units = new List<RevisionUnit>();
             WalkChildren(parts[pi].Root.Elements(), ctx, null, null, null, units);
-            BuildGroups(units, ctx, pi, groups);
+            BuildGroups(units, ctx, pi, groups, anyDate);
             AddStructuredRangeGroups(parts[pi].Root, pi, groups);
             AddUnsupportedGroups(parts[pi].Root, pi, groups);
 
@@ -1136,9 +1136,14 @@ internal static class RevisionOps
 
     // ─── Grouping ───────────────────────────────────────────────────────
 
+    /// <summary>(dAHKxodus fork) <paramref name="anyDate"/>: a change goes on through its author's neighboring marks of
+    /// the same kind whatever their dates, as the desktop word processor counts, accepts and rejects them.</summary>
     private static void BuildGroups(List<RevisionUnit> units, WalkCtx ctx, int partIndex,
-        List<RevisionGroup> groups)
+        List<RevisionGroup> groups, bool anyDate)
     {
+        bool SameEdit(RevisionGroup group, RevisionUnit unit) => group.Author == unit.Author
+            && (anyDate || (group.Date == unit.Date && group.DateUtc == DateUtcOf(unit.Element)));
+
         // A move exists only when both of its named sides are present: the name links source
         // content to destination content (ECMA-376 §17.13.5.24, §17.13.5.28). A move mark with
         // no range, or whose name has no partner side, is its plain part — a source a deletion,
@@ -1240,9 +1245,7 @@ internal static class RevisionOps
 
             if (u.Kind == UnitKind.RowMark)
             {
-                if (lastRowGroup is not null && lastRowGroup.Type == u.Type && lastRowGroup.Author == u.Author
-                    && lastRowGroup.Date == u.Date
-                    && lastRowGroup.DateUtc == DateUtcOf(u.Element)
+                if (lastRowGroup is not null && lastRowGroup.Type == u.Type && SameEdit(lastRowGroup, u)
                     && lastRowGroup.Units[^1].MarkedRow is { } prevTr && u.MarkedRow is { } tr2
                     && prevTr.Parent == tr2.Parent && OnlyIgnorableBetween(prevTr, tr2))
                 {
@@ -1260,8 +1263,7 @@ internal static class RevisionOps
 
             if ((IsInlineContentUnit(u) || u.Kind == UnitKind.ParaMark) && u.MarkedRow is not null
                 && rowGroupByTr.TryGetValue(u.MarkedRow, out var hostRow) && hostRow.Type == u.Type
-                && hostRow.Author == u.Author && hostRow.Date == u.Date
-                && hostRow.DateUtc == DateUtcOf(u.Element))
+                && SameEdit(hostRow, u))
             {
                 hostRow.Units.Add(u);
                 continue;
@@ -1276,9 +1278,7 @@ internal static class RevisionOps
 
             if (u.Kind == UnitKind.PropsChange)
             {
-                if (cur is not null && cur.Type == TypeFormat && cur.Author == u.Author
-                    && cur.Date == u.Date
-                    && cur.DateUtc == DateUtcOf(u.Element)
+                if (cur is not null && cur.Type == TypeFormat && SameEdit(cur, u)
                     && cur.Units[^1].Element.Name == W.rPrChange && u.Element.Name == W.rPrChange
                     && AdjacentFormatRuns(cur.Units[^1].Element, u.Element))
                 {
@@ -1293,11 +1293,11 @@ internal static class RevisionOps
             }
 
             // Content / paragraph-mark insert, delete, or unranged move — adjacency grouping.
-            if (cur is not null && cur.Type == u.Type && cur.Author == u.Author
-                && cur.Date == u.Date
-                && cur.DateUtc == DateUtcOf(u.Element)
+            // (marks of several dates only side by side in one element: a link's or a content control's edge ends a change)
+            if (cur is not null && cur.Type == u.Type && SameEdit(cur, u)
                 && cur.Units[^1].Element.Name == u.Element.Name
-                && Contiguous(cur.Units[^1], u))
+                && (anyDate && IsInlineContentUnit(cur.Units[^1]) && IsInlineContentUnit(u)
+                    ? OnlyIgnorableBetween(cur.Units[^1].Element, u.Element) : Contiguous(cur.Units[^1], u)))
             {
                 cur.Units.Add(u);
             }
@@ -2899,6 +2899,7 @@ internal static class RevisionOps
             .Where(node => node is not XElement element || element.Name != W.pPr)
             .Concat(boundaryNodes.Cast<XNode>())
             .ToList();
+        UnidHelper.KeepDistinct(next, prefix);
         foreach (var node in prefix) node.Remove();
         var nextPPr = next.Element(W.pPr);
         if (nextPPr is not null) nextPPr.AddAfterSelf(prefix);

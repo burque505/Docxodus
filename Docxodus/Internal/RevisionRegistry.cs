@@ -22,17 +22,20 @@ internal sealed class RevisionRegistry
 
     private readonly IReadOnlyList<Part> _parts;
 
-    private RevisionRegistry(IReadOnlyList<Part> parts, List<RevisionOps.RevisionGroup> entries)
+    private readonly bool _anyDate;
+
+    private RevisionRegistry(IReadOnlyList<Part> parts, List<RevisionOps.RevisionGroup> entries, bool anyDate)
     {
+        _anyDate = anyDate;
         _parts = parts;
         Entries = entries;
     }
 
     internal IReadOnlyList<RevisionOps.RevisionGroup> Entries { get; }
 
-    internal static RevisionRegistry Build(IReadOnlyList<Part> parts) =>
+    internal static RevisionRegistry Build(IReadOnlyList<Part> parts, bool anyDate = false) =>
         new(parts, RevisionOps.Enumerate(parts
-            .Select(p => (p.PartUri, p.Scope, p.Root)).ToList()));
+            .Select(p => (p.PartUri, p.Scope, p.Root)).ToList(), anyDate), anyDate);
 
     internal RevisionOps.RevisionGroup? Find(string id)
     {
@@ -92,7 +95,7 @@ internal sealed class RevisionRegistry
 
             removed.AddRange(registry.Resolve(
                 next, accept, preserveUnrelatedMarkup, protectedEmptyContainerKeys));
-            registry = Build(_parts);
+            registry = Build(_parts, _anyDate);
         }
 
         throw new InvalidOperationException(

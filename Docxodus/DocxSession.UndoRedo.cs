@@ -46,8 +46,8 @@ public sealed partial class DocxSession
                 + "reopen the session from known-good bytes)", anchorId)
             // An edit that would nest its part past the depth limit is refused as a failed check of
             // the result, as a raw edit's validation is (issue #1389).
-            : new EditError(ex is Verification.XmlDepthLimitException ? EditErrorCode.ValidationFailed : EditErrorCode.InternalError,
-                ex.Message, anchorId);
+            : new EditError(ex is Verification.XmlDepthLimitException ? EditErrorCode.ValidationFailed
+                : ex is ContentControlRefusalException refusal ? refusal.Code : EditErrorCode.InternalError, ex.Message, anchorId);
     }
 
     /// <summary>

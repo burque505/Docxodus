@@ -1668,13 +1668,18 @@ class DocxSession:
     def replace_text_at_span(
         self, anchor_id: str, span_start: int, span_length: int, replace: str,
         *, format: FormatOp | None = None, deleted_text_side: DeletedTextSide | None = None,
+        content_control_id: str | None = None,
     ) -> EditResult:
         """Replace a span, optionally formatting the replacement as one atomic undo unit.
 
         ``deleted_text_side`` places a zero-length insertion immediately before or after
         content at the offset that takes no room in the offsets (tracked deleted text, a
         picture, a field that counts no text, or a note citation alone at the offset); omit
-        it for the default placement. A
+        it for the default placement. ``content_control_id`` is the content control in the
+        paragraph that the text goes into, or ``""`` for text beside it, directly in the
+        paragraph: at a control's edge the offset alone does not say. ``"after <id>"`` and
+        ``"before <id>"`` put the text beside a control that holds no text, whose two sides
+        have one offset. A
         ``w:tab`` takes one offset, ``"\\t"``: a span covering it removes it, and a
         ``"\\t"`` in ``replace`` is written as a ``w:tab``. Returns an ordinary edit
         result; use execute_batch for a package-hashed receipt.
@@ -1690,6 +1695,7 @@ class DocxSession:
                     **({"format": format.to_wire()} if format is not None else {}),
                     **({"deletedTextSide": DeletedTextSide(deleted_text_side).value}
                        if deleted_text_side is not None else {}),
+                    **({"contentControlId": content_control_id} if content_control_id is not None else {}),
                 },
             )
         )

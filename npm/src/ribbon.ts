@@ -563,7 +563,7 @@ const CONTROL_NAMES = [
   "findbar", "findtext", "findprev", "findnext", "findcount", "findcase", "findoptions", "findspecial",
   "findoptmenu", "findspecialmenu", "replacegroup",
   "replacetext", "replaceone", "replaceall", "findclose",
-  "railAnchor", "railBlocks", "railSession", "railOp", "pageinfo", "wordcount",
+  "railAnchor", "railBlocks", "railSession", "railOp", "pageinfo", "wordcount", "railChanges",
   "zoomout", "zoomlevel", "zoomin",
   "gridpicker", "gridcells", "gridlabel", "gridalign", "gridborderless",
   "filebutton", "filemenu", "filerecent", "filerecentitems", "filehostitems",
@@ -973,7 +973,7 @@ class RibbonSurface implements RibbonEditor {
     if (!select || !this.live || select.ownerDocument.activeElement === select) return;
     let name: string | null = null;
     if (el) {
-      const mixed = this.selectionFonts();
+      const mixed = this.live.chosenFormat()?.fontFamily ? null : this.selectionFonts();
       if (mixed !== null && mixed.size > 1) name = "";
       else {
         try { name = this.live.runFormatAtSelection()?.fontFamily ?? null; } catch { name = null; }
@@ -1474,6 +1474,7 @@ class RibbonSurface implements RibbonEditor {
       comments: this.options.comments,
       commentAuthor: this.author,
       typingUndo: this.options.typingUndo,
+      formatAtCaret: this.options.formatAtCaret,
       listDefaults: this.listDefaults,
       headlineCaseLists: this.headlineCaseLists,
       showFormattingMarks: this.showMarks,
@@ -1611,6 +1612,8 @@ class RibbonSurface implements RibbonEditor {
     const button = this.control("filebutton"), menu = this.control("filemenu");
     if (!button || !menu) return;
     this.closePopovers();
+    // (the menu takes the focus: what was typed last is stored while the text has it, the selection staying as it is)
+    this.live?.commitTyping();
     this.renderFileMenu();
     menu.setAttribute("data-open", "");
     button.setAttribute("aria-expanded", "true");
@@ -1680,6 +1683,7 @@ class RibbonSurface implements RibbonEditor {
       const chosen = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
       if (!chosen || chosen.disabled) return;
       this.closePopovers();
+      this.live?.refocus();    // (the item had the focus, and is gone)
       const file = chosen.dataset.file;
       if (file === "new") this.requestNew();
       else if (file === "open") this.requestOpen();
@@ -1943,6 +1947,7 @@ class RibbonSurface implements RibbonEditor {
     this.ruler?.destroy();
     this.focusRing?.remove();
     this.bookmarkLayer?.remove();
+    if (this.countTimer != null) clearTimeout(this.countTimer);
     if (this.statsTimer != null) clearTimeout(this.statsTimer);
     this.stopRotation();
     try {
@@ -4392,36 +4397,78 @@ class RibbonSurface implements RibbonEditor {
     this.require<HTMLInputElement>("trackchanges").checked =
       this.live.trackedChanges === TrackedChangeMode.RenderInline;
     this.require<HTMLSelectElement>("markup").value = this.live.revisionsVisible ? "all" : "none";
-    const revs = this.live.listRevisions().filter(r =>
-      r.diagnostic?.code !== "inert_move_range" && r.diagnostic?.code !== "empty_wrapper_range");
-    const count = this.control("revcount");
-    if (count) count.textContent = revs.length === 0 ? this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)
-      : this.formatText(revs.length === 1 ? RIBBON_STATUS_TEXTS.changeCountOne : RIBBON_STATUS_TEXTS.changeCount, revs.length);
+    this.syncChangeCount();
     this.require<HTMLInputElement>("showcomments").checked = this.live.commentsVisible || this.options.comments === false;
+  }
+
+  /** The changes counted last, and the document they were read from (dAHKxodus fork: moving the caret asks for the count
+   *  too, and reading a long document's changes takes time). */
+  private countedChanges: { live: DocxEditor; version: number; revisions: ReturnType<DocxEditor["listRevisions"]> } | null = null;
+
+  /** How long reading the changes took the last two times, in ms (one slow time says nothing: the computer was busy), and
+   *  the wait for a rest in the work when that is long. */
+  private countCosts: number[] = [];
+  private countTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Count after an edit or a move of the caret. In a long document with many changes reading them takes some 0.2 s, and a
+   *  key pressed then waits: the count does, until nothing was done for a second. */
+  private scheduleChangeCount(): void {
+    if (this.countTimer != null) clearTimeout(this.countTimer);
+    this.countTimer = null;
+    const known = this.countedChanges?.live === this.live && this.countedChanges?.version === this.sessionVersion();
+    if (known || !(Math.min(...this.countCosts) >= 80)) { this.syncChangeCount(); return; }
+    this.countTimer = setTimeout(() => {
+      this.countTimer = null;
+      if (!this.destroyed) this.syncChangeCount();
+    }, 1000);
+  }
+
+  /** The number of tracked changes, on the Review tab and on the status bar: after each edit, whichever tab is open
+   *  (dAHKxodus fork; it was only on the tab, and stayed as it was when the tab was opened). The bar shows it while the
+   *  document has changes or Track changes is on. */
+  private syncChangeCount(): void {
+    const live = this.live;
+    if (!live) return;
+    const version = this.sessionVersion();
+    if (!this.countedChanges || version === null || this.countedChanges.live !== live || this.countedChanges.version !== version) {
+      const started = performance.now();
+      const revisions = live.listRevisions().filter(r =>
+        r.diagnostic?.code !== "inert_move_range" && r.diagnostic?.code !== "empty_wrapper_range");
+      if (this.countedChanges?.live !== live) this.countCosts = [];
+      this.countCosts = [...this.countCosts.slice(-1), performance.now() - started];
+      this.countedChanges = { live, version: version ?? -1, revisions };
+    }
+    const { revisions } = this.countedChanges, n = revisions.length + (live.typingAddsChange(revisions) ? 1 : 0);
+    const text = n === 0 ? this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)
+      : this.formatText(n === 1 ? RIBBON_STATUS_TEXTS.changeCountOne : RIBBON_STATUS_TEXTS.changeCount, n);
+    for (const count of [this.control("revcount"), this.control("railChanges")]) if (count) count.textContent = text;
+    const cell = this.control("railChanges")?.closest<HTMLElement>(".dxr-cell");
+    if (cell) cell.hidden = n === 0 && live.trackedChanges !== TrackedChangeMode.RenderInline;
   }
 
   private runRevisionCommand(op: string): void {
     if (!this.live) return;
-    const marks = this.live.revisionElements();
-    const current = this.currentRevisionMark(marks);
+    // (dAHKxodus fork: a change can have several marks, and is taken as a whole)
+    if (op !== "acceptall" && op !== "rejectall") this.live.commitTyping();
+    const stops = this.live.revisionStops();
+    const mark = this.currentRevisionMark(stops.flatMap((stop) => stop.marks));
+    const current = mark ? stops.find((stop) => stop.marks.includes(mark))! : null;
     switch (op) {
       case "accept":
       case "reject": {
-        const mark = current ?? marks[0];
-        const entry = mark ? this.live.revisionAt(mark) : null;
+        const stop = current ?? stops[0], entry = stop?.entry;
         if (!entry) { this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.caretInChange)); return; }
-        if (op === "accept") this.live.acceptRevision(entry.id);
-        else this.live.rejectRevision(entry.id);
+        if (op === "accept") this.live.acceptRevision(entry.id, stop);
+        else this.live.rejectRevision(entry.id, stop);
         break;
       }
       case "acceptall": this.live.acceptAllRevisions(); break;
       case "rejectall": this.live.rejectAllRevisions(); break;
       case "next":
       case "prev": {
-        if (marks.length === 0) { this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)); return; }
-        const index = current ? marks.indexOf(current) : -1;
-        const target = marks[(index + (op === "next" ? 1 : -1) + marks.length) % marks.length];
-        this.selectRevisionMark(target);
+        if (stops.length === 0) { this.setStatus(this.translateText(RIBBON_STATUS_TEXTS.noTrackedChanges)); return; }
+        const index = current ? stops.indexOf(current) : op === "next" ? -1 : 0;
+        this.live.selectRevision(stops[(index + (op === "next" ? 1 : -1) + stops.length) % stops.length].marks);
         return;
       }
       default: return;
@@ -4436,18 +4483,6 @@ class RibbonSurface implements RibbonEditor {
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
     const mark = el?.closest<HTMLElement>('ins, del, tr[class*="row-"]') ?? null;
     return mark && marks.includes(mark) ? mark : null;
-  }
-
-  private selectRevisionMark(mark: HTMLElement): void {
-    const doc = this.element.ownerDocument ?? document;
-    const block = mark.closest<HTMLElement>('[data-anchor][contenteditable="true"]');
-    block?.focus({ preventScroll: true });
-    const range = doc.createRange();
-    range.selectNodeContents(mark);
-    const sel = doc.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-    mark.scrollIntoView({ block: "center", behavior: "smooth" });
   }
 
   // ── header & footer tab ─────────────────────────────────────────────────────
@@ -4704,12 +4739,14 @@ class RibbonSurface implements RibbonEditor {
     const match = this.findMatches[this.findIndex];
     if (!match) return;
     const replacement = this.require<HTMLInputElement>("replacetext").value;
-    this.run("replace", () => this.live!.replaceMatch(match, replacement, { focus: false }));
-    // Offsets after the replacement shifted; re-scan and continue from the same slot.
+    let replaced = false;
+    this.run("replace", () => { replaced = this.live!.replaceMatch(match, replacement, { focus: false }); });
+    // Offsets after the replacement shifted; re-scan and continue from the same slot, or from the next where the match stays
+    // as it is (dAHKxodus fork: text of a content control's placeholder, or of a locked one).
     const keep = this.findIndex;
     this.refreshFind(false);
     if (this.findMatches.length > 0) {
-      this.findIndex = Math.min(keep, this.findMatches.length - 1);
+      this.findIndex = replaced ? Math.min(keep, this.findMatches.length - 1) : (keep + 1) % this.findMatches.length;
       this.live.showFindMatches(this.findMatches, this.findIndex);
       this.updateFindCount();
     }
@@ -5250,20 +5287,20 @@ class RibbonSurface implements RibbonEditor {
 
     const doc = this.element.ownerDocument ?? document;
     if (el && typeof getComputedStyle === "function") {
-      const cs = getComputedStyle(el);
+      const cs = getComputedStyle(el), chosen = this.live.chosenFormat();
       // Reflect the caret's font size, unless the field itself is being edited.
       const fontsize = this.control<HTMLInputElement>("fontsize");
       if (fontsize && doc.activeElement !== fontsize) {
         const px = parseFloat(cs.fontSize);
-        if (px) fontsize.value = String(Math.round(px * 0.75 * 2) / 2);
+        if (px) fontsize.value = String(chosen?.fontSizePts || Math.round(px * 0.75 * 2) / 2);
       }
-      const hex = toHex(cs.color);
+      const hex = chosen?.color ? `#${chosen.color.toLowerCase()}` : toHex(cs.color);
       if (hex) {
         this.control("fontcolorbar")?.style.setProperty("--dxr-swatch", hex);
         const input = this.control<HTMLInputElement>("fontcolor");
         if (input && doc.activeElement !== input) input.value = hex;
       }
-      this.control("smallcaps")?.setAttribute("aria-pressed", String(cs.fontVariant.includes("small-caps")));
+      this.control("smallcaps")?.setAttribute("aria-pressed", String(chosen?.smallCaps ?? cs.fontVariant.includes("small-caps")));
       this.syncFontBox(el);
       const align = cs.textAlign === "start" ? "left" : cs.textAlign === "end" ? "right" : cs.textAlign;
       for (const button of Array.from(this.element.querySelectorAll<HTMLElement>("button[data-align]"))) {
@@ -5354,6 +5391,7 @@ class RibbonSurface implements RibbonEditor {
   /** Page position and word count are O(document); debounced off the hot paths. */
   private scheduleStats(): void {
     if (this.statsTimer != null) clearTimeout(this.statsTimer);
+    if (this.countTimer != null) clearTimeout(this.countTimer);    // (the work goes on: `refreshStats` starts its wait again)
     this.statsTimer = setTimeout(() => {
       this.statsTimer = null;
       this.refreshStats();
@@ -5374,6 +5412,7 @@ class RibbonSurface implements RibbonEditor {
       const n = this.live.wordCount();
       words.textContent = this.formatText(n === 1 ? RIBBON_STATUS_TEXTS.wordCountOne : RIBBON_STATUS_TEXTS.wordCount, n.toLocaleString());
     }
+    this.scheduleChangeCount();
   }
 
   /** Font families the document's rendered text actually uses, most common first. */

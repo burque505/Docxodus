@@ -47,6 +47,45 @@ internal static class ContentControlDateText
         return day.ToString(format, culture);
     }
 
+    /// <summary>The day of a stored date (<c>w:fullDate</c>, or a bound value), whatever time follows it; null when it
+    /// starts with none.</summary>
+    public static DateTime? DayOf(string? value) =>
+        value is { Length: >= 10 } && DateTime.TryParseExact(value[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var day) ? day : null;
+
+    /// <summary>The day <paramref name="text"/> writes out in full, as someone types it into a date control: in the
+    /// control's own format, as yyyy-MM-dd, or in a usual way of the control's language, with the month as a number or a
+    /// name. Null for anything else, so for a day without its year.</summary>
+    public static DateTime? Read(string text, XElement? date) => Read(text, date, Resolve);
+
+    internal static DateTime? Read(string text, XElement? date, Func<string, CultureInfo?> resolve)
+    {
+        string language = (string?)date?.Element(W.lid)?.Attribute(W.val) ?? "en-US";
+        string? calendar = (string?)date?.Element(W.calendar)?.Attribute(W.val);
+        var culture = resolve(language);
+        var formats = new List<string> { "yyyy-M-d" };
+        if (calendar is null or "gregorian" && !UsesAnotherCalendar(language) && (culture is null || culture.Calendar is GregorianCalendar))
+        {
+            string? picture = (string?)date?.Element(W.dateFormat)?.Attribute(W.val);
+            if (!string.IsNullOrEmpty(picture)) formats.Add(Translate(picture).Format);
+            bool monthFirst = culture is not null
+                ? culture.DateTimeFormat.ShortDatePattern.TrimStart().StartsWith('M')
+                : language is "en-US" or "en" or "0409";
+            foreach (char mark in "/-.")
+                foreach (var year in new[] { "yyyy", "yy" })
+                    formats.Add(monthFirst ? $"M'{mark}'d'{mark}'{year}" : $"d'{mark}'M'{mark}'{year}");
+            if (culture is not null || IsEnglish(language))
+                foreach (var month in new[] { "MMMM", "MMM" })
+                    formats.AddRange(new[]
+                    {
+                        $"{month} d, yyyy", $"{month} d yyyy", $"d {month} yyyy", $"d {month}, yyyy",
+                        $"dddd, {month} d, yyyy", $"dddd, d {month} yyyy", $"d' de '{month}' de 'yyyy",
+                    });
+        }
+        return DateTime.TryParseExact(text.Trim(), formats.ToArray(), culture ?? CultureInfo.InvariantCulture,
+            DateTimeStyles.AllowWhiteSpaces, out var day) ? day.Date : null;
+    }
+
     // The culture for a w:lid value (a language tag such as en-GB, or a four-digit hex LCID), or null
     // when the runtime has no data for it, as in globalization-invariant mode.
     private static CultureInfo? Resolve(string language)

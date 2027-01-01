@@ -123,7 +123,7 @@ public sealed partial class DocxSession
                 return EditResult.Fail(EditErrorCode.ValidationFailed, "OpenXmlValidator found new errors", anchorId);
             }
 
-            InvalidateProjectionCache();
+            InvalidateProjectionCache(controls: ControlUpkeep.Leave);
             var freshIndex = AnchorIndex();
             var created = new List<Anchor>();
             foreach (var unid in CollectUnids(parsedXml))
@@ -178,7 +178,7 @@ public sealed partial class DocxSession
             if (relationshipOwner is { } owner)
                 SweepOrphanedStoryRelationships(owner.Part);
 
-            InvalidateProjectionCache();
+            InvalidateProjectionCache(controls: ControlUpkeep.Leave);
             var freshIndex = AnchorIndex();
             var newUnids = CollectUnids(parsedXml).ToHashSet();
 

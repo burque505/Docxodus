@@ -142,7 +142,8 @@ public sealed partial class DocxSession
     /// <summary>
     /// Replace a paragraph-local text span and apply <paramref name="format"/> to exactly the
     /// replacement text as one atomic edit and undo/version unit. Uses the same text,
-    /// insertion and tracked-format semantics as ReplaceTextAtSpan followed by ApplyFormat.
+    /// insertion and formatting semantics as ReplaceTextAtSpan followed by ApplyFormat, but for one: with changes tracked,
+    /// the insertion says all of the new text, which gets no format change of its own (dAHKxodus fork; as in Word).
     /// An empty replacement deletes the span without formatting adjacent text.
     /// </summary>
     /// <remarks>
@@ -159,13 +160,23 @@ public sealed partial class DocxSession
     /// <see cref="ReplaceTextAtSpan(string, int, int, string, DeletedTextSide)"/>.
     /// </summary>
     public EditResult ReplaceTextAtSpanWithFormat(
-        string anchorId, int spanStart, int spanLength, string replace, FormatOp format, DeletedTextSide? deletedTextSide)
+        string anchorId, int spanStart, int spanLength, string replace, FormatOp format, DeletedTextSide? deletedTextSide) =>
+        ReplaceTextAtSpanWithFormat(anchorId, spanStart, spanLength, replace, format, deletedTextSide, null);
+
+    /// <summary>
+    /// <see cref="ReplaceTextAtSpanWithFormat(string, int, int, string, FormatOp, DeletedTextSide?)"/> with the content
+    /// control the text belongs to; see
+    /// <see cref="ReplaceTextAtSpan(string, int, int, string, DeletedTextSide?, string?)"/>.
+    /// </summary>
+    public EditResult ReplaceTextAtSpanWithFormat(
+        string anchorId, int spanStart, int spanLength, string replace, FormatOp format, DeletedTextSide? deletedTextSide,
+        string? contentControlId)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         if (format is null) return EditResult.Fail(EditErrorCode.MalformedMarkdown, "null format op", anchorId);
         if (XmlText.ValidatePayload(replace, anchorId) is { } textError) return EditResult.Fail(textError);
 
-        return ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, deletedTextSide, format);
+        return ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, deletedTextSide, format, contentControlId);
     }
 
     /// <summary>
@@ -202,7 +213,7 @@ public sealed partial class DocxSession
     /// case where five <c>[___]</c> placeholders each get a different value).
     /// </summary>
     public EditResult ReplaceTextAtSpan(string anchorId, int spanStart, int spanLength, string replace) =>
-        ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, null);
+        ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, null, format: null);
 
     /// <summary>
     /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to content
@@ -215,11 +226,28 @@ public sealed partial class DocxSession
     /// </summary>
     public EditResult ReplaceTextAtSpan(
         string anchorId, int spanStart, int spanLength, string replace, DeletedTextSide deletedTextSide) =>
-        ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, (DeletedTextSide?)deletedTextSide);
+        ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, (DeletedTextSide?)deletedTextSide, format: null);
+
+    /// <summary>
+    /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> with the content control the text belongs to, for a caller
+    /// that knows it: at a control's edge the offset alone does not say whether the text goes in or beside it.
+    /// <paramref name="contentControlId"/> is the anchor id of a control in the paragraph, for text that goes into it, or
+    /// empty for text that goes directly in the paragraph (into the control around the paragraph, if there is one). Text put
+    /// first in a control, or right after one, takes the formatting the control sets for its text
+    /// (<c>w:sdtPr/w:rPr</c>), as in the desktop word processor. A control that holds no text, as when all of it is struck,
+    /// has both its sides at one offset: "after " or "before " and its id puts the text beside it, and
+    /// <paramref name="deletedTextSide"/> then tells the side of what takes no room up to the next control. Null, an id that names no control of the paragraph, or
+    /// one that does not reach the offset leaves it to the offset, as the other overloads do. An empty id with a non-empty
+    /// span and no text also removes a control the span covers exactly, one in the paragraph or one around it alone, in a
+    /// session that maintains content controls (<see cref="DocxSessionSettings.MaintainContentControls"/>).
+    /// </summary>
+    public EditResult ReplaceTextAtSpan(
+        string anchorId, int spanStart, int spanLength, string replace, DeletedTextSide? deletedTextSide, string? contentControlId) =>
+        ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, deletedTextSide, format: null, contentControlId);
 
     private EditResult ReplaceTextAtSpan(
         string anchorId, int spanStart, int spanLength, string replace, DeletedTextSide? deletedTextSide,
-        FormatOp? format = null)
+        FormatOp? format, string? contentControlId = null)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         if (XmlText.ValidatePayload(replace, anchorId) is { } textError) return EditResult.Fail(textError);
@@ -231,22 +259,32 @@ public sealed partial class DocxSession
                 $"ReplaceTextAtSpan requires a paragraph/heading/list-item anchor; got kind={target.Anchor.Kind}", anchorId);
 
         return ReplaceTextSpans(target, new[] { new CharSpan(spanStart, spanLength) },
-            MaybeApplySmartQuotes(replace), deletedTextSide, format);
+            MaybeApplySmartQuotes(replace), deletedTextSide, format, ControlPlaceOf(target, contentControlId));
     }
 
     private EditResult ReplaceTextSpans(
         AnchorTarget target, IReadOnlyList<CharSpan> spans, string replace,
-        DeletedTextSide? deletedTextSide, FormatOp? format = null)
+        DeletedTextSide? deletedTextSide, FormatOp? format = null, ControlPlace? place = null)
     {
         var targets = TextboxTextRepresentations(target);
         if (targets is null)
             return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
                 "textbox alternatives have different text or structure; reconcile them before editing", target.Anchor.Id);
         var revisionDate = RevisionDateNow();
-        if (targets.Count == 1 && format is null)
+        if (_settings.MaintainContentControls && target.Resolve(_doc!) is { } edited)
+            (spans, place) = OverWholePlaceholders(edited, spans, replace, place);
+        // Text over a selection that starts inside a content control and goes on past it stands after the control, not in
+        // what is left of it: the deletion first, then the text beside the control. (With changes tracked it goes where the
+        // selection ends: ApplyFragmentReplacementTracked.)
+        bool afterControl = place is null && spans.Count == 1 && replace.Length > 0 && _settings.MaintainContentControls
+            && _trackedChanges != TrackedChangeMode.RenderInline
+            && target.Resolve(_doc!) is { } paragraph && StartsInControlAndLeaves(paragraph, spans[0]);
+        // (keeping the controls right after the edit can change the text before it: one there with the same stored value)
+        bool follows = _settings.MaintainContentControls && spans.Count == 1 && (afterControl || (format is not null && replace.Length > 0));
+        if (targets.Count == 1 && format is null && !afterControl)
             // (dAHKxodus fork: its own removal of a field whose whole result the edit took is gone since upstream 17.2,
             // whose WholeFieldsIn takes a field whole on a deletion and keeps it on a replacement, issue #1886)
-            return ReplaceTextSpansCore(target, spans, replace, deletedTextSide, revisionDate, out _);
+            return ReplaceTextSpansCore(target, spans, replace, deletedTextSide, revisionDate, place, out _);
 
         // Every physical branch keeps its own runs and revision ids. Roll back all branches
         // if any existing text/format boundary check refuses, and publish only one patch.
@@ -256,17 +294,32 @@ public sealed partial class DocxSession
         {
             foreach (var alias in targets)
             {
-                var result = ReplaceTextSpansCore(alias, spans, replace, deletedTextSide, revisionDate, out var placedAt);
+                int at = spans[0].Start;
+                // (what is left of the control the span leaves ends with the character before the span)
+                if (follows) _followed = new FollowedCharacter(alias, afterControl ? at - 1 : at);
+                var result = ReplaceTextSpansCore(alias, spans, afterControl ? string.Empty : replace, deletedTextSide, revisionDate,
+                    place, out var placedAt);
+                if (result.Success && afterControl)
+                {
+                    at = _followed!.Offset + 1;
+                    _followed = new FollowedCharacter(alias, at);
+                    result = ReplaceTextSpansCore(alias, new[] { new CharSpan(at, 0) }, replace, deletedTextSide,
+                        revisionDate, ControlPlace.Directly, out placedAt);
+                }
                 if (!result.Success) return result;
                 if (format is not null && replace.Length > 0)
                 {
                     // The text may have gone outside a field's code, away from the span (issue #1875).
-                    result = ApplyFormat(alias.Anchor.Id, new CharSpan(placedAt ?? spans[0].Start, replace.Length), format);
+                    result = ApplyFormat(alias.Anchor.Id, new CharSpan(_followed?.Offset ?? placedAt ?? at, replace.Length), format, newText: true);
                     if (!result.Success) return result;
                 }
             }
         }
-        finally { _patchSuppression--; }
+        finally
+        {
+            _patchSuppression--;
+            _followed = null;
+        }
         var success = new EditResult
         {
             Success = true,
@@ -276,6 +329,17 @@ public sealed partial class DocxSession
         transaction.Commit();
         return success;
     }
+
+    /// <summary>The last run of tracked deleted text of <paramref name="paragraph"/> between the live runs
+    /// <paramref name="after"/> and <paramref name="before"/> (null: the paragraph's start or end), or null; null too when that is a
+    /// content control's or a link's, whose look is its own.</summary>
+    private static XElement? LastStruckRunAt(XElement paragraph, XElement? after, XElement? before) =>
+        paragraph.Descendants(W.delText)
+            .Where(t => t.Parent?.Name == W.r && ReferenceEquals(t.Ancestors(W.p).First(), paragraph)
+                && t.Ancestors().TakeWhile(a => !ReferenceEquals(a, paragraph)).Any(a => a.Name == W.del))
+            .Select(t => t.Parent!)
+            .LastOrDefault(r => (after is null || r.IsAfter(after)) && (before is null || r.IsBefore(before))) is { } run
+            && !run.Ancestors().TakeWhile(a => !ReferenceEquals(a, paragraph)).Any(a => a.Name == W.sdt || a.Name == W.hyperlink) ? run : null;
 
     /// <summary>
     /// Give the other copies of the text box holding <paramref name="paragraph"/> (the VML fallback
@@ -364,7 +428,7 @@ public sealed partial class DocxSession
     /// for a span that starts in the code (issue #1875).</param>
     private EditResult ReplaceTextSpansCore(
         AnchorTarget target, IReadOnlyList<CharSpan> spans, string replace, DeletedTextSide? deletedTextSide, string revisionDate,
-        out int? placedAt)
+        ControlPlace? place, out int? placedAt)
     {
         placedAt = null;
         var anchorId = target.Anchor.Id;
@@ -387,7 +451,7 @@ public sealed partial class DocxSession
                     "span boundaries must not split a UTF-16 surrogate pair", anchorId);
 
             if (spanLength == 0)
-                return InsertTextAtBoundary(target, element, map, spanStart, replace, deletedTextSide);
+                return InsertTextAtPlace(target, element, map, spanStart, replace, deletedTextSide, place);
             var spanParts = PartsOfSpan(element, spanStart, spanLength, replace);
             parts.AddRange(spanParts.Select(p => (p.Start, p.Length, p.Text,
                 p.Text.Length > 0 && (p.Start, p.Length) != (spanStart, spanLength) ? ((int, int)?)(spanStart, spanLength) : null)));
@@ -446,6 +510,7 @@ public sealed partial class DocxSession
         var wholeFields = spans.Where(s => s.Length > 0)
             .SelectMany(s => WholeFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
         bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        var coveredControls = CoveredControls(element, map, spans, takesExact: replace.Length == 0 && place == ControlPlace.Directly);
 
         _history.RecordPreOp(TakeSnapshot());
         try
@@ -467,8 +532,11 @@ public sealed partial class DocxSession
                 if (moved is not null)
                     placedAt = Internal.RunTextMap.Build(element).Segments.First(s => ReferenceEquals(s.Run, moved)).StartOffsetInBlock;
             }
+            if (placedAt is { } movedTo && _followed is not null) _followed.Offset = movedTo;
             if (wholeFields.Count > 0)
                 RemoveWholeFields(element, wholeFields, tracked ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
+            foreach (var control in coveredControls)
+                RemoveEmptiedControl(control, tracked ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
             InvalidateProjectionCache();
             return new EditResult
             {
@@ -489,7 +557,8 @@ public sealed partial class DocxSession
     /// difference matters next to a complex field: a browser editor that types after
     /// <c>Page {PAGE} of {NUMPAGES}</c> must not put its keystrokes inside the NUMPAGES result run,
     /// where Word's next field update would discard them. The new run copies the formatting of
-    /// the run it follows (or precedes, at offset 0), minus any revision marker, and lands
+    /// the run it follows (or precedes, at offset 0), in a paragraph without text that of the paragraph's mark, minus any
+    /// revision marker, and lands
     /// OUTSIDE any field whose chrome surrounds the boundary — after the field's <c>end</c> run,
     /// or before its <c>begin</c> — except at a boundary inside a HYPERLINK field's shown text,
     /// where it goes into that text (<see cref="PointInLinkText"/>). Interior insertion accepts runs of text and tabs,
@@ -497,9 +566,16 @@ public sealed partial class DocxSession
     /// join (which is then cut around it), and must not split a UTF-16 surrogate pair. Inside a
     /// move destination it is refused.
     /// </summary>
+    /// <param name="element">The paragraph, or the content of an inline control in it: <paramref name="map"/> and
+    /// <paramref name="offset"/> are its own.</param>
+    /// <param name="directly">The text goes directly in <paramref name="element"/>: outside any content control in it whose
+    /// edge the offset is at.</param>
+    /// <param name="beside">The control the text goes just after, or just before, with nothing but content that takes no room
+    /// between them: <paramref name="deletedTextSide"/> tells its side of that. For one whose edges are both at
+    /// <paramref name="offset"/>.</param>
     private EditResult InsertTextAtBoundary(
         AnchorTarget target, XElement element, Internal.RunTextMap.Map map, int offset, string replace,
-        DeletedTextSide? deletedTextSide)
+        DeletedTextSide? deletedTextSide, bool directly = false, (XElement Control, bool After)? beside = null)
     {
         var anchorId = target.Anchor.Id;
         if (replace.Length == 0)
@@ -540,7 +616,15 @@ public sealed partial class DocxSession
             CutRunBefore(cutBefore);
             map = Internal.RunTextMap.Build(element);
         }
-        foreach (var seg in map.Segments)
+        if (beside is { } next)
+        {
+            // (text goes on with the run before it, where no other control is between them)
+            var run = next.After ? null : map.Segments.FirstOrDefault(s => s.Length > 0 && s.EndOffsetInBlock == offset).Run;
+            if (next.After) after = next.Control;
+            else if (run is not null && !element.Descendants(W.sdt).Any(c => c.IsAfter(run) && c.IsBefore(next.Control))) after = run;
+            else before = next.Control;
+        }
+        else foreach (var seg in map.Segments)
         {
             if (seg.Length == 0) continue;
             if (seg.EndOffsetInBlock == offset) { after = seg.Run; break; }
@@ -570,20 +654,27 @@ public sealed partial class DocxSession
         // before the boundary unless that run is the field's code, as the address is. Only an edge is stepped out of.
         LinkTextPoint? inLink = null;
         var rPrSource = (after ?? before)?.Element(W.rPr);
-        if (after is not null && !splitRun
-            && map.Segments.FirstOrDefault(seg => seg.Length > 0 && seg.StartOffsetInBlock == offset).Run is { } next
-            && PointInLinkText(element, after, next, deletedTextSide) is { } point)
+        if (after is not null && !splitRun && beside is null
+            && map.Segments.FirstOrDefault(seg => seg.Length > 0 && seg.StartOffsetInBlock == offset).Run is { } following
+            && PointInLinkText(element, after, following, deletedTextSide) is { } point)
         {
             inLink = point;
-            if (point.AfterInCode) rPrSource = next.Element(W.rPr);
+            if (point.AfterInCode) rPrSource = following.Element(W.rPr);
         }
-        XElement? rPr = null;
-        if (rPrSource is not null)
+        // (dAHKxodus fork) Tracked text put right after struck text goes on in its formatting, as in Word.
+        if (tracked && deletedTextSide == DeletedTextSide.After && !splitRun && beside is null && inLink is null
+            && LastStruckRunAt(element, after, map.Segments.FirstOrDefault(seg => seg.Length > 0 && seg.StartOffsetInBlock == offset).Run) is { } struck)
+            rPrSource = struck.Element(W.rPr);
+        static XElement? FormatFrom(XElement? source)
         {
-            rPr = new XElement(rPrSource);
-            rPr.Elements(W.rPrChange).Remove();
-            if (!rPr.HasElements) rPr = null;
+            if (source is null) return null;
+            var format = new XElement(source);
+            format.Elements(W.rPrChange).Remove();
+            return format.HasElements ? format : null;
         }
+        // (dAHKxodus fork) With no text to take it from, the paragraph's own: what its mark has, as Word gives it.
+        var rPr = FormatFrom(rPrSource) ?? (after is null && before is null && element.Name == W.p ? FormatOfMark(element) : null);
+        bool fromControl = directly && (beside is not null && (after ?? before)!.Name == W.sdt || rPrSource?.Ancestors().TakeWhile(a => !ReferenceEquals(a, element)).Any(a => a.Name == W.sdt) == true);
 
         // Step out of an inline container whose EDGE the boundary sits on: `after` the last run
         // of another author's w:ins (or a w:moveTo, hyperlink or smart tag) means after the
@@ -638,7 +729,7 @@ public sealed partial class DocxSession
                 cutAt = pastText;
             else
             {
-                after = StepOutOfContainersAtEnd(after, element);
+                after = StepOutOfContainersAtEnd(after, element, directly);
                 if (FieldEndAfter(after) is { } closes)
                 {
                     after = closes.Parent!;
@@ -656,7 +747,7 @@ public sealed partial class DocxSession
                 cutAt = text;
             else
             {
-                before = StepOutOfContainersAtStart(before, element);
+                before = StepOutOfContainersAtStart(before, element, directly);
                 if (FieldBeginBefore(before) is { } opens)
                 {
                     before = opens.Parent!;
@@ -698,18 +789,34 @@ public sealed partial class DocxSession
                 preOp ??= TakeSnapshot();
                 CutRunBefore(shared);
             }
-            if (BesideContentTakingNoRoom(element, after, before, side) is not { } beside)
+            if (BesideContentTakingNoRoom(element, after, before, side, beside is not null) is not { } placed)
                 return Refused(EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
                     "the requested side of a move source is outside this paragraph; resolve the move first", anchorId));
-            if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
+            if (!ReferenceEquals(placed.After, after) || !ReferenceEquals(placed.Before, before))
             {
                 // A run reached this way was not stepped to out of a field, so it may be extended. At a link's edge the
                 // text still goes outside the link, as it does at the edge of the link's text.
-                (afterBeforeFieldStep, beforeBeforeFieldStep) = beside;
-                after = beside.After is { } last ? StepOutOfContainersAtEnd(last, element) : null;
-                before = beside.Before is { } first ? StepOutOfContainersAtStart(first, element) : null;
+                (afterBeforeFieldStep, beforeBeforeFieldStep) = placed;
+                after = placed.After is { } last ? StepOutOfContainersAtEnd(last, element, directly) : null;
+                before = placed.Before is { } first ? StepOutOfContainersAtStart(first, element, directly) : null;
             }
         }
+
+        // First in a content control, right after one, or before one with no text before it, text takes the formatting the
+        // control sets for its text; anywhere else that of the text it is typed into: beside a control, never of text in it.
+        bool firstInControl = directly && after is null && element.Name == W.sdtContent;
+        if (firstInControl) rPr = OwnFormat(element.Parent?.Element(W.sdtPr));
+        else if (directly && (after ?? before) is { } neighbor && neighbor.Name == W.sdt) rPr = OwnFormat(neighbor.Element(W.sdtPr));
+        else if (fromControl)
+        {
+            var runs = (after ?? before)!.DescendantsAndSelf(W.r);
+            rPr = FormatFrom((after is not null ? runs.LastOrDefault() : runs.FirstOrDefault())?.Element(W.rPr));
+        }
+
+        // The marks of a control's own tracked insertion or deletion stay beside it: apart from it they are no pair, and the
+        // changes could not be accepted. Text goes past them.
+        if (after is not null) after = PastMarksOfControl(after, forward: true);
+        else if (before is not null) before = PastMarksOfControl(before, forward: false);
 
         // Tracked text typed inside the session author's own pending insertion extends it.
         if (tracked && (after ?? before) is { } own && OwnPendingInsertion(own, author) is not null
@@ -735,7 +842,8 @@ public sealed partial class DocxSession
                 appendAtEnd = true;
             }
             else if (before is not null && ReferenceEquals(before, beforeBeforeFieldStep)
-                && ReferenceEquals(before.Parent, element) && IsPlainTextRun(before))
+                && ReferenceEquals(before.Parent, element) && IsPlainTextRun(before)
+                && (!firstInControl || FormatOf(before) == (rPr is null ? string.Empty : MarkupOf(rPr, ownOnly: false))))
             {
                 mergeInto = before;
                 appendAtEnd = false;
@@ -790,6 +898,9 @@ public sealed partial class DocxSession
             UnidHelper.AssignToSelfAndDescendants(node);
             if (after is not null) after.AddAfterSelf(node);
             else if (before is not null) before.AddBeforeSelf(node);
+            else if (element.Name == W.sdtContent && element.Elements().TakeWhile(IsRevisionRangeMarker)
+                .LastOrDefault(e => e.Name.LocalName.EndsWith("RangeEnd", StringComparison.Ordinal)) is { } opening)
+                opening.AddAfterSelf(node);    // (the mark of the control's own insertion or deletion stays first in it)
             else if (element.Elements().FirstOrDefault(e => e.Name != W.pPr) is { } firstContent)
             {
                 // No run has any text (a paragraph holding only a field with an empty cached
@@ -820,10 +931,10 @@ public sealed partial class DocxSession
     /// paragraph with no text at all: tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>), a picture,
     /// a field that counts no text (issue #1898), or a note citation alone at the boundary (issue #1940).
     /// A field goes whole or not at all. Range markers passed over stay beside the live text. Unchanged when
-    /// nothing of the kind is there.
+    /// nothing of the kind is there. With <paramref name="toControls"/> a content control, deleted too, is the end of it.
     /// </summary>
     private static (XElement? After, XElement? Before)? BesideContentTakingNoRoom(
-        XElement paragraph, XElement? after, XElement? before, DeletedTextSide side)
+        XElement paragraph, XElement? after, XElement? before, DeletedTextSide side, bool toControls = false)
     {
         // Read away from the offset: forward after `after`, backward before `before`.
         bool forward = after is not null || before is null;
@@ -837,7 +948,8 @@ public sealed partial class DocxSession
         {
             // A run that holds nothing but empty text, as a deletion of a run's whole text leaves it, shows nothing: it is
             // passed over as a marker is, so a citation after it is still alone at the boundary (issue #1958).
-            if (IsContentless(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
+            if (IsContentless(e) || IsRevisionRangeMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
+            if (toControls && e.Name == W.sdt) break;
             if (!TakesNoRoom(e))
             {
                 // A note citation takes no room in the offsets either, but it shows its number, so it is content of its
@@ -873,6 +985,8 @@ public sealed partial class DocxSession
         {
             if (OutsideMoveSourceRange(last, forward: true) is not { } end) return null;
             last = end;
+            // (past the marker that ends a deleted control's range, so the text is no part of that deletion)
+            while (last.ElementsAfterSelf().FirstOrDefault() is { } closing && closing.Name == W.customXmlDelRangeEnd) last = closing;
         }
         // Already adjacent on the requested side: keep the run anchor, which an untracked
         // insertion can extend instead of adding a run beside it.
@@ -945,7 +1059,8 @@ public sealed partial class DocxSession
     /// mark, and is passed only alone (<see cref="BesideContentTakingNoRoom"/>); a comment reference, a content control,
     /// math or a move destination's range marker is not passed.
     /// </summary>
-    private static bool TakesNoRoom(XElement e) => IsRemovedText(e)
+    // (dAHKxodus fork: nor does a content control deleted with its text while tracking is on)
+    private static bool TakesNoRoom(XElement e) => IsRemovedText(e) || (e.Name == W.sdt && IsStruck(e))
         || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
             : (e.Name == W.ins || e.Name == W.fldSimple)
                 && e.Elements().All(c => c.Name == W.rPr || c.Name == W.fldData || IsInlineMarker(c) || (c.Name == W.r && TakesNoRoom(c))));
@@ -1176,24 +1291,40 @@ public sealed partial class DocxSession
     /// <summary>Climb from <paramref name="node"/> through every <see cref="BoundaryContainers"/>
     /// ancestor or simple field (short of <paramref name="paragraph"/>) in which it is the last content, so an
     /// insert "after" it lands after the container.</summary>
-    private static XElement StepOutOfContainersAtEnd(XElement node, XElement paragraph)
+    /// <param name="controls">Climb out of content controls too, whose edges are otherwise inside them. Runs with nothing in
+    /// them, struck text and the marks of a deletion of the control itself are no part of a control's edge.</param>
+    private static XElement StepOutOfContainersAtEnd(XElement node, XElement paragraph, bool controls = false)
     {
         while (node.Parent is { } parent && !ReferenceEquals(parent, paragraph)
-            && (BoundaryContainers.Contains(parent.Name) || parent.Name == W.fldSimple)
-            && !node.ElementsAfterSelf().Any(e => !IsInlineMarker(e)))
+            && (BoundaryContainers.Contains(parent.Name) || parent.Name == W.fldSimple
+                || (controls && (parent.Name == W.sdtContent || parent.Name == W.sdt)))
+            && !node.ElementsAfterSelf().Any(e => !IsInlineMarker(e)
+                && !(controls && (IsContentless(e) || IsRevisionRangeMarker(e) || (parent.Name == W.sdtContent && IsRemovedText(e))))))
             node = parent;
         return node;
     }
 
     /// <summary>The mirror of <see cref="StepOutOfContainersAtEnd"/> for an insert "before"
     /// the container's first content.</summary>
-    private static XElement StepOutOfContainersAtStart(XElement node, XElement paragraph)
+    private static XElement StepOutOfContainersAtStart(XElement node, XElement paragraph, bool controls = false)
     {
         while (node.Parent is { } parent && !ReferenceEquals(parent, paragraph)
-            && (BoundaryContainers.Contains(parent.Name) || parent.Name == W.fldSimple)
-            && !node.ElementsBeforeSelf().Any(e => !IsInlineMarker(e)))
+            && (BoundaryContainers.Contains(parent.Name) || parent.Name == W.fldSimple
+                || (controls && (parent.Name == W.sdtContent || parent.Name == W.sdt)))
+            && !node.ElementsBeforeSelf().Any(e => !IsInlineMarker(e)
+                && !(controls && (e.Name == W.sdtPr || IsContentless(e) || IsRevisionRangeMarker(e) || (parent.Name == W.sdtContent && IsRemovedText(e))))))
             node = parent;
         return node;
+    }
+
+    /// <summary>The last of the revision marks around the content control <paramref name="node"/> on the side asked for, or
+    /// <paramref name="node"/> itself where it has none or is no control.</summary>
+    private static XElement PastMarksOfControl(XElement node, bool forward)
+    {
+        if (node.Name != W.sdt) return node;
+        return (forward ? node.ElementsAfterSelf() : node.ElementsBeforeSelf().Reverse())
+            .TakeWhile(e => IsRevisionRangeMarker(e) && e.Name.LocalName.EndsWith(forward ? "RangeEnd" : "RangeStart", StringComparison.Ordinal))
+            .LastOrDefault() ?? node;
     }
 
     /// <summary>The mirror of <see cref="FieldEndAfter"/>: if the start of <paramref name="run"/>'s text sits inside a
@@ -2035,6 +2166,16 @@ public sealed partial class DocxSession
 
         var deletedRuns = new List<XElement>(match.Fragments.Count);
         XElement? insertedRun = null;
+        // The text takes the place and the look of the first text it replaces. Over a selection that crosses an edge of a
+        // content control it goes where the selection ends, as in Word, which leaves the struck text where it was: into the
+        // control the selection ends in, or after one it goes on past.
+        int lands = 0, like = 0;
+        if (_settings.MaintainContentControls && replace.Length > 0)
+        {
+            var holders = match.Fragments.Select(f => runsByUnid.GetValueOrDefault(f.Unid)?.Ancestors(W.sdt).FirstOrDefault()).ToList();
+            if (holders.Any(h => !ReferenceEquals(h, holders[0])))
+                (lands, like) = (holders.Count - 1, holders.FindIndex(h => ReferenceEquals(h, holders[^1])));
+        }
         // A span that starts in a field's code and reaches past it puts its replacement outside the code (see
         // ApplyFragmentReplacement).
         var outside = replace.Length == 0 ? null
@@ -2057,23 +2198,23 @@ public sealed partial class DocxSession
 
             if (i == 0 && outside is not null)
                 insertedRun = CloneRunWithRevisionText(placement?.Format ?? run, W.t, replace);
+            // Snapshot the original formatting before changing/reusing the live run.
+            if (i == like && replace.Length > 0 && outside is null)
+                insertedRun = CloneRunWithRevisionText(run, W.t, replace);
 
             // The session author's own pending insertion is a draft, as in Word: text removed
             // from it is cut out with no trace, and a replacement that starts in it joins it
             // (issue #1316). A run it empties goes, with any envelope that leaves empty.
             if (OwnPendingInsertion(run, author) is { } ownInsertion)
             {
-                var inserted = i == 0 && outside is null ? replace : string.Empty;
+                var inserted = i == lands && outside is null ? replace : string.Empty;
+                if (inserted.Length > 0) insertedRun = null;
                 if (concat.Length - len + inserted.Length == 0 && !HasNonTextRunContent(run))
                     RemoveFromInsertion(run, ownInsertion);
                 else
                     ReplaceRunTextRange(run, start, len, inserted);
                 continue;
             }
-
-            // Snapshot the original formatting before changing/reusing the live run.
-            if (i == 0 && replace.Length > 0 && outside is null)
-                insertedRun = CloneRunWithRevisionText(run, W.t, replace);
 
             var replacementNodes = new List<XElement>();
             var untouched = new List<XElement>();
@@ -2159,8 +2300,7 @@ public sealed partial class DocxSession
 
         // A marker between deletion slices stays outside their envelopes. Put replacement
         // text at the first selected slice, before any such marker, just as the untracked path does.
-        var firstEnvelope = deletionEnvelopes[0];
-        var insertionAnchor = firstEnvelope;
+        var insertionAnchor = deletionEnvelopes[lands == 0 ? 0 : ^1];
         var insertionEnvelope = CreateRevisionEnvelope(W.ins, author, date);
         insertionEnvelope.Add(insertedRun);
         // Not inside another author's insertion: Word cuts theirs around the new one (#1318).
@@ -2948,6 +3088,7 @@ public sealed partial class DocxSession
         bool structurallyRemoves = !trackedChanges || toRemove.Any(el =>
             (el.Name != W.p && el.Name != W.tbl && el.Name != W.sdt && el.Name != W.customXml)
             || (el.Name == W.p && el != retainedParagraph && IsWhollyOwnInsertion(el, author))
+            || (el.Name == W.tbl && IsWhollyOwnInsertedTable(el, author))
             || HasOwnInsertedContent(el, author));
         var hyperlinkOwner = structurallyRemoves
             ? Internal.OwnedPartRelationships.FindOwner(_doc!, fromElement) : null;
@@ -2987,9 +3128,17 @@ public sealed partial class DocxSession
                         CollectAnchors(el, includeDescendants: false, index, anchorForPatchScope, modified, modifiedIds);
                         MarkParagraphAsTrackedDeleted(el, stamp, preserveParagraphMark: el == retainedParagraph);
                     }
+                    else if (el.Name == W.tbl && IsWhollyOwnInsertedTable(el, stamp.Author))
+                    {
+                        // (as the author's own paragraph above)
+                        CollectAnchors(el, includeDescendants: true, index, anchorForPatchScope, trackedRemoved, trackedRemovedIds);
+                        el.Remove();
+                    }
                     else if (el.Name == W.tbl)
                     {
                         CollectAnchors(el, includeDescendants: false, index, anchorForPatchScope, modified, modifiedIds);
+                        foreach (var row in OwnRowsToRemove(el, stamp.Author))
+                            CollectAnchors(row, includeDescendants: true, index, anchorForPatchScope, trackedRemoved, trackedRemovedIds);
                         MarkTableAsTrackedDeleted(el, stamp);
                     }
                     else if (el.Name == W.sdt || el.Name == W.customXml)
@@ -3068,6 +3217,19 @@ public sealed partial class DocxSession
             if (anchor is { } found && seenIds.Add(found.Id))
                 destination.Add(found);
         }
+    }
+
+    /// <summary>The formatting text typed in an empty paragraph takes in Word, that of the paragraph's mark, as a new element; null
+    /// when the mark has none. Not the marks of tracked changes, and not that the mark is hidden: what is typed is to be
+    /// seen.</summary>
+    internal static XElement? FormatOfMark(XElement paragraph)
+    {
+        if (paragraph.Element(W.pPr)?.Element(W.rPr) is not { HasElements: true } mark) return null;
+        var format = new XElement(mark);
+        format.Elements().Where(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo
+            || e.Name == W.rPrChange || e.Name == W.vanish || e.Name == W.specVanish).Remove();
+        foreach (var e in format.DescendantsAndSelf()) e.Attribute(PtOpenXml.Unid)?.Remove();
+        return format.HasElements ? format : null;
     }
 
     /// <summary>A paragraph whose mark an earlier revision already deletes or moves away.</summary>

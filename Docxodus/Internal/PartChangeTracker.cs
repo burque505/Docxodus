@@ -106,6 +106,10 @@ internal sealed class PartChangeTracker
     /// (<see cref="RenderShellSources"/>).</summary>
     internal Channel ForShell { get; } = new();
 
+    /// <summary>Changes since the session last settled this part's content controls
+    /// (<see cref="DocxSessionSettings.MaintainContentControls"/>).</summary>
+    internal Channel ForControls { get; } = new();
+
     /// <summary>The tracker for <paramref name="document"/>, attached on first use. A tracker
     /// attached now has seen nothing that happened before, so a consumer must only trust it
     /// from the moment it first read the tree in full.</summary>
@@ -179,6 +183,7 @@ internal sealed class PartChangeTracker
                 ForIndex.AddBlock(current);
                 ForFacts.AddBlock(current);
                 ForShell.AddBlock(current);
+                ForControls.AddBlock(current);
                 return;
             }
             if (parent is null)
@@ -196,5 +201,6 @@ internal sealed class PartChangeTracker
         ForIndex.MarkShell();
         ForFacts.MarkShell();
         ForShell.MarkShell();
+        ForControls.MarkShell();
     }
 }

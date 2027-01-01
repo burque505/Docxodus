@@ -796,7 +796,7 @@ public sealed partial class DocxSession
                 }
             }
         }
-        if (update.Changed) InvalidateProjectionCache();
+        if (update.Changed) InvalidateProjectionCache(controls: ControlUpkeep.SettleOnly);
         return added;
     }
 

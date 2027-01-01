@@ -2515,6 +2515,19 @@ public sealed class EditResult
     /// <summary>The style created or changed, by <see cref="DocxSession.SetStyle"/>.</summary>
     public string? StyleId { get; init; }
 
+    /// <summary>Paragraphs that content-control upkeep changed beyond what the edit itself did
+    /// (<see cref="DocxSessionSettings.MaintainContentControls"/>): a placeholder shown again or replaced, or another
+    /// control bound to the value the edit changed. The edit's own block is listed when that happened in it. A client that
+    /// drew the edit itself draws these again. Empty for any other edit.</summary>
+    public IReadOnlyList<Anchor> SettledBlocks { get; init; } = Array.Empty<Anchor>();
+
+    internal EditResult WithSettledBlocks(IReadOnlyList<Anchor> settled) => new()
+    {
+        Success = Success, Error = Error, Created = Created, Removed = Removed, Modified = Modified, Patch = Patch,
+        TableAnchors = TableAnchors, AnnotationId = AnnotationId, HyperlinkId = HyperlinkId, BookmarkName = BookmarkName,
+        ImageId = ImageId, Caret = Caret, StyleId = StyleId, SettledBlocks = settled,
+    };
+
     internal static EditResult Fail(EditErrorCode code, string message, string? anchorId = null) =>
         new() { Success = false, Error = new EditError(code, message, anchorId) };
 
@@ -2608,6 +2621,27 @@ public sealed class DocxSessionSettings
     /// through unchanged) — see issue #140.
     /// </summary>
     public bool SmartQuotes { get; init; } = false;
+
+    /// <summary>
+    /// When <c>true</c>, edits in and around content controls (<c>w:sdt</c>) follow the desktop word processor's
+    /// rules, whichever operation makes them. Text put over a placeholder replaces it and takes the formatting the
+    /// control sets for its text; a control left empty shows its placeholder again. A date control's stored date
+    /// follows its text. The value a bound control stores (custom XML, or a document property) follows the control,
+    /// and so does every other control bound to the same value. A locked control refuses the edit
+    /// (<see cref="EditErrorCode.ContentControlLocked"/>), and a check box or drop-down list refuses typed text. A
+    /// deletion that reaches past both ends of a control removes it. The blocks this changed besides the edit's own are
+    /// named in <see cref="EditResult.SettledBlocks"/>. Default <c>false</c>: an edit changes the control's text and
+    /// nothing else, and a bound control can only be filled by detaching it.
+    /// </summary>
+    public bool MaintainContentControls { get; init; } = false;
+
+    /// <summary>
+    /// When <c>true</c>, <see cref="DocxSession.ListRevisions"/> gives an author's neighboring marks of one kind as one
+    /// revision whatever their dates, as the desktop word processor counts, accepts and rejects them: text typed with
+    /// pauses, a paragraph added after it, an added row with the text typed in it. Default <c>false</c>: marks of
+    /// different dates are revisions of their own.
+    /// </summary>
+    public bool NeighboringRevisionsAsOne { get; init; } = false;
 
     /// <summary>
     /// When <c>false</c>, mutation ops return <c>Patch = null</c> and skip the per-op

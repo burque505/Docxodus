@@ -446,6 +446,57 @@ public sealed partial class DocxSession
                 MarkParagraphContentAndMark(paragraph, wrapperName, author, date);
     }
 
+    /// <summary>Whether <paramref name="row"/> and all it holds are the session author's own pending insertion: the row's
+    /// mark and all text in it, no paragraph of it but a cell's last without the author's mark, and no comment. A tracked
+    /// deletion removes such a row, as Word does, for its insertion was nobody else's to accept or reject. What only shows
+    /// that a control is empty, and a bookmark with both its ends in the row, are no text.</summary>
+    private bool IsWhollyOwnInsertedRow(XElement row, string author)
+    {
+        bool IsOwn(XElement e)
+        {
+            if (e.Name == W.p)
+                return (IsOwnInsertion(e.Element(W.pPr)?.Element(W.rPr)?.Element(W.ins), author)
+                        || (e.Parent!.Name == W.tc && !e.ElementsAfterSelf().Any()
+                            && e.Element(W.pPr)?.Element(W.rPr)?.Element(W.del) is null))
+                    && e.Elements().All(child => child.Name == W.pPr || IsOwn(child));
+            if (e.Name == W.tr) return IsWhollyOwnInsertedRow(e, author);
+            if (e.Name == W.sdt)
+                return IsSet(e.Element(W.sdtPr)?.Element(W.showingPlcHdr)) || e.Elements(W.sdtContent).Elements().All(IsOwn);
+            if (e.Name == W.tc || e.Name == W.tbl || e.Name == W.customXml) return e.Elements().All(IsOwn);
+            if (e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd)
+                return row.Descendants(e.Name == W.bookmarkStart ? W.bookmarkEnd : W.bookmarkStart)
+                    .Any(other => (string?)other.Attribute(W.id) == (string?)e.Attribute(W.id));
+            return e.Name == W.tcPr || e.Name == W.trPr || e.Name == W.tblPr || e.Name == W.tblGrid || e.Name == W.tblPrEx
+                || e.Name == W.customXmlPr || e.Name == W.customXmlInsRangeStart || e.Name == W.customXmlInsRangeEnd
+                || IsOwnInsertedContent(e, author);
+        }
+        var trPr = row.Element(W.trPr);
+        return IsOwnInsertion(trPr?.Element(W.ins), author) && trPr!.Element(W.del) is null && row.Elements().All(IsOwn);
+    }
+
+    /// <summary>Whether a cell of <paramref name="row"/> starts a vertical merge that goes on in the next row, whose cell
+    /// would lead the merge without it.</summary>
+    private static bool LeadsMergeIntoNextRow(XElement row) =>
+        row.ElementsAfterSelf(W.tr).FirstOrDefault() is { } next
+        && RowGrid(row).Any(g => VMergeRestart(g.Tc) == true
+            && AlignedCell(next, g) is { } heir && VMergeRestart(heir) == false);
+
+    /// <summary>As <see cref="LeadsMergeIntoNextRow"/>, into a row that is not the author's own insertion: no change to
+    /// that row would be recorded.</summary>
+    private bool LeadsMergeIntoAnotherRow(XElement row, string author) =>
+        LeadsMergeIntoNextRow(row)
+        && !IsOwnInsertion(row.ElementsAfterSelf(W.tr).First().Element(W.trPr)?.Element(W.ins), author);
+
+    /// <summary>The rows a tracked deletion of <paramref name="table"/> removes, where it is not wholly the author's own.</summary>
+    private List<XElement> OwnRowsToRemove(XElement table, string author) =>
+        IsWhollyOwnInsertedTable(table, author) ? new()
+            : WordprocessingMLUtil.TableRows(table)
+                .Where(row => IsWhollyOwnInsertedRow(row, author) && !LeadsMergeIntoAnotherRow(row, author)).ToList();
+
+    /// <summary>Whether every row of <paramref name="table"/> is the session author's own pending insertion.</summary>
+    private bool IsWhollyOwnInsertedTable(XElement table, string author) =>
+        WordprocessingMLUtil.TableRows(table).ToList() is { Count: > 0 } rows && rows.All(row => IsWhollyOwnInsertedRow(row, author));
+
     /// <summary>An empty clone of <paramref name="referenceCell"/>'s shell (width, borders, shading,
     /// valign). Merge markup is always dropped — a clone is a fresh cell, never half of somebody
     /// else's merge — except <c>w:gridSpan</c> when <paramref name="keepSpan"/> is set, which a new
@@ -767,7 +818,9 @@ public sealed partial class DocxSession
 
     /// <summary>Delete the row containing <paramref name="cellAnchorId"/>. A vertical merge whose
     /// lead row this is survives: the next row's continuation is promoted to the merge's new
-    /// restart, so the run is never left headless. Deleting the last row removes the whole table.</summary>
+    /// restart, so the run is never left headless. Deleting the last row removes the whole table.
+    /// With changes tracked the row is marked deleted, but one that is wholly the session author's own
+    /// pending insertion is removed, as Word does (<see cref="IsWhollyOwnInsertedRow"/>).</summary>
     public EditResult DeleteTableRow(string cellAnchorId)
     {
         if (ResolveCell(cellAnchorId, out _, out _, out var tr, out var tbl, out var target) is { } err)
@@ -776,18 +829,18 @@ public sealed partial class DocxSession
         var removalRoot = WordprocessingMLUtil.TableRows(tbl!).Count() <= 1 ? tbl! : tr!;
         // Tracked mode marks the row deleted instead of removing it, so nothing that lives
         // inside it is actually going away — validating a removal that does not happen is a
-        // false refusal.
-        if (_trackedChanges != TrackedChangeMode.RenderInline
-            && ValidateBookmarkRemoval(new[] { removalRoot }, cellAnchorId) is { } bookmarkError)
-            return bookmarkError;
+        // false refusal. The author's own new row does go, unless a bookmark in it is needed.
+        bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        var author = _revisionAuthor ?? "docxodus";
+        bool own = tracked && IsWhollyOwnInsertedRow(tr!, author) && !LeadsMergeIntoAnotherRow(tr!, author);
+        var bookmarkError = !tracked || own ? ValidateBookmarkRemoval(new[] { removalRoot }, cellAnchorId) : null;
+        if (!tracked && bookmarkError is not null) return bookmarkError;
+        bool marks = tracked && (!own || bookmarkError is not null);
         if (RefuseUnresolvedTableStructure(tbl!, cellAnchorId) is { } pending) return pending;
-        if (RefuseNestedTrackedPropertyChange(
+        if (marks && RefuseNestedTrackedPropertyChange(
                 new[] { (tr!.Element(W.trPr), W.trPrChange) }, cellAnchorId) is { } pendingRowFormat)
             return pendingRowFormat;
-        if (_trackedChanges == TrackedChangeMode.RenderInline
-            && tr!.ElementsAfterSelf(W.tr).FirstOrDefault() is { } trackedNext
-            && RowGrid(tr).Any(g => VMergeRestart(g.Tc) == true
-                && AlignedCell(trackedNext, g) is { } heir && VMergeRestart(heir) == false))
+        if (marks && LeadsMergeIntoNextRow(tr!))
             return TrackedStructureUnsupported(
                 "DeleteTableRow across a vertical-merge restart", cellAnchorId);
 
@@ -796,11 +849,7 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            if (_trackedChanges == TrackedChangeMode.RenderInline)
-            {
-                MarkRowAsTrackedRevision(tr!, inserted: false,
-                    _revisionAuthor ?? "docxodus", NextTrackedFormatRevisionDate());
-            }
+            if (marks) MarkRowAsTrackedRevision(tr!, inserted: false, author, NextTrackedFormatRevisionDate());
             else if (WordprocessingMLUtil.TableRows(tbl!).Count() <= 1) tbl!.Remove();
             else
             {

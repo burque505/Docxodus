@@ -154,9 +154,9 @@ removed appears in `Removed`.
 ## Locks, bindings, and nesting
 
 Content locks are effective through ancestors **for the content-control operations on
-this page**. `w:lock` is not yet consulted by the generic anchor-addressed surface: an
-op such as `ReplaceTextAtSpan` or `DeleteRange` still edits through a `contentLocked`
-control. Honouring `w:lock` document-wide is a separate change to the generic
+this page**. Unless the session maintains controls (below), `w:lock` is not consulted by
+the generic anchor-addressed surface: an op such as `ReplaceTextAtSpan` or `DeleteRange`
+still edits through a `contentLocked` control. Honouring `w:lock` document-wide is a separate change to the generic
 mutation path and is outside issue #452. A locked target or ancestor fails
 without changing history. A whole-content replacement that would discard a nested
 control is also refused; callers address the nested child directly.
@@ -177,11 +177,99 @@ is a direct child, at least one sibling item will remain, and its wrapper is not
 locked. Orphaned/non-direct items and clone-sensitive templates remain enumerable with
 the corresponding diagnostic.
 
-Bindings fail closed by default. Both `w:dataBinding` and the Office 2013
+Bindings fail closed unless the session maintains controls. Both `w:dataBinding` and the Office 2013
 `w15:dataBinding` form are recognized. `bindingPolicy: "detach_target"` is the only
 opt-in: it removes the selected control's own native binding element before the
 mutation. It never removes an ancestor binding and never edits or regenerates a
 Custom XML data part. A target inside a bound ancestor is always refused.
+
+## Maintained controls
+
+(dAHKxodus fork.) With `DocxSessionSettings.MaintainContentControls` (`maintainContentControls` on the wire,
+`maintain_content_controls` in Python; off by default) every operation that changes what a content control holds leaves
+the control as Word would, whichever operation it is: typed text, a typed fill, a replaced match, a deleted block. It is
+meant for a session a person types in. With it off, the operations above work as described and the generic ones change a
+control's text and nothing else.
+
+What follows an edit is part of its undo step. The rules were measured: `docs/ooxml_corner_cases.md`, "Typing in content
+controls".
+
+| The edit | What follows |
+|---|---|
+| reaches into a placeholder that shows | It takes the whole placeholder, and text it puts there replaces it, in the formatting the control sets for its text (`w:sdtPr/w:rPr`). A placeholder is no text of the document, so its removal is never a tracked change. |
+| takes all a control holds | The control shows its placeholder: the building block `w:placeholder` names in the glossary part, with its character style brought over when the document lacks it; else the placeholder it showed earlier in the session; else five spaces. While struck text is left in it, it shows none. |
+| deletes text past both ends of a control | The control goes too. With tracking on it is marked as deleted, as `DeleteRange` marks one. |
+| deletes the last paragraph a control is around | The control goes with it. A table cell, header, footer, note or text box that is left without the paragraph it needs gets an empty one. |
+| changes a date's text | `w:fullDate` becomes the day the text writes out, and is removed when it writes none. |
+| changes a bound control | The value is stored, and every other control bound to it, in any story, shows it: a date in its own format, a list by its item's display text, a check box by its glyph, an empty value by the placeholder. Of several bound controls one operation changes, the first decides. |
+| puts text in a `w:temporary` control | The control goes and its text stays. |
+
+An edit a control does not allow is refused, and the operation rolls back:
+
+- `content_control_locked` for a change of locked content, or of a group's own text, and for deleting a control that is
+  locked against it. A control inside a locked one or a group stays open unless it is locked itself.
+- `content_control_wrong_type` for text in a check box, and for text in a drop-down list that is none of its items.
+
+A typed fill of a bound control needs no `detach_target` then, since the stored value follows it, and a locked ancestor
+does not lock the controls in it; `ListContentControls` reports both. A date control also reports `DateValue`, its day, and
+`DateText`, that day in the control's own format, which Word shows once the caret leaves the control.
+
+`EditResult.SettledBlocks` names the paragraphs changed this way, the edit's own among them when it was one. A client that
+draws its edits itself draws those again.
+
+### Stored values
+
+`w:storeItemID` names a custom XML part or one of the two parts of document properties. An id the document does not have
+is looked for in every custom XML part. `StoredValuePath` reads the paths Word writes and the ones templates written by hand
+use. Two things cannot be stored: a value whose path it does not read, and formatted content (`w15:dataBinding`, which
+stores a whole package as one XML text) that needs other parts, such as a picture or a link. Then the edited control loses
+its binding, because Word shows the stored value when it opens a document, and the old one would replace the edit. Undo and
+Redo bring back the stored values with the text.
+
+### Which side of an edge
+
+An offset at the edge of an inline control is both in the control and beside it. `ReplaceTextAtSpan` and
+`ReplaceTextAtSpanWithFormat` take an optional `contentControlId`: a control's anchor id puts the text in that control, the
+empty string directly in the paragraph. The empty string with a non-empty span and no text also removes a control the span
+covers exactly, in the paragraph or around it alone, as a second Backspace does in Word.
+
+A control that holds no text, as when all of it is struck through, has both its sides, and the place in it, at one offset.
+There `"after <id>"` and `"before <id>"` put the text beside it. `deletedTextSide` is then its side of the struck text between
+that control and the next one, so every place a caret can stand among struck text and struck controls has a name, but one
+between two struck pieces with no control between them.
+
+The render option `contentControls` (`WmlToHtmlConverterSettings.StampContentControls`) tells an editor where the edges are.
+The converter leaves the controls out of its output and marks their text instead: `data-sdt` names the controls a run is
+in, outermost first, and `data-sdt-kind` the kind of each with its flags (`Internal/ContentControlMarks.cs`). A control in a
+`w:del`, struck with its paragraph, gets no marks: it is gone, and nothing goes in it any more.
+
+### How it runs
+
+Each operation calls `InvalidateProjectionCache` once its change is made, and that calls `KeepControls` before anything reads
+the edited tree. So upkeep is part of the operation, and can still refuse it. What every control holds is noted before the
+first edit; after that a channel of `PartChangeTracker` names the blocks that changed, so an edit costs the blocks it
+touched and not the whole document. Updating fields refuses nothing (`ControlUpkeep.SettleOnly`), and a raw XML edit is
+left as written (`ControlUpkeep.Leave`).
+
+### In the browser editor
+
+The editor turns both options on. `npm/src/content-controls.ts` reads a paragraph's marks. The edges of the controls in the
+paragraph part its text into stretches, and a caret's *slot* is the number of edges before it; slot and offset together name
+one place, though two slots can look the same on the page. `editor.ts` ("Content controls") does itself what a browser gets
+wrong there: typing and deleting at an edge, arrow keys across one, Enter, Tab, clicks, pasting and composed text. A
+paragraph with controls is drawn again when its typing is stored, and so are the paragraphs in `settledBlocks`, on every page.
+
+A selection over a line's end, typed over or deleted, follows what Word was measured to do: a control it covers in its first
+or last paragraph goes with the text, prompt or not, and one it starts or ends in stays with what is left in it. With changes
+tracked the covered control stays, its text struck. A selection from or into a table does not follow this rule yet.
+
+### Not done
+
+- Opening a document changes nothing. A control whose text differs from the stored value shows its text; Word shows the
+  stored value.
+- Picture controls and repeating sections are not kept: they are as an edit leaves them.
+- In the browser editor a list item, a day or a check cannot be picked yet, and text pasted in an inline control, or in one that
+  holds plain text, loses its formatting.
 
 ## Transports
 

@@ -219,7 +219,7 @@ const FORMATS: ReadonlyArray<[FormatKey, string]> = [
 
 const formatCommands = Object.fromEntries(FORMATS.map(([key, word]): [string, CommandSpec] => [key, {
   group: "font",
-  description: `Make the selection ${word}, or toggle it when "on" is left out (the whole paragraph with no selection).`,
+  description: `Make the selection ${word}, or toggle it when "on" is left out (with nothing selected, what is typed next at the caret).`,
   args: { "on?": "boolean" },
   run: (e, a) => e.format(key, a.optBool("on")),
 }]));

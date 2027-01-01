@@ -89,6 +89,11 @@ internal sealed record HtmlConversionOptions
     /// default; an editor turns it on with the <c>referenceFields</c> render option.</summary>
     public bool StampReferenceFields { get; init; }
 
+    /// <summary>Mark the text of content controls with the controls it is in (see
+    /// <see cref="WmlToHtmlConverterSettings.StampContentControls"/>). Off by default; an editor turns it on with the
+    /// <c>contentControls</c> render option.</summary>
+    public bool StampContentControls { get; init; }
+
     /// <summary>Mark page breaks outside paginated output with <c>data-docx-page-break</c> (see
     /// <see cref="WmlToHtmlConverterSettings.MarkPageBreaks"/>). Off by default; the browser
     /// editor's render profile turns it on.</summary>
@@ -209,6 +214,7 @@ internal static class HtmlConversionOps
             NormalizeBulletMarkers = options.NormalizeBulletMarkers,
             StampPageNumberFields = options.StampPageNumberFields,
             StampReferenceFields = options.StampReferenceFields,
+            StampContentControls = options.StampContentControls,
             MarkPageBreaks = options.MarkPageBreaks,
             AuthorColors = options.AuthorColors is null ? null : new Dictionary<string, string>(options.AuthorColors),
             // Embed images as base64 data URIs — no SkiaSharp needed (WASM-safe).
@@ -823,7 +829,7 @@ internal static class HtmlConversionOps
                     RetargetPartRelationships(liveDoc, siblings[i], clone, renderMain, copiedImages);
                 identity?.Record(siblings[i], clone);
                 // Identity pairs source/clone descendants before this stamp adds children.
-                WmlToHtmlConverter.StampFitTextExclusions(siblings[i], clone);
+                WmlToHtmlConverter.StampFitTextExclusions(siblings[i], clone, options.StampContentControls);
                 bodyContent.Add(clone);
             }
             if (fieldIndex?.Closer(siblings, start, end) is { } closer) bodyContent.Add(closer);
@@ -1568,6 +1574,7 @@ internal static class HtmlConversionOps
             // itself painting page boxes. Default false keeps the pinned output identical.
             StampPageNumberFields = options.StampPageNumberFields,
             StampReferenceFields = options.StampReferenceFields,
+            StampContentControls = options.StampContentControls,
             MarkPageBreaks = options.MarkPageBreaks,
             // Pagination changes within-block output too: an anchored picture or text box is
             // positioned absolutely inside its page box, where the flow render centres it as a
