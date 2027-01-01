@@ -51,6 +51,17 @@ const docTexts = (page: Page) => page.evaluate(() =>
   Array.from(document.querySelectorAll<HTMLElement>('#np-host [data-anchor][contenteditable="true"]')).map((b) => (b.textContent ?? '').replace(/[\s ]+$/, '')));
 const outline = (page: Page) => page.evaluate(() => (window as any).__ribbon.exec('outline')
 );
+/** A drag as a hand makes it, in several moves: with one jump (`dragTo`) the browser now and then takes no drop. */
+async function drag(page: Page, from: string, to: string, y: number) {
+  const a = (await row(page, from).boundingBox())!;
+  await page.mouse.move(a.x + 30, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 30, a.y + a.height / 2 + 6, { steps: 3 });
+  const b = (await row(page, to).boundingBox())!;
+  await page.mouse.move(b.x + 20, b.y + y, { steps: 6 });
+  await page.mouse.move(b.x + 21, b.y + y);
+  await page.mouse.up();
+}
 const row = (page: Page, text: string) => page.locator(rows).filter({ hasText: text }).first();
 
 async function menu(page: Page, text: string, item: string) {
@@ -89,15 +100,80 @@ test('collapse hides subheadings in the pane only; Show Heading Levels and Expan
 
 test('dragging a heading moves it with its text and subheadings, as one undo step', async ({ page }) => {
   await mount(page, DOC);
-  await row(page, 'Alpha').dragTo(row(page, 'Gamma'), { targetPosition: { x: 20, y: 2 } });
+  await drag(page, 'Alpha', 'Gamma', 2);
   await expect.poll(() => docTexts(page)).toEqual(['Beta', 'beta text', 'Alpha', 'alpha text', 'Alpha sub', 'sub text', 'Gamma', 'gamma text']);
   await expect.poll(() => paneTexts(page)).toEqual(['Beta', 'Alpha', 'Alpha sub', 'Gamma']);
   await page.locator(blocks).first().click();
   await page.keyboard.press('Control+z');
   await expect.poll(() => docTexts(page)).toEqual(DOC.map((l) => l.replace(/^\d /, '')));
+  await expect.poll(() => paneTexts(page)).toEqual(['Alpha', 'Alpha sub', 'Beta', 'Gamma']);
   // to the end, below the last heading
-  await row(page, 'Beta').dragTo(row(page, 'Gamma'), { targetPosition: { x: 20, y: 14 } });
+  await drag(page, 'Beta', 'Gamma', 14);
   await expect.poll(() => docTexts(page)).toEqual(['Alpha', 'alpha text', 'Alpha sub', 'sub text', 'Gamma', 'gamma text', 'Beta', 'beta text']);
+});
+
+/** (dAHKxodus fork) Pressing the mouse in the pane stores what was just typed, and that changes the headings: the row under
+ *  the mouse stays for the click or the drag. */
+for (const paginated of [false, true]) {
+  const view = paginated ? 'page' : 'continuous';
+  const typeInGamma = async (page: Page) => {
+    await mount(page, DOC, paginated);
+    await page.locator(blocks).nth(6).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('s');
+  };
+  const centre = async (page: Page, text: string) => { const b = (await row(page, text).boundingBox())!; return { x: b.x + 30, y: b.y + b.height / 2 }; };
+
+  test(`a heading typed in is dragged at once (${view} view)`, async ({ page }) => {
+    await typeInGamma(page);
+    const from = await centre(page, 'Gamma'), to = await centre(page, 'Alpha');
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.waitForTimeout(150);    // (a hand is slower than the pane)
+    await page.mouse.move(to.x, to.y - 2, { steps: 5 });
+    await page.mouse.move(to.x, to.y - 8);
+    await page.mouse.up();
+    await expect.poll(() => docTexts(page)).toEqual(['Gammas', 'gamma text', 'Alpha', 'alpha text', 'Alpha sub', 'sub text', 'Beta', 'beta text']);
+    await expect.poll(() => paneTexts(page)).toEqual(['Gammas', 'Alpha', 'Alpha sub', 'Beta']);
+  });
+
+  test(`a click in the pane right after typing in a heading goes to the heading clicked (${view} view)`, async ({ page }) => {
+    await typeInGamma(page);
+    const at = await centre(page, 'Beta');
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.waitForTimeout(150);
+    await page.mouse.up();
+    await expect(row(page, 'Beta')).toHaveAttribute('data-current', '');
+    await expect.poll(() => paneTexts(page)).toEqual(['Alpha', 'Alpha sub', 'Beta', 'Gammas']);
+    await page.keyboard.type('X');
+    await expect.poll(() => docTexts(page)).toContain('XBeta');
+  });
+}
+
+test('a drag whose end is never told does not stop the pane', async ({ page }) => {
+  await mount(page, DOC);
+  await row(page, 'Beta').evaluate((e) => e.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: new DataTransfer() })));
+  await page.waitForTimeout(50);
+  await page.locator(blocks).nth(6).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('s');
+  await page.locator(blocks).nth(1).click();
+  await expect.poll(() => paneTexts(page)).toEqual(['Alpha', 'Alpha sub', 'Beta', 'Gammas']);
+});
+
+test('a drag given up, and a press let go outside the pane, leave the pane following the document', async ({ page }) => {
+  await mount(page, DOC);
+  await row(page, 'Beta').dragTo(page.locator(`${HOST} .dxr-tab[data-tab="view"]`));
+  const box = (await row(page, 'Beta').boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.locator(blocks).nth(6).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('s');
+  await page.locator(blocks).nth(1).click();
+  await expect.poll(() => paneTexts(page)).toEqual(['Alpha', 'Alpha sub', 'Beta', 'Gammas']);
 });
 
 test('Promote, Demote, New Heading Before/After, New Subheading', async ({ page }) => {

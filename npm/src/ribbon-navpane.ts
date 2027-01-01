@@ -105,12 +105,15 @@ export class NavPane {
   private entries: OutlineEntry[] = [];
   private signature = "";
   private dragged: OutlineEntry | null = null;
+  /** (dAHKxodus fork) The mouse is down on the list: its rows stay until the click or the drag is done. */
+  private pressed = false;
   private menuFor: OutlineEntry | null = null;
 
   constructor(private readonly pane: HTMLElement, private readonly menu: HTMLElement, private readonly host: NavPaneHost) {
     this.list = pane.querySelector<HTMLElement>('[data-nav="list"]')!;
     this.empty = pane.querySelector<HTMLElement>('[data-nav="empty"]')!;
     pane.querySelector('[data-nav="close"]')!.addEventListener("click", () => this.host.close());
+    this.holdWhilePressed();
     this.list.addEventListener("click", (event) => {
       const row = (event.target as HTMLElement).closest<HTMLElement>(".dxr-navitem");
       const entry = row ? this.entryOf(row) : null;
@@ -166,6 +169,7 @@ export class NavPane {
   /** Read the outline and the caret's heading again; redraw only when either changed. */
   refresh(force = false): void {
     if (this.pane.hidden) return;
+    if (!force && (this.pressed || this.dragged)) return;    // (`released` reads it again)
     this.entries = this.host.outline();
     const current = this.host.current();
     const signature = this.entries.map((e) => `${e.anchorId}\u0001${e.level}\u0001${e.text}`).join("\u0002")
@@ -173,6 +177,47 @@ export class NavPane {
     if (!force && signature === this.signature) return;
     this.signature = signature;
     this.render(false, current);
+  }
+
+  /**
+   * (dAHKxodus fork) Pressing the mouse on a heading takes the focus from the text, which stores what was typed there; the
+   * redraw that follows would take the row away from under the mouse, and with it the click or the drag.
+   */
+  private holdWhilePressed(): void {
+    const doc = this.list.ownerDocument;
+    this.list.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || this.pressed) return;
+      this.pressed = true;
+      // (a drag ends the press with pointercancel, and goes on with `dragged`; the click comes right after pointerup)
+      const end = () => {
+        doc.removeEventListener("pointerup", end, true);
+        doc.removeEventListener("pointercancel", end, true);
+        setTimeout(() => this.released(), 0);
+      };
+      doc.addEventListener("pointerup", end, true);
+      doc.addEventListener("pointercancel", end, true);
+    });
+  }
+
+  /** The page gets no mouse moves or keys during a drag: one that comes means it is over, should its end not be told. */
+  private endLostDrag(): void {
+    const doc = this.list.ownerDocument, kinds = ["pointermove", "pointerdown", "keydown"];
+    const over = () => {
+      for (const kind of kinds) doc.removeEventListener(kind, over, true);
+      if (!this.dragged) return;
+      this.dragged = null;
+      for (const row of Array.from(this.list.querySelectorAll<HTMLElement>("[data-drop], [data-dragging]"))) {
+        row.removeAttribute("data-drop");
+        row.removeAttribute("data-dragging");
+      }
+      this.released();
+    };
+    setTimeout(() => { for (const kind of kinds) doc.addEventListener(kind, over, true); }, 0);
+  }
+
+  private released(): void {
+    this.pressed = false;
+    this.refresh();
   }
 
   /** Which headings show: none under a collapsed one, none deeper than Show Heading Levels. */
@@ -190,7 +235,7 @@ export class NavPane {
   }
 
   private render(reread: boolean, current: string | null = this.host.current()): void {
-    if (reread) { this.signature = ""; this.refresh(); return; }
+    if (reread) { this.refresh(true); return; }
     const doc = this.list.ownerDocument;
     const focusedId = (doc.activeElement as HTMLElement | null)?.closest?.<HTMLElement>(".dxr-navitem")?.dataset.id;
     this.list.replaceChildren();
@@ -369,6 +414,7 @@ export class NavPane {
       row.dataset.dragging = "";
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", entry.text);
+      this.endLostDrag();
     });
     this.list.addEventListener("dragover", (event) => {
       if (!this.dragged) return;
@@ -387,10 +433,11 @@ export class NavPane {
       const at = dropAt(event);
       clear();
       this.dragged = null;
-      if (!dragged || !at) return;
+      if (!dragged || !at) { this.released(); return; }
       event.preventDefault();
       this.host.move(dragged, at.before);
+      this.released();
     });
-    this.list.addEventListener("dragend", () => { clear(); this.dragged = null; });
+    this.list.addEventListener("dragend", () => { clear(); this.dragged = null; this.released(); });
   }
 }

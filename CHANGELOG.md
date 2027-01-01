@@ -47,6 +47,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `setTrackedChanges` stores what was typed before the switch under the setting it was typed with, and with `showRevisions` set it leaves the page, the selection and the caret as they are; the ribbon's Track changes box does not take the focus (fork, dAHKxodus). Typing went nowhere after a click on the box, and a macro's switch tracked the words typed before it.
+- In the Navigation Pane a click or a drag right after typing in a heading, or right after an undo, is no longer lost (fork, dAHKxodus): the pane drew its headings again under the mouse.
 - Letters typed in a run of nothing but spaces, or right behind a space typed first (after a tracked insertion, between two looks), stand on the line (fork, dAHKxodus). They were drawn above it until the paragraph was drawn again.
 - A tracked deletion of all the text of a content control left it empty when it was accepted; it shows its placeholder, as in Word, in a session that maintains content controls (fork, dAHKxodus).
 - In the browser a date control in another language than English showed a day as 2032-03-04; it is written in that language (fork, dAHKxodus).
