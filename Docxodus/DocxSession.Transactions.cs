@@ -226,6 +226,7 @@ public sealed partial class DocxSession
             _transactionPendingMutations = state.PendingMutations;
             _transactionMutationEpoch = state.MutationEpoch;
             _trackedChanges = state.TrackedChanges;
+            StateTracking();
             _revisionAuthor = state.RevisionAuthor;
             _revisionIdentityContext = state.RevisionIdentities;
             LastInternalError = state.LastInternalError;
@@ -755,6 +756,7 @@ public sealed partial class DocxSession
             SmartQuotes = _settings.SmartQuotes,
             MaintainContentControls = _settings.MaintainContentControls,
             NeighboringRevisionsAsOne = _settings.NeighboringRevisionsAsOne,
+            TrackingInDocument = _settings.TrackingInDocument,
             EmitMarkdownPatch = _settings.EmitMarkdownPatch,
             CaptureInitialProjection = _settings.CaptureInitialProjection,
             ProjectionSettings = new WmlToMarkdownConverterSettings

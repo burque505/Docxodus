@@ -30,7 +30,7 @@
     "GetVersion": "Internal: the numeric version behind GetVersionJson, which is the op every transport calls (described in queries).",
     "UndoChecked": "Not separately exposed: the undo op switches to it when a call carries a mutation-preconditions envelope (described as undo).",
     "RedoChecked": "Not separately exposed: the redo op switches to it when a call carries a mutation-preconditions envelope (described as redo).",
-    "GetTrackedChanges": "Internal: only builds the response of MCP docxodus_track_changes set_mode; no transport exposes it.",
+    "GetTrackedChanges": "Internal: builds the response of MCP docxodus_track_changes set_mode; of the transports only the browser's exposes it (fork), for the editor to read what a document opened with trackingInDocument says.",
     "GetImageCapabilities": "Sessionless: takes no session handle; it reports what the build can decode, not a property of a document.",
     "VerifyDeliverable": "Composite: runs the deliverable-verification policy over a checkpoint of the whole package, with an optional request object.",
     "InsertHtml": "Editor paste (dAHKxodus fork): takes the clipboard's HTML as the browser serializes it, for the editor's paste handler; not yet described for the agent transports.",

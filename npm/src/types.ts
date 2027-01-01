@@ -3654,6 +3654,13 @@ export interface DocxSessionSettings {
    */
   neighboringRevisionsAsOne?: boolean;
   /**
+   * When true, the document itself says whether its changes are tracked (`w:trackRevisions`), as in the desktop word
+   * processor: one that says so opens tracking them, whatever `trackedChanges` is, and `setTrackedChanges` writes the
+   * setting, or takes it out, at once. Undo and redo leave it. Default false: the document's setting is not read, the first
+   * tracked change turns it on, and it stays on.
+   */
+  trackingInDocument?: boolean;
+  /**
    * When false, mutation EditResults omit the markdown patch and skip the per-op
    * scope re-projection that builds it — the fast path for clients that re-render
    * from HTML (the browser editor) rather than consuming markdown patches.

@@ -5354,6 +5354,9 @@ class DocxSessionSettings:
     #: List an author's neighboring marks of one kind as one revision whatever their dates, as the
     #: desktop word processor counts, accepts and rejects them.
     neighboring_revisions_as_one: bool = False
+    #: The document itself says whether its changes are tracked (``w:trackRevisions``), as in the desktop word
+    #: processor: one that says so opens tracking them, and ``set_tracked_changes`` writes the setting or takes it out.
+    tracking_in_document: bool = False
     #: Capture the initial projection for ``get_diff`` and retain exact opening
     #: package bytes for ``get_semantic_changes``. Disable to avoid both costs.
     capture_initial_projection: bool = True
@@ -5375,6 +5378,7 @@ class DocxSessionSettings:
             "smartQuotes": self.smart_quotes,
             "maintainContentControls": self.maintain_content_controls,
             "neighboringRevisionsAsOne": self.neighboring_revisions_as_one,
+            "trackingInDocument": self.tracking_in_document,
             "captureInitialProjection": self.capture_initial_projection,
             "captureDeliveryEvidence": self.capture_delivery_evidence,
         }

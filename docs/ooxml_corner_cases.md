@@ -10825,3 +10825,28 @@ parts them here, and an added row that holds text of someone else is 2, then 1 o
 
 Code: `Docxodus/Internal/RevisionOps.cs`. Tests: `Docxodus.Tests/DocxSessionNeighboringRevisionsTests.cs`,
 `npm/tests/fork-review-count.spec.ts`.
+
+## Track Changes belongs to the document (dAHKxodus fork)
+
+Whether changes are tracked is a setting of the document, `w:trackRevisions` in `word/settings.xml`. Word 16.0.20625:
+
+| What is done | `w:trackRevisions` in the file | Opens tracking |
+|---|---|---|
+| Never ticked | none | no |
+| Ticked, nothing typed | `<w:trackRevisions/>` | yes |
+| Ticked, a change made | `<w:trackRevisions/>` | yes |
+| Then unticked, the change still pending | none | no |
+
+The switch is no step of Undo, and Undo and Redo leave it as it is, those of edits made before it too. Ticking and unticking
+make the document one with changes to save. Accept All leaves it. Each open document has its own, a new one starts unticked,
+and one made from a template that tracks tracks as well.
+
+A session wrote the setting with the first tracked change and never took it out, nor read it: a document unticked in the
+editor opened in Word with Track Changes on, and one that Word had left on was edited here untracked. With
+`DocxSessionSettings.TrackingInDocument` it does as Word does; here ticking and unticking again leaves nothing to save.
+
+Text typed up to the switch keeps the setting it was typed under. The caret stays where it is, so typing goes on without a
+click.
+
+Code: `DocxSession.StateTracking`; the editor's and the ribbon's option `trackingInDocument`. Tests:
+`Docxodus.Tests/DocxSessionTrackingInDocumentTests.cs`, `npm/tests/fork-tracking-in-document.spec.ts`.

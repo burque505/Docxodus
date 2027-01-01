@@ -338,6 +338,8 @@ export interface DocxEditorExports {
     GetRenderContextKey?: (handle: number) => string;
     /** Review-mode controls (optional). */
     SetTrackedChanges?: (handle: number, mode: number) => void;
+    /** (dAHKxodus fork) `{ trackedChanges, revisionAuthor }`: what a document opened with `trackingInDocument` says. */
+    GetTrackedChanges?: (handle: number) => string;
     SetRevisionAuthor?: (handle: number, author: string) => void;
     SetRevisionIdentities?: (handle: number, identitiesJson: string) => void;
     GetRevisionAuthorNameStatus?: (handle: number, author: string) => string;
@@ -533,6 +535,12 @@ export interface DocxEditorOptions {
   blockDrag?: boolean;
   /** How editor mutations are recorded. RenderInline enables native Word revisions. */
   trackedChanges?: TrackedChangeMode;
+  /**
+   * (dAHKxodus fork) The document itself says whether its changes are tracked, as in Word: one that says so opens tracking
+   * them, whatever `trackedChanges` is, and `setTrackedChanges` changes what it says. Default false: the document's setting
+   * is not read, the first tracked change turns it on, and it stays on.
+   */
+  trackingInDocument?: boolean;
   /**
    * Whether the document's tracked revisions render inline (`ins`/`del`) or as if every change
    * were accepted, independently of how `trackedChanges` records edits. Unset, it follows
@@ -1219,6 +1227,24 @@ function noteTypedSpace(block: HTMLElement, event: Event): void {
   // document too, even while it ends the block: see commitTextChange.
   if (atEnd && input.data!.endsWith(" ")) block.dataset.enteredTrailingNbsp = "1";
   else delete block.dataset.enteredTrailingNbsp;
+}
+
+/** (dAHKxodus fork) A run that holds nothing but spaces is drawn without a height, at the top of its line (#1565). Letters
+ *  typed beside such a space are in its run, and stand on the line as they will once the paragraph is drawn again: in a
+ *  paragraph with line spacing with the shift its other runs have (`ApplyAutomaticLineSpacingToInlineContent`). */
+function standTypedOnLine(block: HTMLElement): void {
+  const at = block.ownerDocument.defaultView?.getSelection()?.focusNode;
+  if (!at || !block.contains(at)) return;
+  for (let el = at.nodeType === Node.TEXT_NODE ? at.parentElement : at as HTMLElement; el && el !== block; el = el.parentElement) {
+    if (el.style?.verticalAlign !== "top" || parseFloat(el.style.lineHeight) !== 0 || !/[^ \u00a0]/.test(el.textContent ?? "")) continue;
+    el.style.removeProperty("vertical-align");
+    el.style.removeProperty("line-height");
+    const spacing = el.parentElement?.style.getPropertyValue("--docx-auto-line-spacing").trim();
+    if (!spacing || spacing === "1") continue;
+    el.style.lineHeight = "calc(1lh * var(--docx-auto-line-spacing))";
+    el.style.position = "relative";
+    el.style.top = "min(0px, calc(1lh * (1 / var(--docx-auto-line-spacing) - 1) / 2))";
+  }
 }
 
 // ─── M2: structural editing (split / merge) ─────────────────────────────────
@@ -6292,6 +6318,7 @@ export class DocxEditor {
       headerFooter: options.headerFooter ?? false,
       blockDrag: options.blockDrag ?? false,
       trackedChanges: options.trackedChanges ?? TrackedChangeMode.Accept,
+      trackingInDocument: options.trackingInDocument ?? false,
       showRevisions: options.showRevisions,
       revisionAuthor: options.revisionAuthor ?? "docxodus",
       revisionIdentities: options.revisionIdentities?.map(identity => ({...identity})) ?? null,
@@ -6339,9 +6366,12 @@ export class DocxEditor {
       // (and changes counted as Word counts them)
       neighboringRevisionsAsOne: true,
       trackedChanges: trackedChangeWireName(opts.trackedChanges),
+      trackingInDocument: opts.trackingInDocument,
       revisionAuthor: opts.revisionAuthor,
       revisionIdentities: opts.revisionIdentities,
     }));
+    if (opts.trackingInDocument && exports.DocxSessionBridge.GetTrackedChanges?.(handle).includes(`"${trackedChangeWireName(TrackedChangeMode.RenderInline)}"`))
+      opts.trackedChanges = TrackedChangeMode.RenderInline;
     return new DocxEditor(container, exports, handle, opts);
   }
 
@@ -8926,6 +8956,7 @@ export class DocxEditor {
       keepPlaceholderBreakLast(el, ev);
       restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
+      standTypedOnLine(el);
       // (the tab keeps its width until the line is drawn again; Word's gives way with each letter)
       this.keepTabLines(el);
       this.onTypingInput(el, ev as InputEvent);
@@ -19232,17 +19263,20 @@ export class DocxEditor {
 
   /**
    * Switch tracked-changes mode mid-session (Word's "Track Changes" toggle). Undo history and
-   * edits survive; the document re-renders, and unless `showRevisions` was set, revisions show
-   * (or stop showing) inline with it.
+   * edits survive, and unless `showRevisions` was set, revisions show (or stop showing) inline
+   * with it, which renders the document again. (dAHKxodus fork) Else the page stays as it is, with
+   * the caret; what was typed before the switch is stored first, as it was typed.
    */
   setTrackedChanges(mode: TrackedChangeMode): void {
     this.assertOpen();
     if (this.options.trackedChanges === mode) return;
     const bridge = this.exports.DocxSessionBridge;
     if (typeof bridge.SetTrackedChanges !== "function") return;
+    this.commitTyping();
+    const shown = this.renderTrackedChanges;
     bridge.SetTrackedChanges(this.handle, mode);
     this.options.trackedChanges = mode;
-    this.remount();
+    if (this.renderTrackedChanges !== shown) this.remount();
   }
 
   /** Whether the document's tracked revisions currently render inline. */

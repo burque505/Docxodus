@@ -167,6 +167,7 @@ public sealed partial class DocxSession : IDisposable
         // The session's own package: the door measured what it opened and its edits are watched (issue #1389).
         Internal.PartDepthGuard.MarkMeasured(_doc, watched: true);
         SetRevisionIdentities(_settings.RevisionIdentities);
+        if (_settings.TrackingInDocument && DocumentTracksChanges()) _trackedChanges = TrackedChangeMode.RenderInline;
         // Stamp list numbering's inputs before anything counts a list, so the first edit can tell
         // whether the counts it finds are still current (see ResetProjectionCache).
         ResetProjectionCache();
@@ -409,11 +410,13 @@ public sealed partial class DocxSession : IDisposable
     /// untracked. Set the projection knob to <see cref="TrackedChangeMode.RenderInline"/>
     /// to see revision markup in projections (issue #596).
     /// </para>
+    /// With <see cref="DocxSessionSettings.TrackingInDocument"/> the document's own setting follows.
     /// </summary>
     public void SetTrackedChanges(TrackedChangeMode mode)
     {
         if (_disposed) return;
         _trackedChanges = mode;
+        StateTracking();
     }
 
     /// <summary>

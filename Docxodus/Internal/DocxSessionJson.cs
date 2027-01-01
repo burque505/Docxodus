@@ -846,6 +846,7 @@ internal static class DocxSessionJson
             SmartQuotes = smartQuotes,
             MaintainContentControls = maintainContentControls,
             NeighboringRevisionsAsOne = TryGetBool(root, "neighboringRevisionsAsOne", false),
+            TrackingInDocument = TryGetBool(root, "trackingInDocument", false),
             EmitMarkdownPatch = emitMarkdownPatch,
             CaptureInitialProjection = captureInitialProjection,
             WarmAnchorIndex = warmAnchorIndex,

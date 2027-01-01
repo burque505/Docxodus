@@ -2644,6 +2644,14 @@ public sealed class DocxSessionSettings
     public bool NeighboringRevisionsAsOne { get; init; } = false;
 
     /// <summary>
+    /// When <c>true</c>, the document itself says whether its changes are tracked (<c>w:trackRevisions</c>), as in the
+    /// desktop word processor: a document that says so opens tracking them, whatever <see cref="TrackedChanges"/> is, and
+    /// <see cref="DocxSession.SetTrackedChanges"/> writes the setting, or takes it out, at once. Undo and redo leave it.
+    /// Default <c>false</c>: the document's setting is not read, the first tracked change turns it on, and it stays on.
+    /// </summary>
+    public bool TrackingInDocument { get; init; } = false;
+
+    /// <summary>
     /// When <c>false</c>, mutation ops return <c>Patch = null</c> and skip the per-op
     /// scope re-projection that builds it. For clients that re-render from HTML (the
     /// browser editor) the patch is dead weight — on a 350-block document it is a large

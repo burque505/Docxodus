@@ -2395,9 +2395,35 @@ public sealed partial class DocxSession
 
     private void EnsureTrackRevisionsEnabled()
     {
+        RecordRevisionIdentity(_revisionAuthor ?? "docxodus");
+        if (!_settings.TrackingInDocument || _trackedChanges == TrackedChangeMode.RenderInline) EnableTrackRevisions();
+    }
+
+    /// <summary>Whether the document says that its changes are tracked.</summary>
+    private bool DocumentTracksChanges() =>
+        _doc!.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root?.Element(W.trackRevisions) is { } stated
+        && (string?)stated.Attribute(W.val) is null or "1" or "true" or "on";
+
+    /// <summary>In a session with <see cref="DocxSessionSettings.TrackingInDocument"/>: make the document say what the
+    /// session does. It is no step of undo, so undo and redo, which bring back older settings, call it too.</summary>
+    private void StateTracking()
+    {
+        if (!_settings.TrackingInDocument) return;
+        if (_trackedChanges == TrackedChangeMode.RenderInline)
+        {
+            EnableTrackRevisions();
+            return;
+        }
+        var settingsPart = _doc!.MainDocumentPart?.DocumentSettingsPart;
+        if (settingsPart?.GetXDocument().Root?.Element(W.trackRevisions) is not { } stated) return;
+        stated.Remove();
+        settingsPart.PutXDocument();
+    }
+
+    private void EnableTrackRevisions()
+    {
         var main = _doc!.MainDocumentPart
             ?? throw new InvalidOperationException("document has no main document part");
-        RecordRevisionIdentity(_revisionAuthor ?? "docxodus");
         var settingsPart = main.DocumentSettingsPart ?? main.AddNewPart<DocumentSettingsPart>();
         var xDoc = settingsPart.GetXDocument();
         var root = xDoc.Root;

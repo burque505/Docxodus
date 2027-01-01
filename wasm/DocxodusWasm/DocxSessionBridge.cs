@@ -1821,6 +1821,11 @@ public static partial class DocxSessionBridge
     public static void SetTrackedChanges(int h, int mode) =>
         DocxSessionOps.SetTrackedChanges(h, (TrackedChangeMode)mode);
 
+    /// <summary>(dAHKxodus fork) How subsequent mutations are recorded and by whom, as JSON: a document opened with
+    /// trackingInDocument says it itself.</summary>
+    [JSExport]
+    public static string GetTrackedChanges(int h) => DocxSessionOps.GetTrackedChanges(h);
+
     /// <summary>Change the author stamped on subsequent tracked-change markup.
     /// Empty string resets to the "docxodus" default (the AddComment null convention).</summary>
     [JSExport]

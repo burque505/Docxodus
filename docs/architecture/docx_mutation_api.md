@@ -2058,6 +2058,10 @@ session.FindByKind("h", scope: "body")            // direct read over AnchorInde
 
 (dAHKxodus fork.) `DocxSessionSettings.NeighboringRevisionsAsOne = true` lists, accepts and rejects tracked changes of one author and kind that have nothing between them as one change, whatever their dates, as Word does. By default marks of different dates are different changes, which makes text typed over several seconds several of them. Default off. See [Neighboring changes of different dates](../ooxml_corner_cases.md#neighboring-changes-of-different-dates-dahkxodus-fork).
 
+## TrackingInDocument
+
+(dAHKxodus fork.) `DocxSessionSettings.TrackingInDocument = true` makes the document say whether its changes are tracked (`w:trackRevisions`), as in Word: one that says so opens in `RenderInline`, `SetTrackedChanges` writes the setting or takes it out at once, and Undo and Redo leave it. By default the setting is not read, the first tracked change turns it on, and it stays on. See [Track Changes belongs to the document](../ooxml_corner_cases.md#track-changes-belongs-to-the-document-dahkxodus-fork).
+
 ## MaintainContentControls
 
 (dAHKxodus fork.) `DocxSessionSettings.MaintainContentControls = true` makes every edit in or around a content control follow Word's rules: a placeholder is replaced as a whole and comes back when the control is emptied, a bound control's stored value and the other controls that show it follow, and an edit a lock or the control's kind forbids is refused. `EditResult.SettledBlocks` names the paragraphs changed beyond the edit itself. Default off. See [Maintained controls](native_content_controls.md#maintained-controls).

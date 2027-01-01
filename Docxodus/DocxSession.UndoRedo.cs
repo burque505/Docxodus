@@ -127,6 +127,7 @@ public sealed partial class DocxSession
         if (!ok) return false;
         _history.RecordForRedo(preOp.PackageBytes is null ? TakeSnapshot() : TakePackageSnapshot());
         RestoreSnapshot(preOp);
+        StateTracking();
         _version = nextVersion;
         RewindPatchBaseline();
         _deliveryEvidence?.RecordLineage(Verification.DeliveryLineageAction.Undo);
@@ -143,6 +144,7 @@ public sealed partial class DocxSession
         if (!ok) return false;
         _history.PushBackForUndo(postOp.PackageBytes is null ? TakeSnapshot() : TakePackageSnapshot());
         RestoreSnapshot(postOp);
+        StateTracking();
         _version = nextVersion;
         RewindPatchBaseline();
         _deliveryEvidence?.RecordLineage(Verification.DeliveryLineageAction.Redo);

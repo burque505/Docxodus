@@ -808,6 +808,7 @@ public class DocxSessionPreviewBatchTests
                 settings.SmartQuotes,
                 settings.MaintainContentControls,
                 settings.NeighboringRevisionsAsOne,
+                settings.TrackingInDocument,
                 settings.EmitMarkdownPatch,
                 settings.CaptureInitialProjection,
                 projection.Scopes,

@@ -680,6 +680,8 @@ class RibbonSurface implements RibbonEditor {
   private savedVersion: number | null = null;
   private typed = 0;
   private savedTyped = 0;
+  /** (dAHKxodus fork) Whether changes were tracked then, which a document says itself (`trackingInDocument`). */
+  private savedTracking: TrackedChangeMode | undefined;
   private dirty = false;
   private dirtyCheckQueued = false;
   private recentEntries: RibbonRecentEntry[] = [];
@@ -1437,7 +1439,8 @@ class RibbonSurface implements RibbonEditor {
 
   /** The options every document's editor gets (open, openAsync). */
   private editorOptions(paginated: boolean): DocxEditorOptions {
-    const tracked = this.require<HTMLInputElement>("trackchanges").checked
+    // (dAHKxodus fork: with `trackingInDocument` the switch is the open document's, not the next one's)
+    const tracked = !this.options.trackingInDocument && this.require<HTMLInputElement>("trackchanges").checked
       ? TrackedChangeMode.RenderInline
       : (this.options.trackedChanges ?? TrackedChangeMode.Accept);
     return {
@@ -1470,6 +1473,7 @@ class RibbonSurface implements RibbonEditor {
       headerFooter: this.headerFooter,
       blockDrag: this.options.blockDrag ?? true,
       trackedChanges: tracked,
+      trackingInDocument: this.options.trackingInDocument,
       showRevisions: this.showRevisions,
       revisionAuthor: this.author,
       revisionIdentities: this.options.revisionIdentities,
@@ -1527,6 +1531,7 @@ class RibbonSurface implements RibbonEditor {
   markSaved(): void {
     this.savedVersion = this.sessionVersion();
     this.savedTyped = this.typed;
+    this.savedTracking = this.live?.trackedChanges;
     this.checkDirty();
   }
 
@@ -1879,7 +1884,8 @@ class RibbonSurface implements RibbonEditor {
   /** Recompute `isDirty` after whatever may have changed the document, and report a change of it. */
   private checkDirty(): void {
     if (this.destroyed) return;
-    const dirty = !!this.live && (this.typed !== this.savedTyped || this.sessionVersion() !== this.savedVersion);
+    const dirty = !!this.live && (this.typed !== this.savedTyped || this.sessionVersion() !== this.savedVersion
+      || (!!this.options.trackingInDocument && this.live.trackedChanges !== this.savedTracking));
     if (dirty === this.dirty) return;
     this.dirty = dirty;
     this.options.onDirtyChange?.(dirty);
@@ -4006,6 +4012,7 @@ class RibbonSurface implements RibbonEditor {
 
     // Tracking.
     const trackchanges = this.require<HTMLInputElement>("trackchanges");
+    this.keepSelection(trackchanges.closest("label") ?? trackchanges);    // (typing goes on after it)
     trackchanges.addEventListener("change", () => {
       if (!this.live) return;
       this.run(trackchanges.checked ? "track changes on" : "track changes off", () =>
