@@ -150,6 +150,7 @@ export type {
   ContentControlBindingPolicy,
   ContentControlFillOptions,
   ContentControlInfo,
+  ContentControlListItem,
   ContentControlPlacement,
   ContentControlType,
   DocumentAnnotation,

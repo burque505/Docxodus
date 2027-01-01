@@ -1426,16 +1426,16 @@ internal static class DocxSessionOps
             SessionRegistry.Get(handle).ListContentControls(scopes));
 
     public static string FillContentControlText(int handle, string anchorId, string text,
-        string optionsJson) => ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).FillContentControlText(anchorId, text, options));
+        string optionsJson) => ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.FillContentControlText(anchorId, text, options));
 
     public static string FillContentControlRichText(int handle, string anchorId, string markdown,
-        string optionsJson) => ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).FillContentControlRichText(anchorId, markdown, options));
+        string optionsJson) => ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.FillContentControlRichText(anchorId, markdown, options));
 
     public static string SetContentControlChecked(int handle, string anchorId, bool isChecked,
-        string optionsJson) => ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).SetContentControlChecked(anchorId, isChecked, options));
+        string optionsJson) => ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.SetContentControlChecked(anchorId, isChecked, options));
 
     public static string SetContentControlDate(int handle, string anchorId, string value,
         string? displayText, string optionsJson)
@@ -1445,39 +1445,41 @@ internal static class DocxSessionOps
         if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
             return DocxSessionJson.Serialize(EditResult.Fail(EditErrorCode.InvalidContentControlValue,
                 "date value must be an ISO-8601 timestamp", anchorId));
-        return ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).SetContentControlDate(anchorId, parsed, displayText, options));
+        return ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.SetContentControlDate(anchorId, parsed, displayText, options));
     }
 
     public static string SelectContentControlItem(int handle, string anchorId, string value,
-        string optionsJson) => ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).SelectContentControlItem(anchorId, value, options));
+        string optionsJson) => ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.SelectContentControlItem(anchorId, value, options));
 
     public static string FillContentControlPicture(int handle, string anchorId,
         string imageBase64, string optionsJson)
     {
         if (!TryDecodeImageBase64(imageBase64, anchorId, out var bytes, out var error)) return error!;
-        return ContentControlOptions(anchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).FillContentControlPicture(anchorId, bytes!, options));
+        return ContentControlOptions(handle, anchorId, optionsJson, (session, options) =>
+            session.FillContentControlPicture(anchorId, bytes!, options));
     }
 
     public static string AddRepeatingSectionItem(int handle, string sectionAnchorId,
         string? afterItemAnchorId, string optionsJson) =>
-        ContentControlOptions(sectionAnchorId, optionsJson, options =>
-            SessionRegistry.Get(handle).AddRepeatingSectionItem(
+        ContentControlOptions(handle, sectionAnchorId, optionsJson, (session, options) =>
+            session.AddRepeatingSectionItem(
                 sectionAnchorId, afterItemAnchorId, options));
 
     public static string RemoveRepeatingSectionItem(int handle, string itemAnchorId) =>
         DocxSessionJson.Serialize(
-            SessionRegistry.Get(handle).RemoveRepeatingSectionItem(itemAnchorId));
+            SessionRegistry.Get(handle).ExecuteMutation(null, session => session.RemoveRepeatingSectionItem(itemAnchorId)));
 
-    private static string ContentControlOptions(string anchorId, string optionsJson,
-        System.Func<ContentControlFillOptions, EditResult> action)
+    // (through ExecuteMutation, which names the other paragraphs that show the new value: `EditResult.SettledBlocks`)
+    private static string ContentControlOptions(int handle, string anchorId, string optionsJson,
+        System.Func<DocxSession, ContentControlFillOptions, EditResult> action)
     {
         try
         {
-            return DocxSessionJson.Serialize(action(
-                DocxSessionJson.ParseContentControlFillOptions(optionsJson)));
+            var options = DocxSessionJson.ParseContentControlFillOptions(optionsJson);
+            return DocxSessionJson.Serialize(
+                SessionRegistry.Get(handle).ExecuteMutation(null, session => action(session, options)));
         }
         catch (System.Exception ex) when (ex is System.Text.Json.JsonException
             or System.ArgumentException)

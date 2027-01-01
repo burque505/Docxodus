@@ -2737,6 +2737,13 @@ export interface ContentControlBindingInfo {
   prefixMappings?: string;
 }
 
+/** An item of a drop-down list or a combo box. */
+export interface ContentControlListItem {
+  text: string;
+  value: string;
+  clears: boolean;
+}
+
 export interface ContentControlInfo {
   anchorId: string;
   type: ContentControlType;
@@ -2764,6 +2771,11 @@ export interface ContentControlInfo {
    *  any more. */
   dateText?: string;
   itemValues: string[];
+  /** The items of a list or a combo box, in order: what each shows, its value, and whether picking it brings the placeholder
+   *  back. */
+  items?: ContentControlListItem[];
+  /** Whether a check box is checked; absent for other controls. */
+  checked?: boolean;
   /** Anchors of the controls nested anywhere inside this control's payload, in story order. */
   nestedControlAnchorIds: string[];
   /**

@@ -93,6 +93,11 @@ export function setCommentLocale(locale: string | undefined): void {
   commentLabelsVersion++;
 }
 
+/** That language, for other dates the editor shows (the calendar of a content control). */
+export function commentLocaleInUse(): string | undefined {
+  return commentLocale;
+}
+
 const HIGHLIGHT_SELECTOR = "span.comment-highlight[data-comment-id]";
 const MARKER_SELECTOR = "a.comment-marker[data-comment-id]";
 

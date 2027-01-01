@@ -12,8 +12,8 @@ namespace Docxodus.Internal;
 /// and language (<c>w:lid</c>, US English when absent), or in that language's short date when the
 /// control has no format. Only the Gregorian calendar is formatted. A control with another calendar, a
 /// language whose usual calendar is another one, or a format that needs month or day names this
-/// runtime does not have for its language (the browser build has only English), shows the ISO day,
-/// yyyy-MM-dd.
+/// runtime does not have for its language (the browser build has only English of its own, and asks the
+/// page for others: <see cref="NamesOf"/>), shows the ISO day, yyyy-MM-dd.
 /// </summary>
 internal static class ContentControlDateText
 {
@@ -91,7 +91,11 @@ internal static class ContentControlDateText
     private static CultureInfo? Resolve(string language)
     {
         if (AppContext.TryGetSwitch("System.Globalization.Invariant", out bool invariant) && invariant)
-            return null;
+        {
+            if (NamesOf is not { } ask || IsEnglish(language)) return null;
+            if (!Named.TryGetValue(language, out var known)) Named[language] = known = CultureOf(ask(language));
+            return known;
+        }
         try
         {
             return TryLcid(language, out int lcid) ? CultureInfo.GetCultureInfo(lcid) : CultureInfo.GetCultureInfo(language);
@@ -100,6 +104,26 @@ internal static class ContentControlDateText
         {
             return null;
         }
+    }
+
+    /// <summary>Asked for a language's names where the runtime has no culture data, by its tag: the twelve months, their short
+    /// forms, the seven days from Sunday on, their short forms, and the short date as a .NET format. Null when there are none.</summary>
+    internal static Func<string, string[]?>? NamesOf { get; set; }
+
+    private static readonly Dictionary<string, CultureInfo?> Named = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static CultureInfo? CultureOf(string[]? names)
+    {
+        if (names is not { Length: 39 }) return null;
+        string[] Months(int from) => [.. names[from..(from + 12)], ""];
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        var format = culture.DateTimeFormat;
+        format.MonthNames = format.MonthGenitiveNames = Months(0);
+        format.AbbreviatedMonthNames = format.AbbreviatedMonthGenitiveNames = Months(12);
+        format.DayNames = names[24..31];
+        format.AbbreviatedDayNames = names[31..38];
+        format.ShortDatePattern = names[38];
+        return culture;
     }
 
     private static bool TryLcid(string language, out int lcid) =>

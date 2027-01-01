@@ -144,6 +144,13 @@ Promise.all(files.map(async f => {
     params[zlib.constants.BROTLI_PARAM_LGWIN] = 21;
     params[zlib.constants.BROTLI_PARAM_NPOSTFIX] = 2;
   }
+  // (dAHKxodus fork) So do these, measured on two builds: 19 KB and 4 KB smaller. With the defaults the engine assembly grew
+  // 14 KB for 6.6 KB of new code.
+  if (f === "Docxodus.wasm") {
+    params[zlib.constants.BROTLI_PARAM_LGWIN] = 21;
+    params[zlib.constants.BROTLI_PARAM_NPOSTFIX] = 3;
+  }
+  if (f === "dotnet.native.wasm") params[zlib.constants.BROTLI_PARAM_NPOSTFIX] = 1;
   const c = await compress(buf, { params });
   fs.writeFileSync(p + ".br", c);
   return [buf.length, c.length];
@@ -290,6 +297,8 @@ du -sh "$WASM_DIST"
 # 2026-12-30 (dAHKxodus fork): content controls kept in order (stored values, placeholders, typed dates) and their marks for
 # the editor measured 6,345,238 bytes, 4,630 over 6192 KiB; 16 KiB more covers them and the spread between builds.
 # Assembly roots, dependencies and the AOT profile are unchanged.
+# (dAHKxodus fork) Picking in content controls and the names of months from the page: 6,348,741 bytes, under the same budget
+# with the compression settings above.
 WIRE_BUDGET_BYTES=$((6208 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"

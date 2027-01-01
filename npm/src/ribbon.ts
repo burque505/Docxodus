@@ -1452,6 +1452,8 @@ class RibbonSurface implements RibbonEditor {
       onOpenLink: this.options.onOpenLink,
       followLinkText: this.translateText(RIBBON_STATUS_TEXTS.followLink),
       headerFooterText: (phrase) => this.translateText(phrase),
+      controlText: (phrase) => this.translateText(phrase),
+      onControlSet: () => this.options.onCommand?.("choose in a content control", 0),
       onEditFailed: this.options.onEditFailed,
       onEdit: (info) => {
         this.history?.edited();

@@ -65,6 +65,10 @@ public sealed partial class DocxSession
 
         /// <summary>The control itself is deleted by a tracked change, not only what it holds.</summary>
         internal bool Struck { get; init; }
+
+        /// <summary>Struck text is in it. Once that deletion is accepted the control can be empty, though the text it shows
+        /// was none before too.</summary>
+        internal bool HoldsStruck { get; init; }
     }
 
     /// <summary>The facts of every control of one live part tree. Changes to the tree since are in its
@@ -144,6 +148,10 @@ public sealed partial class DocxSession
     private static string? LockOf(XElement? props) =>
         (string?)props?.Element(ContentControlW + "lock")?.Attribute(W.val);
 
+    private static bool IsChecked(XElement? props) =>
+        props?.Element(ContentControlW14 + "checkbox")?.Element(ContentControlW14 + "checked") is { } check
+        && ((string?)check.Attribute(ContentControlW14 + "val") ?? "1") is "1" or "true" or "on";
+
     private static bool IsSet(XElement? toggle) =>
         toggle is not null && ((string?)toggle.Attribute(W.val) is not { } value || WordprocessingMLUtil.OnOffValue(value) != false);
 
@@ -175,6 +183,7 @@ public sealed partial class DocxSession
             PromptFormats = placeholder && content is not null
                 ? string.Join('\n', OwnRuns(content).Select(FormatOf).Distinct()) : null,
             Struck = struck,
+            HoldsStruck = content is not null && content.Descendants(W.delText).Any(),
         };
     }
 
@@ -502,6 +511,67 @@ public sealed partial class DocxSession
         control.Remove();
     }
 
+    /// <summary>Replace what <paramref name="control"/> shows by <paramref name="text"/>, as one run in the formatting the
+    /// control gives its text, in <paramref name="font"/> where one is named; no text leaves it empty. With
+    /// <paramref name="tracked"/> the old text is struck and the new one inserted, but for a placeholder, which is no text of
+    /// the document and goes without a mark.</summary>
+    private void ReplaceShownText(XElement control, string text, string? font, RevisionStamp? tracked)
+    {
+        var props = control.Element(W.sdtPr)!;
+        var host = ControlKeeper.HostOf(control.Element(W.sdtContent)!);
+        var old = ControlKeeper.Replaceable(host);
+        bool prompt = IsSet(props.Element(W.showingPlcHdr));
+        var payload = new List<XElement>();
+        if (text.Length > 0)
+        {
+            var format = OwnFormat(props);
+            if (font is not null)
+            {
+                var fonts = (format ??= new XElement(W.rPr)).Element(W.rFonts);
+                if (fonts is null) WordprocessingMLUtil.InsertRPrChildInOrder(format, fonts = new XElement(W.rFonts));
+                foreach (var name in new[] { W.ascii, W.hAnsi, W.eastAsia, W.cs }) fonts.SetAttributeValue(name, font);
+            }
+            payload.Add(new XElement(W.r, format, TextContent(text, W.t)));
+        }
+        props.Elements(W.showingPlcHdr).Remove();
+        if (tracked is not { } stamp)
+        {
+            ReplaceInlineNodes(host, old, payload, tracked: false, default);
+            return;
+        }
+        if (prompt)
+        {
+            if (payload.Count > 0) payload = new() { CreateRevisionEnvelope(W.ins, stamp, payload.ToArray<object>()) };
+            ReplaceInlineNodes(host, old, payload, tracked: false, stamp);
+            return;
+        }
+        bool check = props.Element(ContentControlW14 + "checkbox") is not null;
+        if (check && TurnedBack(old, text)) return;
+        ReplaceInlineNodes(host, old, payload, tracked: true, stamp);
+        // (a check box shows its new mark before the struck one)
+        if (check && host.Elements(W.del).FirstOrDefault() is { } struck && host.Elements(W.ins).LastOrDefault() is { } added
+            && struck.IsBefore(added))
+        {
+            added.Remove();
+            struck.AddBeforeSelf(added);
+        }
+    }
+
+    /// <summary>A check box turned back to what it was before the same author turned it, with changes tracked: the mark put in
+    /// then goes, the one struck then stands again, and no change is left.</summary>
+    private bool TurnedBack(List<XElement> shown, string text)
+    {
+        bool Own(XElement e, XName name) =>
+            e.Name == name && IsOwnRevisionAuthor((string?)e.Attribute(W.author), _revisionAuthor ?? "docxodus");
+        if (shown.Count != 2 || shown.FirstOrDefault(e => Own(e, W.ins)) is not { } added
+            || shown.FirstOrDefault(e => Own(e, W.del)) is not { } struck
+            || string.Concat(struck.Descendants(W.delText).Select(t => t.Value)) != text) return false;
+        added.Remove();
+        foreach (var deleted in struck.Descendants(W.delText).ToList()) deleted.Name = W.t;
+        struck.ReplaceWith(struck.Nodes());
+        return true;
+    }
+
     // ─── Stored values ────────────────────────────────────────────────────
 
     private const string CorePropertiesStore = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}";
@@ -593,12 +663,22 @@ public sealed partial class DocxSession
             bool stateSet = now.State != before.State || ReferenceEquals(control, _session._controlBeingSet);
             if (type == ContentControlType.Checkbox)
             {
-                if (now.Text != before.Text && !stateSet && _refuses)
-                    throw new ContentControlRefusalException(EditErrorCode.ContentControlWrongType,
-                        "a check box takes no text; set it checked or unchecked");
+                if (now.Text != before.Text && !stateSet)
+                {
+                    // (the other mark came back, as when a tracked turn of the box is rejected: the state follows it)
+                    if (CheckShown(props, now.Text) is { } on)
+                    {
+                        TextFor(props, type, on ? "true" : "false");
+                        stateSet = true;
+                    }
+                    else if (_refuses)
+                        throw new ContentControlRefusalException(EditErrorCode.ContentControlWrongType,
+                            "a check box takes no text; set it checked or unchecked");
+                }
             }
             else if (before.ShowsPlaceholder && (now.Text != before.Text || !now.ShowsPlaceholder)) ReplacePlaceholder(control, props, content, before);
-            else if (!before.ShowsPlaceholder && now.Text != before.Text && IsEmptied(content)) ShowPlaceholder(control, props, content);
+            else if (!before.ShowsPlaceholder && (now.Text != before.Text || before.HoldsStruck) && IsEmptied(content))
+                ShowPlaceholder(control, props, content);
 
             bool shows = IsSet(props.Element(W.showingPlcHdr));
             var text = shows ? string.Empty : AcceptedText(content);
@@ -710,7 +790,7 @@ public sealed partial class DocxSession
 
         /// <summary>The element a control's runs are in: its content in a line of text, else its first paragraph, made when
         /// it has none.</summary>
-        private static XElement HostOf(XElement content)
+        internal static XElement HostOf(XElement content)
         {
             if (IsInlineControl(content.Parent!)) return content;
             var paragraph = content.DescendantsTrimmed(e => e.Name == W.sdt || e.Name == W.txbxContent).FirstOrDefault(e => e.Name == W.p);
@@ -718,7 +798,7 @@ public sealed partial class DocxSession
             return paragraph;
         }
 
-        private static List<XElement> Replaceable(XElement host) =>
+        internal static List<XElement> Replaceable(XElement host) =>
             host.Elements().Where(e => e.Name != W.pPr && !IsInlineMarker(e) && !IsRevisionRangeMarker(e)).ToList();
 
         private void ShowPlaceholder(XElement control, XElement props, XElement content)
@@ -889,8 +969,7 @@ public sealed partial class DocxSession
             switch (type)
             {
                 case ContentControlType.Checkbox:
-                    return IsSet(props.Element(ContentControlW14 + "checkbox")!.Element(ContentControlW14 + "checked") is { } check
-                        ? new XElement(W.val, new XAttribute(W.val, (string?)check.Attribute(ContentControlW14 + "val") ?? "1")) : null)
+                    return IsChecked(props)
                         ? "true" : "false";
                 case ContentControlType.Date when text.Length > 0:
                     var date = props.Element(W.date)!;
@@ -934,23 +1013,13 @@ public sealed partial class DocxSession
                 }
                 if (value.Length > 0) payload = Replaceable(source).Select(Clean).ToList();
             }
-            else if (value.Length > 0)
+            if (source is null) _session.ReplaceShownText(control, text, font, _tracked ? Stamp : null);
+            else
             {
-                var format = OwnFormat(props);
-                if (font is not null)
-                    foreach (var name in new[] { W.ascii, W.hAnsi, W.eastAsia, W.cs })
-                        SetFont(format ??= new XElement(W.rPr), name, font);
-                payload.Add(new XElement(W.r, format, TextContent(text, W.t)));
+                var host = HostOf(content);
+                _session.ReplaceInlineNodes(host, Replaceable(host), payload, tracked: false, Stamp);
+                props.Elements(W.showingPlcHdr).Remove();
             }
-
-            var host = HostOf(content);
-            var old = Replaceable(host);
-            bool tracked = _tracked && type != ContentControlType.Checkbox && source is null;
-            // A placeholder is no text of the document, so it goes without a mark, and only the text is one.
-            if (shows && tracked && payload.Count > 0)
-                payload = new() { _session.CreateRevisionEnvelope(W.ins, Stamp, payload.ToArray<object>()) };
-            _session.ReplaceInlineNodes(host, old, payload, tracked && !shows, Stamp);
-            props.Elements(W.showingPlcHdr).Remove();
             if (IsEmptied(content)) ShowPlaceholder(control, props, content);
             Finish();
 
@@ -961,11 +1030,13 @@ public sealed partial class DocxSession
             }
         }
 
-        private static void SetFont(XElement rPr, XName name, string font)
+        /// <summary>The state of a check box whose mark <paramref name="text"/> is; null for text that is neither.</summary>
+        private static bool? CheckShown(XElement props, string text)
         {
-            var fonts = rPr.Element(W.rFonts);
-            if (fonts is null) WordprocessingMLUtil.InsertRPrChildInOrder(rPr, fonts = new XElement(W.rFonts));
-            fonts.SetAttributeValue(name, font);
+            var box = props.Element(ContentControlW14 + "checkbox")!;
+            string Mark(string state, int otherwise) => char.ConvertFromUtf32(TryParseHexScalar(
+                (string?)box.Element(ContentControlW14 + state)?.Attribute(ContentControlW14 + "val"), out int scalar) ? scalar : otherwise);
+            return text == Mark("checkedState", 0x2612) ? true : text == Mark("uncheckedState", 0x2610) ? false : null;
         }
 
         /// <summary>What a control of <paramref name="type"/> shows for a stored value, with the date, item or check it
@@ -990,7 +1061,8 @@ public sealed partial class DocxSession
                     return (day is { } shown ? ContentControlDateText.Format(shown, date) : value, null);
                 case ContentControlType.DropDownList or ContentControlType.ComboBox:
                     ListOf(props)!.SetAttributeValue(W.lastValue, value);
-                    return (ListOf(props)!.Elements(W.listItem).FirstOrDefault(i => (string?)i.Attribute(ContentControlW + "value") == value) is { } item
+                    // (no value is the placeholder's, whatever item has none)
+                    return value.Length == 0 ? (value, null) : (ListOf(props)!.Elements(W.listItem).FirstOrDefault(i => (string?)i.Attribute(ContentControlW + "value") == value) is { } item
                         ? TextOfItem(item)! : value, null);
                 case ContentControlType.PlainText when !IsOn(props.Element(W.text)!.Attribute(W.multiLine)):
                     // A control of one line shows stored lines run together.

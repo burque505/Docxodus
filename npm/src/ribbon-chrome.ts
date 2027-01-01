@@ -33,6 +33,7 @@ import { MERGE_FIELDS_PANE_HTML } from "./ribbon-mergefields-pane.js";
 import { RULES_MENU_HTML } from "./ribbon-rules-dialog.js";
 import { PREVIEW_TEXTS } from "./ribbon-paragraph-dialog.js";
 import { COMMENT_TEXTS } from "./editor-comments.js";
+import { CONTROL_PICKER_TEXTS } from "./control-picker.js";
 import { HEADER_FOOTER_TEXTS } from "./editor-headerfooter.js";
 
 /** Bumped whenever RIBBON_CSS changes, so a stale injected stylesheet is replaced. */
@@ -2163,6 +2164,8 @@ export const RIBBON_STATUS_TEXTS = {
   ...COMMENT_TEXTS,
   // The labels of an open header or footer, and the hints over a closed one.
   ...HEADER_FOOTER_TEXTS,
+  // The arrow button, the list and the calendar of a content control.
+  ...CONTROL_PICKER_TEXTS,
   // The preview paragraphs of the Paragraph and Modify Style dialogs (each repeated to fill its paragraph).
   ...PREVIEW_TEXTS,
   // The loading overlay when the engine fails to start.

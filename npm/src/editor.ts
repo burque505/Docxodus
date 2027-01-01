@@ -48,8 +48,11 @@ import { alignedTabParagraphs, formatPageNumber, keepTabbedTextOnItsLine, setFie
 import { HeaderFooterRegion, type HeaderFooterMenuState, type MarginPoint } from "./editor-headerfooter.js";
 import { countedText, FieldTexts } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
-import { CommentGutter, COMMENT_GUTTER_CSS } from "./editor-comments.js";
+import { CommentGutter, COMMENT_GUTTER_CSS, commentLocaleInUse } from "./editor-comments.js";
 import type { CommentTarget } from "./editor-comments.js";
+import { ControlPicker, dayFrom, dayText } from "./control-picker.js";
+import type { PickTarget } from "./control-picker.js";
+import { offerDateNames } from "./date-names.js";
 import {
   clickedSlot, CONTENT_CONTROL_CSS, CONTROL_ATTRIBUTES, CONTROL_HERE_ATTRIBUTE, controlAt, controlChange, controlMarks,
   controlsOf, controlsOver, hasControls, hintAt, insertAt, insertOver, isPlain, keptFromReplace, landingOf, lostControl, markedElements,
@@ -68,7 +71,9 @@ import {
   autoScrollForElements,
   autoScrollWindowForElements,
 } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
-import { ProjectionScopes, TrackedChangeMode } from "./types.js";
+import { ProjectionScopes, TrackedChangeMode,
+  ContentControlInfo,
+} from "./types.js";
 import { requireRevisionIdentitySupport } from "./session.js";
 import type {
   CommentListEntry,
@@ -186,6 +191,9 @@ export interface DocxEditorExports {
     /** (dAHKxodus fork) For the text a typed date gets when the caret leaves its content control. */
     ListContentControls?: (handle: number, scopes: number) => string;
     SetContentControlDate?: (handle: number, anchorId: string, value: string, displayText: string | null, optionsJson: string) => string;
+    /** (dAHKxodus fork) For a check box clicked, and an item picked. */
+    SetContentControlChecked?: (handle: number, anchorId: string, isChecked: boolean, optionsJson: string) => string;
+    SelectContentControlItem?: (handle: number, anchorId: string, value: string, optionsJson: string) => string;
     /** `deletedTextSide`: "before" | "after" | "" — see `splitSideAt`; an engine older than issue #1958 ignores it. */
     SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
     MergeParagraphs: (handle: number, first: string, second: string) => string;
@@ -629,6 +637,10 @@ export interface DocxEditorOptions {
   followLinkText?: string;
   /** (dAHKxodus fork) The header and footer labels and hints (`HEADER_FOOTER_TEXTS`) in the user's language. */
   headerFooterText?: (phrase: string) => string;
+  /** (dAHKxodus fork) The phrases of a content control's list and calendar (`CONTROL_PICKER_TEXTS`) in the user's language. */
+  controlText?: (phrase: string) => string;
+  /** (dAHKxodus fork) Called after an item, a day or a check box was chosen in a content control. */
+  onControlSet?: () => void;
   /** Called after a successful block move. */
   onMove?: (info: { sourceAnchorId: string; destinationAnchorId: string }) => void;
   /** Called when the caret enters or leaves a header/footer story (`null` = back in the body). */
@@ -4018,6 +4030,9 @@ interface ControlEdit {
  *  placeholder of the control `into`, all of it selected. */
 type ControlGoal = { into: string } | Spot;
 
+/** (dAHKxodus fork) What the editor reads of a content control the session holds (`ContentControlInfo`). */
+type HeldControl = Pick<ContentControlInfo, "anchorId" | "text" | "isShowingPlaceholder" | "dateValue" | "dateText" | "items" | "checked">;
+
 /** (dAHKxodus fork) Whether an edit of `block` can leave its page other than the session has it: it shows, or showed when it
  *  was last committed, the text of a content control in it, or a placeholder. */
 function showsControls(block: HTMLElement): boolean {
@@ -5183,9 +5198,9 @@ export class DocxEditor {
   private container: HTMLElement;
   private readonly handle: number;
   private readonly options: Required<
-    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
+    Omit<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "controlText" | "onControlSet" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">
   > &
-    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
+    Pick<DocxEditorOptions, "onEdit" | "onEditFailed" | "onMove" | "onStoryChange" | "onCommentsChange" | "showRevisions" | "resolvePasteImage" | "onOpenLink" | "headerFooterText" | "controlText" | "onControlSet" | "listDefaults" | "onFormatPainterChange" | "headlineCaseLists" | "showFormattingMarks" | "onFormattingMarksChange" | "onPictureChange" | "onTextBoxChange" | "fit">;
   /** Map a block's current bare unid → its full kind:scope:unid (DocxSession anchor). */
   private readonly unidToFullId = new Map<string, string>();
   /** The element whose [data-anchor] descendants are the editable blocks (container or page container). */
@@ -6266,6 +6281,8 @@ export class DocxEditor {
       onOpenLink: options.onOpenLink,
       followLinkText: options.followLinkText ?? "Ctrl+Click to follow link",
       headerFooterText: options.headerFooterText,
+      controlText: options.controlText,
+      onControlSet: options.onControlSet,
       paginated: options.paginated ?? false,
       scale: options.scale ?? 1,
       columnWidth: options.columnWidth ?? "section",
@@ -6312,6 +6329,7 @@ export class DocxEditor {
     // so paying a whole-document re-projection per op would be dead weight. The opening
     // projection likewise, unless the host wants the session's diffs (`sessionDiff`).
     requireRevisionIdentitySupport(exports.DocxSessionBridge, opts.revisionIdentities);
+    offerDateNames();    // (dAHKxodus fork)
     const handle = exports.DocxSessionBridge.OpenSession(bytes, JSON.stringify({
       emitMarkdownPatch: false,
       captureInitialProjection: opts.sessionDiff === true,
@@ -6746,6 +6764,8 @@ export class DocxEditor {
       document.removeEventListener("keydown", this.onPictureKey, true);
       document.removeEventListener("keydown", this.onTextBoxKey, true);
     }
+    this.controlPicker?.destroy();
+    this.controlPicker = null;
     this.pictureOverlay?.destroy();
     this.boxOverlay?.destroy();
     this.boxOverlay = null;
@@ -14399,6 +14419,8 @@ export class DocxEditor {
   private composingRefused: Spot | null = null;
   /** The elements shown as the control the caret is in. */
   private shadedControl: HTMLElement[] = [];
+  /** The arrow button of the list, combo box or date control the caret is in, and what it opens. */
+  private controlPicker: ControlPicker | null = null;
   /** The date control the caret is in, with what it showed when the caret came. */
   private dateControl: { id: string; text: string } | null = null;
 
@@ -14765,13 +14787,13 @@ export class DocxEditor {
     return result.success;
   }
 
-  /** Show `el` after an edit of its text made straight in the session, the caret at `spot`. */
-  private shownAfterEdit(el: HTMLElement, result: EditResultLite, spot: Spot): void {
+  /** Show `el` after an edit of its text made straight in the session, the caret at `goal` (`redrawControls`). */
+  private shownAfterEdit(el: HTMLElement, result: EditResultLite, goal: ControlGoal): void {
     const ref = result.modified?.[0];
     this.emptiedControl = null;
     this.dropStaleSignatures(el);
     this.followAnchor(el, ref);
-    this.redrawControls(el, ref, spot);
+    this.redrawControls(el, ref, goal);
     if (el.isConnected) this.region?.storyTyped(el);
     const anchorId = ref?.id ?? this.anchorIdOf(el) ?? "";
     this.options.onEdit?.({ anchorId, unid: ref?.unid ?? unidOfAnchor(anchorId) ?? "" });
@@ -14855,12 +14877,26 @@ export class DocxEditor {
   /** A key whose effect the content controls of `el` decide. True when it is done here. */
   private controlKey(el: HTMLElement, ev: KeyboardEvent): boolean {
     this.pressing = false;
+    if (ev.key === "ArrowDown" && ev.altKey && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing && !ev.defaultPrevented) {
+      this.followControls(el);    // (a key can come before the page tells of the caret's move)
+      const target = this.controlPicker?.shownFor;
+      // (elsewhere it does nothing: the browser would scroll the page)
+      ev.preventDefault();
+      if (target?.block === el) this.openPicker(target);
+      return true;
+    }
     if (ev.isComposing || ev.altKey || ev.defaultPrevented) return false;
     this.composing = false;
     const command = ev.ctrlKey || ev.metaKey, at = this.controlSelection(el);
     if (!at) return false;
     let done = false;
-    if (ev.key === "Backspace" || (ev.key === "Delete" && !ev.shiftKey)) done = this.eraseKeyAtEdge(el, at, ev.key === "Delete", command);
+    if (ev.key === " " && !command) {
+      const owner = at.first === at.last ? ownerAt(at.controls, at.first) : null;
+      if (owner?.kind === "check") {
+        this.turnCheckBox(el, owner, false);
+        done = true;
+      }
+    } else if (ev.key === "Backspace" || (ev.key === "Delete" && !ev.shiftKey)) done = this.eraseKeyAtEdge(el, at, ev.key === "Delete", command);
     else if (command) {
       // (a command measures its place on the page: text typed is stored first, which can change text before it)
       if (ev.key.length === 1 && holdsUncommittedEdit(el)) this.commitTypingStep(el);
@@ -15012,6 +15048,14 @@ export class DocxEditor {
     const at = ev.button === 0 && !ev.shiftKey ? this.controlSelection(el) : null;
     if (!at) return;
     const { controls, range, from, to, first } = at;
+    const piece = !ev.ctrlKey && (from === to || ev.detail > 1) && ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-sdt]") : null;
+    const clicked = piece && el.contains(piece) ? controlMarks(piece).pop() : null;
+    if (piece && clicked?.kind === "check" && !clicked.locked) {
+      // (the caret goes to the side of the mark clicked)
+      const { left, width } = piece.getBoundingClientRect();
+      this.turnCheckBox(el, clicked, ev.clientX > left + width / 2);
+      return;
+    }
     if (from < to) {
       if (ev.detail < 2) return;
       const reached = controls.inside.find((control) => control.hint && control.start < to && from < control.end);
@@ -15043,6 +15087,7 @@ export class DocxEditor {
       this.dateControl = null;
       setTimeout(() => this.settleDate(date), 0);    // (it waits for a selection from there into another paragraph)
     }
+    this.showPicker(el, owner);
     if (owner?.kind === "date" && !owner.locked) this.dateControl ??= { id: owner.id, text: DocxEditor.controlText(el!, at!.controls, owner.id) ?? "" };
     const id = at && at.first === at.last ? controlAt(at.controls, at.first)?.id : undefined;
     const shaded = el && id ? markedElements(el).filter((piece) => controlMarks(piece).some((mark) => mark.id === id)) : [];
@@ -15059,7 +15104,7 @@ export class DocxEditor {
   }
 
   /** The caret left a date control that showed `before.text` when it came: a day typed in it is shown in the control's own
-   *  format from now on, as Word does. (Not with changes tracked: the engine keeps what was typed.) */
+   *  format from now on, as Word does, with changes tracked too. */
   private settleDate(before: { id: string; text: string }): void {
     if (this.closed || this.dateControl?.id === before.id) return;
     if (this.pressing || this.composing) {
@@ -15077,12 +15122,125 @@ export class DocxEditor {
       return;
     }
     if (holdsUncommittedEdit(block) && this.commitTypingStep(block) === false) return;
-    const all = JSON.parse(bridge.ListContentControls(this.handle, 63)) as { anchorId: string; text: string; dateValue?: string; dateText?: string }[];
-    const held = Array.isArray(all) ? all.find((control) => unidOfAnchor(control.anchorId) === before.id) : undefined;
+    const held = this.heldControl(before.id, block);
     if (!held?.dateValue || !held.dateText || held.dateText === held.text) return;
-    const id = this.anchorIdOf(block), unid = id ? unidOfAnchor(id) : null;
+    const ref = this.refOf(block);
     const made = this.parseEdit(bridge.SetContentControlDate(this.handle, held.anchorId, held.dateValue, held.dateText, "{}"), { expectRejection: true });
-    if (made.success && id && unid) this.noteSettled([{ id, unid, kind: id.split(":")[0], scope: id.split(":")[1] }]);
+    if (made.success && ref) this.noteSettled([ref]);
+  }
+
+  private refOf(block: HTMLElement): AnchorRef | undefined {
+    const id = this.anchorIdOf(block), unid = id ? unidOfAnchor(id) : null;
+    return id && unid ? { id, unid, kind: id.split(":")[0], scope: id.split(":")[1] } : undefined;
+  }
+
+  /** What the session holds of the content control `id` in or around `block`. */
+  private heldControl(id: string, block: HTMLElement): HeldControl | undefined {
+    const all = JSON.parse(this.exports.DocxSessionBridge.ListContentControls?.(this.handle, 63) ?? "[]") as HeldControl[];
+    const named = Array.isArray(all) ? all.filter((control) => unidOfAnchor(control.anchorId) === id) : [];
+    // (one of a header and one of the text can have the same id)
+    const scope = this.refOf(block)?.scope;
+    return named.find((control) => control.anchorId.split(":")[1] === scope) ?? named[0];
+  }
+
+  // ─── Picking: a check box, an item of a list, a day (measured in Word: "Picking" in native_content_controls.md)
+
+  /** Show the arrow button for `owner`, the control of `el` the caret is in, where that is a list, a combo box or a date; else
+   *  take it away. */
+  private showPicker(el: HTMLElement | null, owner: ControlMark | null): void {
+    const bridge = this.exports.DocxSessionBridge;
+    const opens = owner?.kind === "date" ? "calendar" : owner?.kind === "list" || owner?.kind === "combo" ? "list" : null;
+    const pieces = el && owner && opens && !owner.locked && (opens === "list" ? bridge.SelectContentControlItem : bridge.SetContentControlDate)
+      ? markedElements(el).filter((piece) => controlMarks(piece).some((mark) => mark.id === owner.id)) : [];
+    if (!pieces.length) return this.controlPicker?.show(null);
+    const doc = this.container.ownerDocument;
+    this.controlPicker ??= new ControlPicker(doc, this.container.closest<HTMLElement>(".dxr") ?? doc.body, {
+      open: (target) => this.openPicker(target),
+      text: (phrase) => this.options.controlText?.(phrase) ?? phrase,
+      locale: commentLocaleInUse,
+      view: () => {
+        const scroller = this.scroller();
+        return !scroller || scroller === doc.scrollingElement
+          ? { top: 0, left: 0, bottom: window.innerHeight, right: window.innerWidth } : scroller.getBoundingClientRect();
+      },
+    });
+    this.controlPicker.show({ id: owner!.id, opens: opens!, block: el!, first: pieces[0], last: pieces[pieces.length - 1] });
+  }
+
+  /** Open the list or the calendar of `target`. What was typed in it is stored first: that is an edit of its own. */
+  private openPicker({ id, block }: PickTarget): void {
+    if (this.closed || !block.isConnected || (holdsUncommittedEdit(block) && this.commitTypingStep(block) === false)) return;
+    this.showSettledNow();
+    const picker = this.controlPicker!, target = picker.shownFor;
+    const held = target?.id === id && target.block.isConnected ? this.heldControl(id, target.block) : undefined;
+    if (!target || !held) return;
+    const bridge = this.exports.DocxSessionBridge, el = target.block;
+    // (with text of it deleted or put in with changes tracked, what it shows is never just one item or day)
+    const plain = !held.isShowingPlaceholder && !markedElements(el).some((piece) => piece.closest("ins, del") && controlMarks(piece).some((mark) => mark.id === id));
+    if (target.opens === "list") {
+      const items = held.items ?? [], here = plain ? items.findIndex((item) => !item.clears && item.text === held.text) : -1;
+      picker.openList(items.map((item) => item.text), here, (index) => {
+        const { value, clears } = items[index];
+        this.setInControl(id, held.anchorId, index === here || (clears && held.isShowingPlaceholder) ? null
+          : (anchorId) => bridge.SelectContentControlItem!(this.handle, anchorId, value, "{}"));
+      });
+    } else {
+      const day = dayFrom(held.dateValue);
+      picker.openCalendar(day, (picked) => {
+        const value = dayText(picked);
+        this.setInControl(id, held.anchorId, plain && value === held.dateValue && held.text === held.dateText ? null
+          : (anchorId) => bridge.SetContentControlDate!(this.handle, anchorId, value, null, "{}"), plain ? held.text : undefined);
+      });
+    }
+  }
+
+  /** A click on the check box `mark` of `el`, or Space in it, turns it. The caret goes before the mark, or after it (`behind`). */
+  private turnCheckBox(el: HTMLElement, mark: ControlMark, behind: boolean): void {
+    const bridge = this.exports.DocxSessionBridge;
+    if (mark.locked || !bridge.SetContentControlChecked) return this.refuseAtControl(el, mark);
+    if (holdsUncommittedEdit(el) && this.commitTypingStep(el) === false) return;
+    const block = el.isConnected ? el : this.activeBlock, held = block ? this.heldControl(mark.id, block) : undefined;
+    this.activeBlock = block;
+    if (held) this.setInControl(mark.id, held.anchorId, (anchorId) => bridge.SetContentControlChecked!(this.handle, anchorId, !held.checked, "{}"), undefined, behind);
+  }
+
+  /**
+   * Carry out `edit`, which sets what the control `id` shows (null: it shows that already), and draw its paragraph again. The
+   * caret goes to the control's start, or its end (`behind`); in text that was `text` it stays where it is, when the text
+   * before it is as it was. A control that shows its placeholder then is selected.
+   */
+  private setInControl(id: string, anchorId: string, edit: ((anchorId: string) => string) | null, text?: string, behind = false): void {
+    const shown = this.controlPicker?.shownFor, el = shown?.id === id ? shown.block : this.activeBlock;
+    if (this.closed || !el?.isConnected) return;
+    if (el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true });
+    this.activeBlock = el;
+    const controls = controlsOf(el, PAGE_TEXT), ref = this.refOf(el);
+    const control = controls?.inside.find((other) => other.id === id) ?? null;
+    if (!controls || !ref || (!control && !controls.around.some((mark) => mark.id === id))) return;
+    const start = control?.start ?? 0, slot = control ? slotBeside(controls, control, true) : 0, at = this.controlSelection(el);
+    const inside = at && text !== undefined && at.from === at.to && ownerAt(controls, at.first)?.id === id ? at.from - start : 0;
+    const selection = el.ownerDocument.defaultView!.getSelection()!;
+    if (!edit) {
+      if (hintAt(controls, slot)?.id === id) this.selectControl(el, controls, control);
+      else this.caretInSlot(el, controls, slot, start);
+      return;
+    }
+    const result = this.parseEdit(edit(anchorId));
+    if (!result.success) return;
+    const now = this.heldControl(id, el);
+    const same = inside > 0 && now?.text.slice(0, inside) === text!.slice(0, inside);
+    const end = behind ? (control?.end ?? controls.length) : same ? start + inside : start;
+    // (the caret is there when the paragraph is drawn, for a control that shows neither a placeholder nor any text)
+    const before = pointIn(el, controls, PAGE_TEXT, slot, start);
+    selection.collapse(before.node, before.offset);
+    // (one around several paragraphs: the others are gone with its old text)
+    const several = !control && new Set(Array.from(this.container.querySelectorAll(`[data-sdt~="${CSS.escape(id)}"]`),
+      (piece) => piece.closest("[data-anchor]")?.getAttribute("data-anchor")).filter(Boolean)).size > 1;
+    this.shownAfterEdit(el, { ...result, modified: [ref] }, now?.isShowingPlaceholder ? { into: id } : spotAt(controls, slot, end));
+    // (Backspace on the placeholder selected then does what it does on one clicked, not the next step of a deletion)
+    this.emptiedControl = null;
+    if (several) this.reconcile();
+    this.options.onControlSet?.();
   }
 
   /** Paste `content` into a content control in a paragraph, or into one around it that holds plain text: its text, the lines
@@ -20203,6 +20361,7 @@ export class DocxEditor {
   setZoom(scale: number): void {
     this.assertOpen();
     this.viewport.setScale(scale);
+    this.controlPicker?.place();
     this.gutter?.schedule();
   }
 

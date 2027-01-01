@@ -2194,8 +2194,18 @@ internal static class DocxSessionJson
             sb.Append(",\"text\":").Append(JsonString(control.Text));
             AppendString(sb, "dateValue", control.DateValue);
             AppendString(sb, "dateText", control.DateText);
+            if (control.IsChecked is { } isChecked) sb.Append(",\"checked\":").Append(isChecked ? "true" : "false");
             sb.Append(",\"itemValues\":");
             AppendStringArray(sb, control.ItemValues);
+            sb.Append(",\"items\":[");
+            for (int j = 0; j < control.Items.Count; j++)
+            {
+                if (j > 0) sb.Append(',');
+                sb.Append("{\"text\":").Append(JsonString(control.Items[j].Text))
+                  .Append(",\"value\":").Append(JsonString(control.Items[j].Value))
+                  .Append(",\"clears\":").Append(control.Items[j].Clears ? "true" : "false").Append('}');
+            }
+            sb.Append(']');
             sb.Append(",\"nestedControlAnchorIds\":");
             AppendStringArray(sb, control.NestedControlAnchorIds);
             sb.Append(",\"operations\":[");

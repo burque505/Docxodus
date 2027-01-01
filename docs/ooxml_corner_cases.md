@@ -10658,14 +10658,12 @@ Docxodus follows these rules in a session that maintains controls
 
 - An emptied control shows its placeholder at once, selected, not only when the caret leaves it.
 - A bound value is stored, and shown elsewhere, with each pause in typing.
-- An emptied control loses its `w:fullDate` when it is typed in again without a day, not before, as in Word; with changes
-  tracked a typed date stays as it was typed.
+- An emptied control loses its `w:fullDate` when it is typed in again without a day, not before, as in Word.
 - Text deleted from the middle of one paragraph's control to the middle of the next paragraph's joins the two paragraphs
   and keeps both controls. Word keeps the paragraphs apart and unwraps the first control.
 - Text typed over a selection that starts in a control and ends in a later paragraph goes after the control, bound or not;
   with changes tracked it goes after the struck text of the first paragraph, not of the last.
 - A whole paragraph deleted with changes tracked has its controls in `w:del`, a form Word reads as its own.
-- A check box takes no click yet, and a list no pick.
 
 Not measured: Shift+Tab in a control (in ordinary text it types a tab), and several paragraphs pasted into a control in a
 paragraph.
@@ -10673,6 +10671,85 @@ paragraph.
 Code: `Docxodus/DocxSession.ControlUpkeep.cs`, `Docxodus/Internal/ContentControlDateText.cs`,
 `Docxodus/Internal/StoredValuePath.cs`, `npm/src/content-controls.ts`. Tests:
 `Docxodus.Tests/DocxSessionMaintainedControlTests.cs`, `npm/tests/fork-content-controls.spec.ts`.
+
+## Choosing in content controls (dAHKxodus fork)
+
+What Word does when a person turns a check box, picks an item of a list or a day of the calendar. None of it is in ECMA-376.
+Measured in Word 16.0.20625, each step in a new Word with real keys (Alt+Down, arrows, Enter) and clicks, reading the
+document's XML, the selection and the stored value after it. The controls are of this shape, each in a line of its own:
+
+```xml
+<w:sdt><w:sdtPr><w:id w:val="1"/><w:placeholder><w:docPart w:val="ChooseOne"/></w:placeholder>
+    <w:dropDownList><w:listItem w:displayText="Texas" w:value="TX"/><w:listItem w:displayText="Utah" w:value="UT"/>
+      <w:listItem w:displayText="Choose one" w:value=""/></w:dropDownList></w:sdtPr>
+  <w:sdtContent><w:r><w:t>Texas</w:t></w:r></w:sdtContent></w:sdt>
+```
+
+**A check box**
+
+| | Word |
+|---|---|
+| A click on the mark, either half | Turns it. The caret stays where the click put it. |
+| A double-click | Turns it twice, two steps of Undo |
+| A click on the space beside it, or far right of the line; a drag over it | Does not turn it |
+| The space bar with the caret in it, or with the mark selected | Turns it; the caret goes before the mark |
+| The space bar beside it | A space |
+| Enter, letters | Nothing |
+
+**A drop-down list and a combo box.** With the caret in one, an arrow button stands at its end, over the text that follows. It,
+or Alt+Down, opens the list; with the caret beside the control, or in a locked one, Alt+Down does nothing.
+
+| In the open list | Word |
+|---|---|
+| The item marked at first | The one the control shows; else the first, so too with a placeholder or struck text in the control |
+| Up, Down, Home, End | Stop at the ends |
+| A letter | The next item that starts with it |
+| Enter, Tab, a click | Picks. The caret goes to the control's start. |
+| Esc | Closes it. A click elsewhere does too, and puts the caret there. |
+| The item the control shows picked | No change and no step of Undo |
+| An item whose `w:value` is empty, or that has no `w:displayText` | The placeholder comes back, selected; a bound value becomes the empty string |
+
+Closed, the space bar, Enter and letters do nothing in a drop-down list. `w:lastValue` is written for a bound control only.
+
+**A date.** The calendar opens on the control's day, a day just typed included, and on today when it has none. Its weeks are six,
+with the days of the months beside it in gray.
+
+| In the open calendar | Word |
+|---|---|
+| Arrow keys | A day, a week |
+| Page Down, Page Up | 28 days, not a month: 30 December to 27 January |
+| Home, End | Nothing |
+| T | Picks today: the first letter of the button **Today**. Tab goes to that button and back. |
+| Enter, a click | Picks. The caret stays when the text before it stays the same, else it goes to the control's start. |
+| Esc, a click elsewhere | Close it |
+
+`w:fullDate` gets `2026-12-31T00:00:00Z` and the text the control's own format.
+
+**With changes tracked**
+
+| | Word |
+|---|---|
+| A check box turned | The new mark inserted, then the old one struck: `{+☒+}{-☐-}`. Turned back, no change is left. |
+| An item or a day picked | The old text struck, then the new inserted. Another pick replaces that insertion, the first item picked again too: `{-Texas-}{+Texas+}`. |
+| Picked over a placeholder | Only an insertion |
+| The item with an empty value | Only the deletion |
+| Typed in, then an item picked | The typed letters go; the old text struck and the item inserted |
+| A day typed, the caret leaving | Written again in the control's format, in the insertion |
+| Reject | The text, the check box's state, `w:fullDate`, `w:lastValue` and the stored value, in every control with the value |
+| Accept, of a control whose whole text is struck | It shows its placeholder |
+
+**Bound controls** store the value at once, not when the caret leaves, and the others show it, tracked where changes are. One
+Undo takes back all of it.
+
+Docxodus does the same, and differs in one thing: with changes tracked, the item with an empty value stores the empty string
+at once. Word keeps the old value until the deletion is accepted. A bound control emptied by typing stores it at once in both.
+
+Not measured: a click on the arrow button (a hidden Word takes none), a day picked in a calendar other than the Gregorian one,
+and lists longer than the window.
+
+Code: `Docxodus/DocxSession.ContentControls.cs`, `Docxodus/DocxSession.ControlUpkeep.cs` (`ReplaceShownText`),
+`npm/src/control-picker.ts`. Tests: `Docxodus.Tests/DocxSessionMaintainedControlTests.cs` (MC090 on),
+`npm/tests/fork-control-picker.spec.ts`.
 
 ## Text typed in an empty paragraph (dAHKxodus fork)
 

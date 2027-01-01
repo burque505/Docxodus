@@ -95,6 +95,11 @@ internal enum ContentControlOperation
 public sealed record ContentControlBindingInfo(
     string? StoreItemId, string? XPath, string? PrefixMappings);
 
+/// <summary>An item of a drop-down list or a combo box: the text the list shows for it, and the value that stands for it.
+/// <see cref="Clears"/> is true for one that names no text or no value, such as the desktop word processor's own "Choose an
+/// item.": choosing it empties the control, which then shows its placeholder.</summary>
+public sealed record ContentControlListItem(string Text, string Value, bool Clears);
+
 /// <summary>A native Word structured-document tag in outer-before-inner story order.</summary>
 public sealed record ContentControlInfo
 {
@@ -126,7 +131,13 @@ public sealed record ContentControlInfo
     /// being typed any more.</summary>
     public string? DateText { get; init; }
 
+    /// <summary>Whether a check box is checked; null for other controls.</summary>
+    public bool? IsChecked { get; init; }
+
     public IReadOnlyList<string> ItemValues { get; init; } = Array.Empty<string>();
+
+    /// <summary>The items of a drop-down list or a combo box, in order, as its open list shows them.</summary>
+    public IReadOnlyList<ContentControlListItem> Items { get; init; } = Array.Empty<ContentControlListItem>();
 
     /// <summary>Anchors of the controls nested anywhere inside this control's payload, in story order.</summary>
     public IReadOnlyList<string> NestedControlAnchorIds { get; init; } = Array.Empty<string>();
@@ -235,7 +246,7 @@ public sealed partial class DocxSession
                 checkbox.AddFirst(checkedElement);
             }
             checkedElement.SetAttributeValue(ContentControlW14 + "val", isChecked ? "1" : "0");
-            ReplaceControlWithPlainText(candidate.Element, glyph, stateFont, _settings.MaintainContentControls);
+            ShowSetValue(candidate.Element, glyph, stateFont);
         }, setsState: true);
     }
 
@@ -257,7 +268,7 @@ public sealed partial class DocxSession
         return MutateContentControl(candidate, options, () =>
         {
             date.SetAttributeValue(W.fullDate, day + "T00:00:00Z");
-            ReplaceControlWithPlainText(candidate.Element, shown, inOwnFormat: _settings.MaintainContentControls);
+            ShowSetValue(candidate.Element, shown);
         }, setsState: true);
     }
 
@@ -273,6 +284,9 @@ public sealed partial class DocxSession
         var matches = list.Elements(W.listItem).Where(item =>
             string.Equals((string?)item.Attribute(ContentControlW + "value"), value, StringComparison.Ordinal)
             || string.Equals((string?)item.Attribute(W.displayText), value, StringComparison.Ordinal)).ToList();
+        // (a person picks an item, which its value names; that another item shows the same words is no doubt then)
+        if (_settings.MaintainContentControls && matches.Count > 1)
+            matches = matches.OrderByDescending(item => (string?)item.Attribute(ContentControlW + "value") == value).Take(1).ToList();
         if (matches.Count > 1 || matches.Count == 0 && !isComboBox)
             return EditResult.Fail(EditErrorCode.InvalidContentControlValue,
                 matches.Count == 0
@@ -285,10 +299,14 @@ public sealed partial class DocxSession
         var display = matches.Count == 1
             ? (string?)matches[0].Attribute(W.displayText) ?? selectedValue
             : value;
+        bool clears = _settings.MaintainContentControls && matches.Count == 1 && ListItemOf(matches[0]).Clears;
         return MutateContentControl(candidate, options, () =>
         {
-            list.SetAttributeValue(W.lastValue, selectedValue);
-            ReplaceControlWithPlainText(candidate.Element, display, inOwnFormat: _settings.MaintainContentControls);
+            // (the desktop word processor keeps it for a bound control only, and then upkeep writes it)
+            list.SetAttributeValue(W.lastValue, _settings.MaintainContentControls ? null : selectedValue);
+            // (one that shows its placeholder already is as it should be)
+            if (!clears) ShowSetValue(candidate.Element, display);
+            else if (!IsSet(props.Element(W.showingPlcHdr))) ShowSetValue(candidate.Element, string.Empty);
         }, setsState: true);
     }
 
@@ -887,6 +905,11 @@ public sealed partial class DocxSession
                         || DetectContentControlPlacement(nested) != ContentControlPlacement.Block)
                     ? "a tracked fill cannot remove a nested control that is not a block-level child of the target; keep it with nestedControls=preserve or switch modes"
                     : null;
+            // (a session that maintains controls tracks the text that shows the state, and keeps the state by that text when
+            // the change is rejected: `ControlKeeper.Settle`)
+            case ContentControlOperation.SetChecked or ContentControlOperation.SetDate or ContentControlOperation.SelectItem
+                when _settings.MaintainContentControls:
+                return null;
             case ContentControlOperation.SetChecked:
                 return "a checkbox state (w14:checked) has no tracked representation; switch modes to change it";
             case ContentControlOperation.SetDate:
@@ -1096,16 +1119,31 @@ public sealed partial class DocxSession
                 binding.Remove();
     }
 
-    /// <param name="inOwnFormat">Give the text the formatting the control sets for its text, as the desktop word processor
-    /// does, instead of that of the text it replaces.</param>
+    private static ContentControlListItem ListItemOf(XElement item)
+    {
+        var shown = (string?)item.Attribute(W.displayText);
+        var value = (string?)item.Attribute(ContentControlW + "value");
+        return new ContentControlListItem(shown ?? value ?? string.Empty, value ?? shown ?? string.Empty,
+            string.IsNullOrEmpty(shown) || value is { Length: 0 });
+    }
+
+    /// <summary>Have a control show <paramref name="text"/> for the check, day or item an operation has just set; no text
+    /// empties it. In a session that maintains controls the text takes the control's own formatting, and is a tracked change
+    /// where changes are tracked.</summary>
+    private void ShowSetValue(XElement control, string text, string? font = null)
+    {
+        if (_settings.MaintainContentControls)
+            ReplaceShownText(control, text, font, _trackedChanges == TrackedChangeMode.RenderInline ? NewRevisionStamp() : null);
+        else ReplaceControlWithPlainText(control, text, font);
+    }
+
     private static void ReplaceControlWithPlainText(XElement control, string text,
-        string? stateFont = null, bool inOwnFormat = false)
+        string? stateFont = null)
     {
         var content = control.Element(W.sdtContent)
             ?? throw new InvalidOperationException("content control has no w:sdtContent");
         var placement = DetectContentControlPlacement(control);
-        var oldRunProperties = inOwnFormat ? OwnFormat(control.Element(W.sdtPr))
-            : content.Descendants(W.r).Select(run => run.Element(W.rPr)).FirstOrDefault(value => value is not null);
+        var oldRunProperties = content.Descendants(W.r).Select(run => run.Element(W.rPr)).FirstOrDefault(value => value is not null);
         var run = new XElement(W.r,
             oldRunProperties is null ? null : new XElement(oldRunProperties),
             TextContent(text, W.t));
@@ -1256,11 +1294,7 @@ public sealed partial class DocxSession
                 bool defaultMutable = unsupported is null && !locked && !wrapperLocked
                     && !targetBound && !ancestorBound;
 
-                var items = props?.Elements().FirstOrDefault(value =>
-                        value.Name == W.dropDownList || value.Name == W.comboBox)
-                    ?.Elements(W.listItem)
-                    .Select(value => (string?)value.Attribute(ContentControlW + "value") ?? string.Empty).ToList()
-                    ?? (IReadOnlyList<string>)Array.Empty<string>();
+                var items = ListOf(props)?.Elements(W.listItem).Select(ListItemOf).ToList() ?? new();
                 var date = type == ContentControlType.Date ? props?.Element(W.date) : null;
                 var day = date is null ? null : ContentControlDateText.DayOf((string?)date.Attribute(W.fullDate));
                 var info = new ContentControlInfo
@@ -1294,7 +1328,10 @@ public sealed partial class DocxSession
                     Text = element.Element(W.sdtContent) is { } sdtContent ? VisibleText(sdtContent) : string.Empty,
                     DateValue = day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     DateText = day is { } shown ? ContentControlDateText.Format(shown, date!) : null,
-                    ItemValues = items,
+                    ItemValues = items.ConvertAll(item => item.Value),
+                    Items = items,
+                    IsChecked = type == ContentControlType.Checkbox
+                        ? IsChecked(props) : null,
                 };
                 result.Add(new ContentControlCandidate(owner, element, byElement[element], info,
                     malformed, malformedAncestor));
@@ -1608,9 +1645,12 @@ public sealed partial class DocxSession
     private static XElement? FindDataBinding(XElement? properties) =>
         FindDataBindings(properties).FirstOrDefault();
 
-    private static bool IsMutationPlacementSupported(ContentControlType type,
+    private bool IsMutationPlacementSupported(ContentControlType type,
         ContentControlPlacement placement) => type switch
     {
+        // (one around a table cell shows what is picked in the cell's first paragraph: `ReplaceShownText`)
+        ContentControlType.Checkbox or ContentControlType.Date or ContentControlType.DropDownList or ContentControlType.ComboBox
+            when _settings.MaintainContentControls && placement == ContentControlPlacement.Cell => true,
         ContentControlType.PlainText or ContentControlType.RichText
             or ContentControlType.Checkbox or ContentControlType.Date
             or ContentControlType.DropDownList or ContentControlType.ComboBox =>

@@ -203,6 +203,8 @@ controls".
 | changes a date's text | `w:fullDate` becomes the day the text writes out, and is removed when it writes none. |
 | changes a bound control | The value is stored, and every other control bound to it, in any story, shows it: a date in its own format, a list by its item's display text, a check box by its glyph, an empty value by the placeholder. Of several bound controls one operation changes, the first decides. |
 | puts text in a `w:temporary` control | The control goes and its text stays. |
+| checks a box, sets a date or selects an item (`SetContentControlChecked`, `SetContentControlDate`, `SelectContentControlItem`) | As if it were typed: the control's own formatting, the stored value, the other controls. The paragraph stays the same one. An item whose value or display text is empty brings the placeholder back. |
+| does one of those with changes tracked | They are refused without this setting. The old text is struck and the new inserted after it, a check box's new mark before the old one; choosing again replaces the insertion, and a check box turned back has no change left. Rejecting brings back the date, the state and the stored value too. |
 
 An edit a control does not allow is refused, and the operation rolls back:
 
@@ -212,7 +214,8 @@ An edit a control does not allow is refused, and the operation rolls back:
 
 A typed fill of a bound control needs no `detach_target` then, since the stored value follows it, and a locked ancestor
 does not lock the controls in it; `ListContentControls` reports both. A date control also reports `DateValue`, its day, and
-`DateText`, that day in the control's own format, which Word shows once the caret leaves the control.
+`DateText`, that day in the control's own format, which Word shows once the caret leaves the control; a list reports `Items`,
+each with its text, its value and whether choosing it brings the placeholder back; a check box `IsChecked`.
 
 `EditResult.SettledBlocks` names the paragraphs changed this way, the edit's own among them when it was one. A client that
 draws its edits itself draws those again.
@@ -263,13 +266,24 @@ A selection over a line's end, typed over or deleted, follows what Word was meas
 or last paragraph goes with the text, prompt or not, and one it starts or ends in stays with what is left in it. With changes
 tracked the covered control stays, its text struck. A selection from or into a table does not follow this rule yet.
 
+### Picking
+
+`npm/src/control-picker.ts` draws the arrow button at the end of a list, a combo box or a date control that the caret is in,
+the list and the calendar. None of them takes the focus: the caret stays where it is, and while a list or calendar is open
+the keys go to it first. `editor.ts` ("Picking") opens it, by the button or Alt+Down, stores what was typed in the control before that, and
+sends the choice as one operation, so as one step of Undo. Choosing what the control shows already sends nothing. A click on a
+check box's mark, or Space in it, turns it. The rules are Word's: `docs/ooxml_corner_cases.md`, "Choosing in content controls".
+
+The browser build has no culture data but English. For a date in another language it asks the page for the names
+(`npm/src/date-names.ts`, `wasm/DocxodusWasm/DateNames.cs`), and the editor gives the browser's.
+
 ### Not done
 
 - Opening a document changes nothing. A control whose text differs from the stored value shows its text; Word shows the
   stored value.
 - Picture controls and repeating sections are not kept: they are as an edit leaves them.
-- In the browser editor a list item, a day or a check cannot be picked yet, and text pasted in an inline control, or in one that
-  holds plain text, loses its formatting.
+- In the browser editor text pasted in an inline control, or in one that holds plain text, loses its formatting, and a picture
+  control takes no picture.
 
 ## Transports
 
@@ -296,8 +310,8 @@ control shows the day the way it is set up to show dates, as the desktop word pr
 date is picked: a control showing the month's name in British English reads "4 March 2032", and one
 with no language set uses US English. A control on a calendar other than the Gregorian one, or in a
 language whose usual calendar is another one (such as Thai), shows 2032-03-04, and so does, in the
-browser build, a format that needs month or day names in a language other than English. Empty
-display text leaves the control showing nothing.
+browser build, a format that needs month or day names in a language other than English when the page
+offers none. Empty display text leaves the control showing nothing.
 
 Failures are structured `EditErrorCode` values, including not found, malformed,
 unsupported family/placement, wrong type, locked, bound, invalid value, unsafe nested

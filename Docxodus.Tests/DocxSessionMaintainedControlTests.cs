@@ -943,7 +943,7 @@ public sealed class DocxSessionMaintainedControlTests
             Assert.Contains("XY", Body(session.Save())[0].Replace("*", "").Replace("+}{+", ""));
             Ok(session.AcceptAllRevisions());
             Assert.Equal($"{lead}XYtwo", Body(session.Save())[0].Replace("*", "").Replace("‹", "").Replace("›", "")
-                .Replace(Prompt, ""));
+                .Replace($"?~{Prompt}~", ""));
         }
     }
 
@@ -1333,4 +1333,245 @@ public sealed class DocxSessionMaintainedControlTests
         }
         return 0;
     });
+
+    // ─── Picking an item, a day or a check, with changes tracked and without ──────────────
+
+    private const string Choices = Items + "<w:listItem w:value=\"Choose an item.\"/><w:listItem w:displayText=\"None\" w:value=\"\"/>";
+    private const string ListKind = "<w:dropDownList>" + Choices + "</w:dropDownList>";
+
+    private static string Mark(string mark) => Run(mark, "<w:rFonts w:ascii=\"MS Gothic\" w:eastAsia=\"MS Gothic\" w:hAnsi=\"MS Gothic\"/>");
+
+    private static string? State(byte[] saved, int native) =>
+        (string?)Props(saved, native).Element(W14 + "checkbox")!.Element(W14 + "checked")!.Attribute(W14 + "val");
+
+    [Fact]
+    public void MC090_AListTellsWhatItsItemsShowAndWhichEmptyIt()
+    {
+        using var session = Open(Doc(P(Control(1, Run("Loan"), ListKind))));
+        var info = session.ListContentControls().Single();
+        Assert.Equal(new ContentControlListItem[] { new("Loan", "L", false), new("Lease", "S", false),
+            new("Choose an item.", "Choose an item.", true), new("None", "", true) }, info.Items);
+        Assert.Equal(new[] { "L", "S", "Choose an item.", "" }, info.ItemValues);
+        using var json = JsonDocument.Parse(DocxSessionJson.SerializeContentControls(session.ListContentControls()));
+        Assert.Equal("Loan", json.RootElement[0].GetProperty("items")[0].GetProperty("text").GetString());
+        Assert.True(json.RootElement[0].GetProperty("items")[3].GetProperty("clears").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("S", "‹*Lease*›", "S")]
+    [InlineData("Choose an item.", "‹?~P~›", "")]
+    [InlineData("", "‹?~P~›", "")]
+    public void MC091_AnItemWithoutTextOrValueBringsThePlaceholderBack(string value, string shown, string stored)
+    {
+        using var session = Open(Doc(P(Control(1, Run("Loan", "<w:b/>"), ListKind, Names + Bind("kind")))
+            + P(Control(2, Run("Loan", "<w:b/>"), ListKind, Names + Bind("kind")))));
+        Ok(session.SelectContentControlItem(ControlId(session, 1), value));
+        var saved = session.Save();
+        shown = shown.Replace("~P~", "~" + Prompt + "~");
+        Assert.Equal(new[] { shown, shown }, Body(saved));
+        Assert.Equal(stored, Stored(saved, "kind"));
+        AssertValid(saved);
+        Assert.True(session.Undo());
+        Assert.Equal(new[] { "‹*Loan*›", "‹*Loan*›" }, Body(session.Save()));
+    }
+
+    [Theory]
+    [InlineData("Choose an item.")]
+    [InlineData("")]
+    public void MC092_SuchAnItemLeavesAShownPlaceholder(string value)
+    {
+        foreach (bool tracked in new[] { false, true })
+        {
+            using var session = Open(Doc(P(Control(1, PromptRun, ListKind, Shows))), tracked);
+            Ok(session.SelectContentControlItem(ControlId(session, 1), value));
+            Assert.Equal("‹?~" + Prompt + "~›", Body(session.Save())[0]);
+        }
+    }
+
+    [Fact]
+    public void MC093_AValueNamesAnItemBeforeTheWordsOfAnotherDo()
+    {
+        const string kind = "<w:dropDownList><w:listItem w:displayText=\"B\" w:value=\"A\"/><w:listItem w:displayText=\"C\" w:value=\"B\"/></w:dropDownList>";
+        using var session = Open(Doc(P(Control(1, Run("B", "<w:b/>"), kind))));
+        Ok(session.SelectContentControlItem(ControlId(session, 1), "B"));
+        Assert.Equal("‹*C*›", Body(session.Save())[0]);
+    }
+
+    [Fact]
+    public void MC094_ATrackedPickStrikesTheOldTextAndASecondReplacesTheFirst()
+    {
+        using var session = Open(Doc(P(Run("a ") + Control(1, Run("Loan", "<w:b/>"), ListKind, Names + Bind("kind")) + Run(" b"))
+            + P(Control(2, Run("Loan", "<w:b/>"), ListKind, Names + Bind("kind"))), EmptyStore.Replace("<kind/>", "<kind>L</kind>")), tracked: true);
+        var before = Body(session.Save());
+        Ok(session.SelectContentControlItem(ControlId(session, 1), "S"));
+        var saved = session.Save();
+        Assert.Equal(new[] { "a ‹{-*Loan*-}{+*Lease*+}› b", "‹{-*Loan*-}{+*Lease*+}›" }, Body(saved));
+        Assert.Equal("S", Stored(saved, "kind"));
+        AssertValid(saved);
+        Ok(session.SelectContentControlItem(ControlId(session, 1), "L"));
+        Assert.Equal("a ‹{-*Loan*-}{+*Loan*+}› b", Body(session.Save())[0]);
+        Assert.Equal("L", Stored(session.Save(), "kind"));
+        Assert.True(session.Undo());
+        Ok(session.RejectAllRevisions());
+        saved = session.Save();
+        Assert.Equal(before, Body(saved));
+        Assert.Equal("L", Stored(saved, "kind"));
+        Assert.Equal("L", (string?)Props(saved, 1).Element(W + "dropDownList")!.Attribute(W + "lastValue"));
+    }
+
+    [Fact]
+    public void MC095_ATrackedPickOverAPlaceholderIsOnlyAnInsertion()
+    {
+        using var session = Open(Doc(P(Control(1, PromptRun, ListKind, Shows)) + P(Control(2, PromptRun, DateKind, Shows))), tracked: true);
+        Ok(session.SelectContentControlItem(ControlId(session, 1), "S"));
+        Ok(session.SetContentControlDate(ControlId(session, 2), DateTimeOffset.Parse("2027-01-02T00:00:00Z")));
+        var saved = session.Save();
+        Assert.Equal(new[] { "‹{+*Lease*+}›", "‹{+*January 2, 2027*+}›" }, Body(saved));
+        AssertValid(saved);
+        Ok(session.RejectAllRevisions());
+        Assert.Equal(new[] { "‹?~" + Prompt + "~›", "‹?~" + Prompt + "~›" }, Body(session.Save()));
+    }
+
+    [Fact]
+    public void MC096_AnItemThatEmptiesAListStrikesItsTextAndThePlaceholderComesOnceThatIsAccepted()
+    {
+        using var session = Open(Doc(P(Control(1, Run("Loan", "<w:b/>"), ListKind, Names + Bind("kind"))),
+            EmptyStore.Replace("<kind/>", "<kind>L</kind>")), tracked: true);
+        Ok(session.SelectContentControlItem(ControlId(session, 1), ""));
+        Assert.Equal("‹{-*Loan*-}›", Body(session.Save())[0]);
+        Ok(session.SelectContentControlItem(ControlId(session, 1), "S"));
+        Assert.Equal("‹{-*Loan*-}{+*Lease*+}›", Body(session.Save())[0]);
+        Assert.True(session.Undo());
+        Ok(session.AcceptAllRevisions());
+        var saved = session.Save();
+        Assert.Equal("‹?~" + Prompt + "~›", Body(saved)[0]);
+        Assert.Equal("", Stored(saved, "kind"));
+        AssertValid(saved);
+    }
+
+    [Fact]
+    public void MC097_ATrackedDayIsStoredAndComesBackWhenRejected()
+    {
+        var day = DateKind.Replace("<w:date>", "<w:date w:fullDate=\"2026-12-30T00:00:00Z\">");
+        using var session = Open(Doc(P(Control(1, Run("December 30, 2026", "<w:b/>"), day, Names + Bind("day")))
+            + P(Control(2, Run("December 30, 2026", "<w:b/>"), day, Names + Bind("day"))),
+            EmptyStore.Replace("<day/>", "<day>2026-12-30</day>")), tracked: true);
+        Ok(session.SetContentControlDate(ControlId(session, 1), DateTimeOffset.Parse("2026-12-31T00:00:00Z")));
+        var saved = session.Save();
+        Assert.Equal(new[] { "‹{-*December 30, 2026*-}{+*December 31, 2026*+}›", "‹{-*December 30, 2026*-}{+*December 31, 2026*+}›" }, Body(saved));
+        Assert.Equal("2026-12-31T00:00:00", Stored(saved, "day"));
+        Assert.Equal("2026-12-31T00:00:00Z", FullDate(saved, 1));
+        AssertValid(saved);
+        Ok(session.RejectAllRevisions());
+        saved = session.Save();
+        Assert.Equal(new[] { "‹*December 30, 2026*›", "‹*December 30, 2026*›" }, Body(saved));
+        Assert.Equal("2026-12-30T00:00:00", Stored(saved, "day"));
+        Assert.Equal("2026-12-30T00:00:00Z", FullDate(saved, 1));
+        Assert.Equal("2026-12-30T00:00:00Z", FullDate(saved, 2));
+    }
+
+    [Fact]
+    public void MC098_ATrackedCheckShowsItsNewMarkFirstAndTurnedBackLeavesNoChange()
+    {
+        using var session = Open(Doc(P(Control(1, Mark("☐"), BoxKind, Bind("done"), format: "")) + P(Control(2, Mark("☐"), BoxKind, Bind("done"), format: "")),
+            EmptyStore.Replace("<done/>", "<done>false</done>")), tracked: true);
+        Ok(session.SetContentControlChecked(ControlId(session, 1), true));
+        var saved = session.Save();
+        Assert.Equal(new[] { "‹{+☒+}{-☐-}›", "‹{+☒+}{-☐-}›" }, Body(saved));
+        Assert.Equal(("true", "1", "1"), (Stored(saved, "done"), State(saved, 1), State(saved, 2)));
+        AssertValid(saved);
+        Ok(session.SetContentControlChecked(ControlId(session, 1), false));
+        saved = session.Save();
+        Assert.Equal(new[] { "‹☐›", "‹☐›" }, Body(saved));
+        Assert.Equal(("false", "0", "0"), (Stored(saved, "done"), State(saved, 1), State(saved, 2)));
+        Assert.Empty(session.ListRevisions());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MC099_TheStateOfATrackedCheckFollowsItsMark(bool accept)
+    {
+        using var session = Open(Doc(P(Control(1, Mark("☐"), BoxKind, Bind("done"), format: "")),
+            EmptyStore.Replace("<done/>", "<done>false</done>")), tracked: true);
+        Ok(session.SetContentControlChecked(ControlId(session, 1), true));
+        Ok(accept ? session.AcceptAllRevisions() : session.RejectAllRevisions());
+        var saved = session.Save();
+        Assert.Equal(accept ? "‹☒›" : "‹☐›", Body(saved)[0]);
+        Assert.Equal((accept ? "true" : "false", accept ? "1" : "0"), (Stored(saved, "done"), State(saved, 1)));
+        AssertValid(saved);
+    }
+
+    [Fact]
+    public void MC100_ALockedControlTakesNoPick()
+    {
+        foreach (bool tracked in new[] { false, true })
+        {
+            using var session = Open(Doc(P(Control(1, Run("Loan"), ListKind, Locked("contentLocked"))) + P(Control(2, Mark("☐"), BoxKind, Locked("sdtContentLocked")))
+                + P(Control(3, Run("Loan"), ListKind, Locked("sdtLocked")))), tracked);
+            Assert.Equal(EditErrorCode.ContentControlLocked, session.SelectContentControlItem(ControlId(session, 1), "S").Error!.Code);
+            Assert.Equal(EditErrorCode.ContentControlLocked, session.SetContentControlChecked(ControlId(session, 2), true).Error!.Code);
+            Ok(session.SelectContentControlItem(ControlId(session, 3), "S"));
+        }
+    }
+
+    [Fact]
+    public void MC101_ATypedDeletionOfAllTextShowsThePlaceholderOnceItIsAccepted()
+    {
+        using var session = Open(Doc(P(Control(1, Run("Ada", "<w:b/>"), flags: Names + Bind("buyer"))), EmptyStore.Replace("<buyer/>", "<buyer>Ada</buyer>")), tracked: true);
+        Ok(session.ReplaceTextAtSpan(First(session), 0, 3, "", null, ControlId(session, 1)));
+        Assert.Equal("‹{-*Ada*-}›", Body(session.Save())[0]);
+        Ok(session.AcceptAllRevisions());
+        Assert.Equal("‹?~" + Prompt + "~›", Body(session.Save())[0]);
+    }
+
+    [Fact]
+    public void MC102_APickKeepsTheParagraphAndReachesAControlAroundACell()
+    {
+        string Cell(string content) => $"<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{content}</w:tc>";
+        foreach (bool tracked in new[] { false, true })
+        {
+            using var session = Open(Doc(Control(1, P(Run("Loan")), ListKind) + "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr>"
+                + Control(2, Cell(P(Run("Loan"))), ListKind) + Cell(P(Run("end"))) + "</w:tr></w:tbl>" + P(Run("after"))), tracked);
+            var ids = session.Project().AnchorIndex.Values.Where(v => v.Anchor.Kind == "p").Select(v => v.Anchor.Id).Distinct().Order().ToArray();
+            Assert.All(session.ListContentControls(), c => Assert.True(c.CanMutate, c.UnsupportedReason));
+            Ok(session.SelectContentControlItem(ControlId(session, 1), "S"));
+            Ok(session.SelectContentControlItem(ControlId(session, 2), "S"));
+            var shown = tracked ? "{-Loan-}{+*Lease*+}" : "*Lease*";
+            Assert.Equal(new[] { shown, shown, "end", "after" }, Body(session.Save()));
+            Assert.Equal(ids, session.Project().AnchorIndex.Values.Where(v => v.Anchor.Kind == "p").Select(v => v.Anchor.Id).Distinct().Order().ToArray());
+            AssertValid(session.Save());
+        }
+    }
+
+    [Fact]
+    public void MC103_ACheckBoxTellsItsState()
+    {
+        using var session = Open(Doc(P(Control(1, Mark("☐"), BoxKind, format: "")) + P(Control(2, Run("a")))));
+        Assert.Equal(new bool?[] { false, null }, session.ListContentControls().Select(c => c.IsChecked));
+        Ok(session.SetContentControlChecked(ControlId(session, 1), true));
+        Assert.Equal(new bool?[] { true, null }, session.ListContentControls().Select(c => c.IsChecked));
+        Assert.Contains("\"checked\":true", DocxSessionJson.SerializeContentControls(session.ListContentControls()));
+    }
+
+    [Fact]
+    public void MC104_APickSentByThePageNamesTheOtherParagraphsThatShowIt()
+    {
+        var body = P(Control(1, PromptRun, ListKind, Shows + Bind("buyer"))) + P(Control(2, PromptRun, ListKind, Shows + Bind("buyer")));
+        int handle = DocxSessionOps.OpenSession(Doc(body, header: P(Control(9, PromptRun, ListKind, Shows + Bind("buyer")))), new DocxSessionSettings { MaintainContentControls = true });
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var json = DocxSessionOps.SelectContentControlItem(handle, ControlId(session, 1), "S", "{}");
+            using var result = System.Text.Json.JsonDocument.Parse(json);
+            Assert.True(result.RootElement.GetProperty("success").GetBoolean(), json);
+            var named = result.RootElement.GetProperty("settledBlocks").EnumerateArray().Select(b => b.GetProperty("scope").GetString()).Order().ToArray();
+            Assert.Contains("hdr1", named);
+            Assert.True(named.Count(scope => scope == "body") >= 1, json);
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
 }

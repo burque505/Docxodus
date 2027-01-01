@@ -151,4 +151,29 @@ public class ContentControlDateTests
         Assert.Equal(expectedFullDate, (string?)date.Attribute(W.fullDate));
         Assert.Equal(expectedText, date.Ancestors(W.sdt).First().Element(W.sdtContent)!.Value);
     }
+
+    /// <summary>Where the runtime has no culture data, as in the browser build, the host gives the names of a language.</summary>
+    [Theory]
+    [InlineData("d 'de' MMMM 'de' yyyy", "4 de marzo de 2032")]
+    [InlineData("dddd, d MMM yy", "jueves, 4 mar 32")]
+    [InlineData("dd/MM/yyyy", "04/03/2032")]
+    [InlineData("", "4/3/2032")]
+    public void NamesFromTheHostWriteAndReadADay(string picture, string expected)
+    {
+        string[] names =
+        [
+            "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+            "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+            "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "dom", "lun", "mar", "mié", "jue", "vie", "sáb",
+            "d'/'M'/'yyyy",
+        ];
+        XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        var date = new XElement(w + "date", new XElement(w + "dateFormat", new XAttribute(w + "val", picture)),
+            new XElement(w + "lid", new XAttribute(w + "val", "es-ES")));
+        var day = new DateTime(2032, 3, 4);
+        Assert.Equal(expected, ContentControlDateText.Format(day, date, _ => ContentControlDateText.CultureOf(names)));
+        foreach (var typed in new[] { "4 de marzo de 2032", "4/3/2032", "4 marzo 2032" })
+            Assert.Equal(day, ContentControlDateText.Read(typed, date, _ => ContentControlDateText.CultureOf(names)));
+        Assert.Null(ContentControlDateText.CultureOf(names[..38]));
+    }
 }
